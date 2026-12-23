@@ -240,7 +240,7 @@ function doHarvest(w: World, u: Unit, o: Extract<Order, { k: 'harvest' }>): void
 
 function doBuild(w: World, u: Unit, o: Extract<Order, { k: 'build' }>): void {
   const b = w.getBuilding(o.building);
-  if (!b || (b.done && b.hp >= b.def.hp)) {
+  if (!b || (b.done && b.hp >= b.def.hp) || !w.isAlly(u.owner, b.owner)) {
     finishBuild(w, u, b);
     return;
   }

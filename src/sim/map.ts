@@ -161,8 +161,15 @@ function valueNoise(rng: Rng, size: number, cell: number): Float64Array {
   return out;
 }
 
+/** Côté de la carte selon le nombre de camps. */
+export const MAP_SIZES: Record<number, number> = { 2: 96, 3: 132, 4: 128 };
+
+export function generateMap(seed: number, size: number, camps = 2): GameMap {
+  return camps > 2 ? generateRing(seed, size, camps) : generateDuel(seed, size);
+}
+
 /** Carte à symétrie centrale : les deux camps ont exactement le même terrain. */
-export function generateMap(seed: number, size: number): GameMap {
+function generateDuel(seed: number, size: number): GameMap {
   const map = new GameMap(size);
   const rng = new Rng(seed ^ 0x9e3779b9);
   const S = size;
@@ -308,6 +315,265 @@ export function generateMap(seed: number, size: number): GameMap {
   return map;
 }
 
+interface Turn {
+  /** Cosinus et sinus écrits en dur : pas de trigonométrie dans le moteur. */
+  c: number;
+  s: number;
+  /** Quarts de tour appliqués aux petits motifs, qui restent ainsi alignés sur la grille. */
+  quarter: number;
+}
+
+const S3 = Math.sqrt(0.75);
+const R2 = Math.sqrt(0.5);
+
+const TURNS: Record<number, Turn[]> = {
+  3: [
+    { c: 1, s: 0, quarter: 0 },
+    { c: -0.5, s: S3, quarter: 1 },
+    { c: -0.5, s: -S3, quarter: 3 },
+  ],
+  4: [
+    { c: 1, s: 0, quarter: 0 },
+    { c: 0, s: 1, quarter: 1 },
+    { c: -1, s: 0, quarter: 2 },
+    { c: 0, s: -1, quarter: 3 },
+  ],
+};
+
+type Vec = [number, number];
+
+const rotate = ([x, y]: Vec, t: Turn): Vec => [x * t.c - y * t.s, x * t.s + y * t.c];
+
+function quarterTurn([x, y]: Vec, q: number): Vec {
+  return q === 0 ? [x, y] : q === 1 ? [-y, x] : q === 2 ? [-x, -y] : [y, -x];
+}
+
+/**
+ * Carte à trois ou quatre camps, répartis en couronne. Un seul secteur est
+ * dessiné, puis tourné : chacun a le même terrain, à l'arrondi près pour trois.
+ */
+function generateRing(seed: number, size: number, camps: number): GameMap {
+  const map = new GameMap(size);
+  const rng = new Rng(seed ^ 0x51ed270b ^ (camps << 20));
+  const S = size;
+  const C = S / 2;
+  const turns = TURNS[camps];
+  const round = camps === 3;
+
+  // Repère du premier secteur : `a` vers sa base, `b` de côté.
+  const local = (a: number, b: number): Vec => [-R2 * a - R2 * b, -R2 * a + R2 * b];
+  /** Point ramené au centre d'une case, relatif au centre de la carte. */
+  const snap = ([x, y]: Vec): Vec => [Math.floor(C + x) + 0.5 - C, Math.floor(C + y) + 0.5 - C];
+  const near = (v: number): number => rng.range(-v, v);
+
+  const R = round ? 52 : 50 / R2;
+  const base: Vec = [Math.round(local(R, 0)[0]), Math.round(local(R, 0)[1])];
+  const expA = snap(round ? local(36 + near(2), -30 + near(2)) : local(41.7 + near(2), -21.9 + near(2)));
+  const expB = snap(round ? local(36 + near(2), 30 + near(2)) : local(41.7 + near(2), 21.9 + near(2)));
+  // Direction de la frontière avec le voisin suivant et le précédent.
+  const half: Vec = round ? [0.5, S3] : [R2, R2];
+  const richR = (round ? 33 : 27) + near(3);
+  const richNext = snap(local(half[0] * richR, -half[1] * richR));
+  const richPrev = snap(local(half[0] * richR, half[1] * richR));
+  const well = snap(local(9, 0));
+  const mid = local(R * 0.55, near(5));
+
+  const dirs = turns.map((t) => rotate(local(1, 0), t));
+  /** Distance à la frontière la plus proche, mesurée depuis le premier secteur. */
+  const toBorder = (x: number, y: number): number => {
+    let d = Infinity;
+    for (let k = 1; k < camps; k++) {
+      const nx = dirs[0][0] - dirs[k][0];
+      const ny = dirs[0][1] - dirs[k][1];
+      d = Math.min(d, Math.abs(x * nx + y * ny) / Math.sqrt(nx * nx + ny * ny));
+    }
+    return d;
+  };
+
+  const clear: { x: number; y: number; r: number }[] = [];
+  for (const t of turns) {
+    const spots: [Vec, number][] = [
+      [base, 14],
+      [expA, 7],
+      [expB, 7],
+      [richNext, 8],
+      [mid, 5],
+      [well, 3],
+    ];
+    for (const [v, r] of spots) {
+      const [x, y] = rotate(v, t);
+      clear.push({ x, y, r });
+    }
+  }
+
+  // Dessin du premier secteur, sur toute la grille pour ne pas manquer aux bords.
+  const stamp = new Uint8Array(S * S);
+  const draw = (x: number, y: number, v: number): void => {
+    if (map.inside(x, y)) stamp[map.idx(x, y)] = v;
+  };
+  const n1 = valueNoise(rng, S, 9);
+  const n2 = valueNoise(rng, S, 4);
+  const front = valueNoise(rng, S, 7);
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const i = map.idx(x, y);
+      const dx = x + 0.5 - C;
+      const dy = y + 0.5 - C;
+      const r = Math.sqrt(dx * dx + dy * dy);
+      const f = front[i];
+      const fromFront = Math.min(toBorder(dx, dy) + 3, Math.max(0, r - 9));
+      if (fromFront < 6 + f * 6) stamp[i] = MUD;
+      const edge = round ? C - r : Math.min(x, y, S - 1 - x, S - 1 - y);
+      if (round && edge < -2 + f * 3) {
+        stamp[i] = WATER;
+        continue;
+      }
+      if (clear.some((c) => (dx - c.x) * (dx - c.x) + (dy - c.y) * (dy - c.y) < c.r * c.r)) continue;
+      const v = n1[i] * 0.72 + n2[i] * 0.28;
+      if (v > (edge < 3 ? 0.42 : fromFront < 9 ? 0.7 : 0.6)) stamp[i] = FOREST;
+    }
+  }
+
+  // Étangs.
+  for (let k = 0; k < 3; k++) {
+    const [px, py] = local(rng.range(14, R * 0.9), rng.range(-24, 24));
+    const r = rng.range(2.2, 3.8);
+    if (clear.some((c) => (c.x - px) * (c.x - px) + (c.y - py) * (c.y - py) < (c.r + r + 1) * (c.r + r + 1))) continue;
+    for (let y = Math.floor(C + py - r); y <= C + py + r; y++) {
+      for (let x = Math.floor(C + px - r); x <= C + px + r; x++) {
+        const dx = (x + 0.5 - C - px) * (y % 2 === 0 ? 0.92 : 1);
+        const dy = (y + 0.5 - C - py) * 1.2;
+        if (dx * dx + dy * dy < r * r) draw(x, y, WATER);
+      }
+    }
+  }
+
+  // Village détruit au centre.
+  for (let k = 0; k < 4; k++) {
+    const [px, py] = local(rng.range(4, 17), rng.range(-9, 9));
+    const hx = Math.round(C + px);
+    const hy = Math.round(C + py);
+    const w = 2 + rng.int(3);
+    const h = 2 + rng.int(3);
+    for (let x = hx; x <= hx + w; x++) {
+      if (rng.float() < 0.62) draw(x, hy, RUIN);
+      if (rng.float() < 0.45) draw(x, hy + h, RUIN);
+    }
+    for (let y = hy; y <= hy + h; y++) if (rng.float() < 0.5) draw(hx, y, RUIN);
+  }
+
+  // Chemins toujours ouverts : vers le centre, les extensions et les frontières.
+  const path = (from: Vec, to: Vec, r: number): void => {
+    const steps = Math.ceil(Math.max(Math.abs(to[0] - from[0]), Math.abs(to[1] - from[1])) * 2);
+    for (let s = 0; s <= steps; s++) {
+      const cx = Math.floor(C + from[0] + ((to[0] - from[0]) * s) / steps);
+      const cy = Math.floor(C + from[1] + ((to[1] - from[1]) * s) / steps);
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (!map.inside(cx + dx, cy + dy) || stamp[map.idx(cx + dx, cy + dy)] < FOREST) continue;
+          const px = cx + dx + 0.5 - C;
+          const py = cy + dy + 0.5 - C;
+          draw(cx + dx, cy + dy, toBorder(px, py) < 6 || px * px + py * py < 256 ? MUD : GRASS);
+        }
+      }
+    }
+  };
+  path(base, [0, 0], 2);
+  path(base, expA, 1);
+  path(base, expB, 1);
+  path(expA, richNext, 1);
+  path(expB, richPrev, 1);
+  path(richNext, [0, 0], 1);
+  path(richPrev, [0, 0], 1);
+
+  // Chaque case lit son modèle dans le premier secteur.
+  for (let y = 0; y < S; y++) {
+    for (let x = 0; x < S; x++) {
+      const p: Vec = [x + 0.5 - C, y + 0.5 - C];
+      let sector = 0;
+      let best = -Infinity;
+      for (let k = 0; k < camps; k++) {
+        const d = p[0] * dirs[k][0] + p[1] * dirs[k][1];
+        if (d > best + 1e-9) {
+          best = d;
+          sector = k;
+        }
+      }
+      const t = turns[sector];
+      const [qx, qy] = rotate(p, { ...t, s: -t.s });
+      const cx = Math.floor(C + qx);
+      const cy = Math.floor(C + qy);
+      map.terrain[map.idx(x, y)] = map.inside(cx, cy) ? stamp[map.idx(cx, cy)] : round ? WATER : FOREST;
+    }
+  }
+
+  let nextId = 1;
+  const CLUSTER: Vec[] = [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [2, 1],
+    [1, 2],
+    [-1, 0],
+    [2, 2],
+    [0, 3],
+  ];
+  const cluster = (at: Vec, t: Turn, count: number, amount = STEEL_PER_NODE): void => {
+    for (let k = 0; k < count; k++) {
+      const [ox, oy] = quarterTurn(CLUSTER[k], t.quarter);
+      const x = Math.floor(C + at[0] + ox);
+      const y = Math.floor(C + at[1] + oy);
+      if (!map.inside(x, y) || map.occupied[map.idx(x, y)] !== 0) continue;
+      const node = { id: nextId++, x, y, amount };
+      map.terrain[map.idx(x, y)] = GRASS;
+      map.occupied[map.idx(x, y)] = node.id;
+      map.steel.push(node);
+    }
+  };
+  /** `at` : centre du puits, qui couvre 2 x 2 cases. */
+  const oil = (at: Vec): void => {
+    const x = Math.round(C + at[0]) - 1;
+    const y = Math.round(C + at[1]) - 1;
+    for (let k = 0; k < 4; k++) map.terrain[map.idx(x + (k & 1), y + (k >> 1))] = GRASS;
+    map.oil.push({ id: nextId++, x, y });
+  };
+  const plus = (a: Vec, b: Vec): Vec => [a[0] + b[0], a[1] + b[1]];
+
+  for (const t of turns) {
+    const [bx, by] = rotate(base, t);
+    const at: Vec = [Math.round(bx), Math.round(by)];
+    map.starts.push({ x: C + at[0] - 2, y: C + at[1] - 2 });
+    const spot = (dx: number, dy: number): Vec => plus(at, quarterTurn([dx, dy], t.quarter));
+    cluster(spot(-7.5, -0.5), t, 5);
+    cluster(spot(-0.5, -7.5), t, 5);
+    oil(spot(7, -6));
+  }
+  for (const t of turns) {
+    const a = rotate(expA, t);
+    const b = rotate(expB, t);
+    cluster(a, t, 6);
+    oil(plus(a, quarterTurn([4.5, -2.5], t.quarter)));
+    cluster(b, t, 6);
+    oil(plus(b, quarterTurn([-2.5, 4.5], t.quarter)));
+    const r = rotate(richNext, t);
+    cluster(r, t, 8, 1000);
+    oil(plus(r, quarterTurn([4.5, -3.5], t.quarter)));
+    // Un puits par camp au centre : la prise du village vaut la peine.
+    const w = rotate(well, t);
+    oil(plus(w, quarterTurn([0.5, 0.5], t.quarter)));
+  }
+
+  ensureReachable(map, (x, y, v) => {
+    for (const t of turns) {
+      const [rx, ry] = rotate([x + 0.5 - C, y + 0.5 - C], t);
+      const cx = Math.floor(C + rx);
+      const cy = Math.floor(C + ry);
+      if (map.inside(cx, cy) && map.occupied[map.idx(cx, cy)] === 0) map.terrain[map.idx(cx, cy)] = v;
+    }
+  });
+  return map;
+}
+
 type Setter = (x: number, y: number, v: number) => void;
 
 function carve(map: GameMap, set: Setter, x0: number, y0: number, x1: number, y1: number, r: number): void {
@@ -327,22 +593,25 @@ function carve(map: GameMap, set: Setter, x0: number, y0: number, x1: number, y1
   }
 }
 
-/** Garantit que chaque gisement est accessible à pied depuis la première base. */
+/** Garantit que chaque gisement et chaque base sont accessibles à pied depuis la première base. */
 function ensureReachable(map: GameMap, set: Setter): void {
   const s = map.starts[0];
   const targets = [
+    ...map.starts.slice(2).map((o) => [o.x + 2, o.y + 4] as const),
     ...map.steel.map((n) => [n.x, n.y] as const),
     ...map.oil.map((o) => [o.x, o.y] as const),
   ];
+  let seen = floodFill(map, s.x + 2, s.y + 5);
   for (const [tx, ty] of targets) {
-    const seen = floodFill(map, s.x + 2, s.y + 5);
     let ok = false;
     for (let dy = -1; dy <= 2 && !ok; dy++) {
       for (let dx = -1; dx <= 2 && !ok; dx++) {
         if (map.inside(tx + dx, ty + dy) && seen[map.idx(tx + dx, ty + dy)]) ok = true;
       }
     }
-    if (!ok) carve(map, set, s.x + 2, s.y + 5, tx, ty, 1);
+    if (ok) continue;
+    carve(map, set, s.x + 2, s.y + 5, tx, ty, 1);
+    seen = floodFill(map, s.x + 2, s.y + 5);
   }
 }
 

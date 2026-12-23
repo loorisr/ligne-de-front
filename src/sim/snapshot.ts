@@ -1,7 +1,8 @@
+import { power } from './diplomacy';
 import { BUILDING_KINDS, UNIT_KINDS, UNITS, type UnitKind } from './data';
 import type { Unit } from './entities';
 import { inTrench } from './movement';
-import type { EntityId, PlayerId, SimEvent } from './types';
+import type { EntityId, OfferKind, PlayerId, Relation, SimEvent } from './types';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
 import type { PlayerStats, World } from './world';
 
@@ -38,6 +39,17 @@ export interface MyState {
   pop: number;
 }
 
+/** Ce que chacun sait des accords en cours. Les offres ne sont connues que des intéressés. */
+export interface DiploState {
+  relations: Relation[][];
+  /** Tics restants avant la fin de la trêve ou la reprise de la guerre, 0 sinon. */
+  truceLeft: number[][];
+  warIn: number[][];
+  offers: { from: PlayerId; to: PlayerId; kind: OfferKind; left: number }[];
+  power: number[];
+  defeated: boolean[];
+}
+
 export interface Snapshot {
   tick: number;
   units: Float32Array;
@@ -47,6 +59,8 @@ export interface Snapshot {
   nodes: [EntityId, number][];
   me: MyState | null;
   own: OwnBuilding[];
+  /** Envoyé de temps en temps seulement. */
+  diplo: DiploState | null;
   over: { winners: PlayerId[]; stats: PlayerStats[] } | null;
   /** Durée de calcul du tic, en ms. */
   cost: number;
@@ -57,6 +71,25 @@ function orderCode(u: Unit): number {
   if (!o) return u.target ? 3 : 0;
   if (o.k === 'move') return o.attack ? 2 : 1;
   return o.k === 'attack' ? 3 : o.k === 'harvest' ? 4 : 5;
+}
+
+function diploState(w: World, viewer: PlayerId): DiploState {
+  const d = w.diplomacy;
+  const left = (m: number[][]): number[][] => m.map((row) => row.map((t) => Math.max(0, t - w.tick)));
+  const offers: DiploState['offers'] = [];
+  d.offers.forEach((row, from) =>
+    row.forEach((o, to) => {
+      if (o && (viewer === SPECTATOR || from === viewer || to === viewer)) offers.push({ from, to, kind: o.kind, left: o.until - w.tick });
+    }),
+  );
+  return {
+    relations: d.relations.map((r) => r.slice()),
+    truceLeft: left(d.truceEnd),
+    warIn: left(d.warAt),
+    offers,
+    power: power(w),
+    defeated: w.players.map((p) => p.defeated),
+  };
 }
 
 /** Photographie de la partie telle que ce joueur a le droit de la voir. */
@@ -126,6 +159,13 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
           return e.owner === viewer;
         case 'notice':
           return e.player === viewer;
+        case 'offer':
+        case 'refused':
+        case 'gift':
+        case 'say':
+          return e.from === viewer || e.to === viewer;
+        case 'signal':
+          return w.isAlly(e.from, viewer);
         default:
           return true;
       }
@@ -155,6 +195,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
             queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
             rally: b.rally && { x: b.rally.x, y: b.rally.y },
           })),
+    diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
     over: w.over ? { winners: w.winners, stats: w.players.map((x) => ({ ...x.stats })) } : null,
     cost: 0,
   };

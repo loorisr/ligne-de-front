@@ -88,6 +88,7 @@ export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by:
   let d = damage * DAMAGE_TABLE[type][u.def.armor];
   if (inTrench(w, u)) d *= TRENCH_COVER[type];
   u.hp -= d;
+  w.players[u.owner].hurt[by] += d;
   w.noteAttack(u.owner, u.x, u.y, false);
   if (u.hp <= 0) w.players[by].stats.kills++;
 }

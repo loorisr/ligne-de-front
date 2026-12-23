@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "bench": "tsx scripts/bench.ts",
-    "tournoi": "tsx scripts/tournoi.ts"
+    "tournoi": "tsx scripts/tournoi.ts",
+    "melee": "tsx scripts/melee.ts"
   },
   "dependencies": {
     "@fontsource/barlow": "^5.3.1",

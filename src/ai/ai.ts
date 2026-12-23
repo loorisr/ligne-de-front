@@ -4,9 +4,10 @@ import { lineTiles } from '../sim/geometry';
 import { OVERLAY_TRENCH } from '../sim/map';
 import { canPlace } from '../sim/orders';
 import { Rng } from '../sim/rng';
-import type { Command, Difficulty, EntityId, PlayerId } from '../sim/types';
+import type { Command, Difficulty, EntityId, GameConfig, PlayerId } from '../sim/types';
 import { canSee, EXPLORED, VISIBLE } from '../sim/visibility';
 import type { World } from '../sim/world';
+import { Diplomat } from './diplomat';
 
 interface Level {
   /** Tics entre deux réflexions. */
@@ -93,7 +94,7 @@ export class AiBrain {
   private stageX = 0;
   private stageY = 0;
   /** Bâtiments ennemis déjà repérés. */
-  private known = new Map<EntityId, { x: number; y: number }>();
+  private known = new Map<EntityId, { x: number; y: number; owner: PlayerId }>();
   private dugIn = false;
   private garrisoned = 0;
   private garrisonTick = 0;
@@ -102,12 +103,18 @@ export class AiBrain {
   /** Gisement à explorer avant de pouvoir y construire. */
   private expandTo: { x: number; y: number } | null = null;
   private expandTick = -9999;
+  /** Seulement à plus de deux camps. */
+  readonly diplomat: Diplomat | null;
+  private lastAid = -9999;
+  private lastCall = -9999;
 
   constructor(
     readonly player: PlayerId,
     difficulty: Difficulty,
-    seed: number,
+    config: GameConfig,
   ) {
+    const { seed, players } = config;
+    this.diplomat = players.length > 2 ? new Diplomat(player, seed, players.length) : null;
     this.level = LEVELS[difficulty];
     this.rng = new Rng(seed * 31 + player * 7919 + 5);
     this.wave = this.level.firstWave;
@@ -122,6 +129,7 @@ export class AiBrain {
     const army = mine.filter((u) => u.kind !== 'worker');
     const bases = w.solid.filter((b) => b.owner === this.player);
     this.scout(w);
+    this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
     const saving = this.economy(w, workers, bases, out);
     this.recruit(w, workers, army, bases, saving, out);
     this.command(w, army, bases, out);
@@ -131,7 +139,7 @@ export class AiBrain {
   /** Mémorise les bâtiments vus, oublie ceux dont la destruction est constatée. */
   private scout(w: World): void {
     for (const b of w.solid) {
-      if (w.isEnemy(this.player, b.owner) && canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy });
+      if (w.isEnemy(this.player, b.owner) && canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner });
     }
     const vis = w.players[this.player].vis;
     for (const [id, pos] of this.known) {
@@ -335,7 +343,8 @@ export class AiBrain {
 
   private frontPoint(w: World, home: Building): { x: number; y: number } {
     if (this.front) return this.front;
-    const enemy = w.players.find((p) => w.isEnemy(this.player, p.id));
+    // À plusieurs, la ligne de défense fait face au centre : elle couvre deux voisins.
+    const enemy = this.diplomat ? null : w.players.find((p) => w.isEnemy(this.player, p.id));
     const e = enemy ? w.map.starts[enemy.id] : { x: w.map.size / 2, y: w.map.size / 2 };
     const dx = e.x + 2 - home.cx;
     const dy = e.y + 2 - home.cy;
@@ -432,6 +441,15 @@ export class AiBrain {
     const home = bases.find((b) => b.kind === 'hq') ?? bases[0];
     if (!home) return;
     const front = this.frontPoint(w, home);
+    const dip = this.diplomat;
+    if (dip && dip.foe === null && this.phase !== 'gather') {
+      // Plus personne à combattre pour l'instant : retour à la base.
+      const away = army.filter((u) => this.force.has(u.id)).map((u) => u.id);
+      if (away.length > 0) out.push({ t: 'move', units: away, x: front.x, y: front.y });
+      this.force.clear();
+      this.phase = 'gather';
+      this.garrisoned = 0;
+    }
     const reserve = army.filter((u) => !this.force.has(u.id));
     const force = army.filter((u) => this.force.has(u.id));
 
@@ -451,13 +469,25 @@ export class AiBrain {
       if (power < threats && this.phase === 'stage') ids = army.map((u) => u.id);
       if (ids.length > 0) out.push({ t: 'move', units: ids, x: threat.x, y: threat.y, attack: true });
       this.garrisoned = 0;
+      if (dip && threats > power * 1.5 && w.tick - this.lastCall > sec(90) && w.players.some((p) => p.id !== this.player && !p.defeated && w.isAlly(this.player, p.id))) {
+        this.lastCall = w.tick;
+        out.push({ t: 'signal', kind: 'help', x: threat.x, y: threat.y });
+      }
     }
 
     if (this.phase === 'gather') {
-      if (!threat) this.garrison(w, reserve, front, out);
+      const aid = !threat && dip !== null && this.aidAlly(w, dip, reserve, out);
+      if (!threat && !aid) this.garrison(w, reserve, front, out);
       const size = reserve.reduce((n, u) => n + u.def.pop, 0);
       const heavies = reserve.filter((u) => u.kind === 'gun' || u.kind === 'tank').length;
       const ready = !this.level.combined || w.tick < this.level.arsenalAt + sec(90) || heavies >= 3;
+      if (dip) {
+        // Un allié a désigné une cible : partir sans attendre la vague complète.
+        const eager = dip.strike !== null && size >= Math.max(6, Math.min(this.wave, this.level.maxWave) * 0.55);
+        const full = ready && w.tick > this.level.peace && size >= Math.min(this.wave, this.level.maxWave);
+        if (!threat && !aid && dip.foe !== null && (eager || full)) this.launch(w, reserve, front, out);
+        return;
+      }
       if (!threat && ready && w.tick > this.level.peace && size >= Math.min(this.wave, this.level.maxWave)) {
         this.launch(w, reserve, front, out);
       }
@@ -492,6 +522,30 @@ export class AiBrain {
       this.forceStart = Math.max(this.forceStart, force.length + reserve.length);
       this.assault(w, reserve, out);
     }
+  }
+
+  /** Secourt un allié attaqué, à sa demande ou dès que l'attaque est visible. */
+  private aidAlly(w: World, dip: Diplomat, reserve: Unit[], out: Command[]): boolean {
+    if (reserve.length === 0) return false;
+    let spot: { x: number; y: number } | null = dip.help;
+    if (!spot) {
+      const friends = w.solid.filter((b) => b.owner !== this.player && w.isAlly(this.player, b.owner));
+      if (friends.length === 0 || reserve.length < 4) return false;
+      let pop = 0;
+      for (const u of w.units) {
+        if (u.kind === 'worker' || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+        if (!friends.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 9)) continue;
+        pop += u.def.pop;
+        spot ??= u;
+      }
+      if (pop < 4 || !spot) return false;
+    }
+    if (w.tick - this.lastAid > sec(6)) {
+      this.lastAid = w.tick;
+      this.garrisoned = 0;
+      out.push({ t: 'move', units: reserve.map((u) => u.id), x: spot.x, y: spot.y, attack: true });
+    }
+    return true;
   }
 
   private garrison(w: World, reserve: Unit[], front: { x: number; y: number }, out: Command[]): void {
@@ -551,8 +605,16 @@ export class AiBrain {
   private pickTarget(w: World, x: number, y: number): { x: number; y: number } {
     let best: { x: number; y: number } | null = null;
     let bestD = Infinity;
+    const dip = this.diplomat;
+    if (dip?.strike) {
+      // Cible désignée par un allié, tant qu'on n'y est pas arrivé.
+      const s = dip.strike;
+      if ((s.x - x) ** 2 + (s.y - y) ** 2 > 64) return { x: s.x, y: s.y };
+      dip.strike = null;
+    }
     for (const pos of this.known.values()) {
-      const d = (pos.x - x) ** 2 + (pos.y - y) ** 2;
+      if (!w.isEnemy(this.player, pos.owner)) continue;
+      const d = ((pos.x - x) ** 2 + (pos.y - y) ** 2) * (dip && pos.owner !== dip.foe ? 4 : 1);
       if (d < bestD) {
         bestD = d;
         best = pos;
@@ -560,7 +622,8 @@ export class AiBrain {
     }
     if (best) return best;
     const vis = w.players[this.player].vis;
-    for (const p of w.players) {
+    const rivals = dip ? [...w.players].sort((a, b) => Number(b.id === dip.foe) - Number(a.id === dip.foe) || a.id - b.id) : w.players;
+    for (const p of rivals) {
       if (!w.isEnemy(this.player, p.id) || p.defeated) continue;
       const s = w.map.starts[p.id];
       if (vis[w.map.idx(s.x + 2, s.y + 2)] < EXPLORED) return { x: s.x + 2, y: s.y + 2 };

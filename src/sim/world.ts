@@ -19,6 +19,7 @@ import {
   type UnitKind,
 } from './data';
 import { landShells, updatePillbox, type Shell } from './combat';
+import { Diplomacy } from './diplomacy';
 import { Building, Unit, type Entity, type Order } from './entities';
 import { FlowFields } from './flowfield';
 import { generateMap, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, type GameMap, type SteelNode } from './map';
@@ -59,6 +60,8 @@ export interface Player {
   vis: Uint8Array;
   stats: PlayerStats;
   lastNotice: Record<string, number>;
+  /** Dégâts subis, par auteur. */
+  hurt: number[];
 }
 
 /**
@@ -70,7 +73,7 @@ export class World {
   readonly map: GameMap;
   readonly rng: Rng;
   readonly players: Player[];
-  readonly relations: Relation[][];
+  readonly diplomacy: Diplomacy;
   units: Unit[] = [];
   buildings: Building[] = [];
   /** Bâtiments hors tranchées et barbelés. */
@@ -92,7 +95,7 @@ export class World {
   private pathsDirty = false;
 
   constructor(readonly config: GameConfig) {
-    this.map = generateMap(config.seed, config.size);
+    this.map = generateMap(config.seed, config.size, config.players.length);
     this.rng = new Rng(config.seed);
     this.grid = new Grid(config.size);
     this.fields = new FlowFields(this.map);
@@ -109,8 +112,9 @@ export class World {
       vis: new Uint8Array(config.size * config.size),
       stats: { kills: 0, losses: 0, trained: 0, built: 0, steel: 0 },
       lastNotice: {},
+      hurt: config.players.map(() => 0),
     }));
-    this.relations = this.players.map((a) => this.players.map((b) => (a.id === b.id ? 'ally' : 'enemy')));
+    this.diplomacy = new Diplomacy(this);
     if (config.stress) this.setupStress(config.stress);
     else this.setupBases();
     this.grid.rebuild(this.units);
@@ -123,16 +127,22 @@ export class World {
     for (const p of this.players) {
       const s = this.map.starts[p.id];
       const hq = this.addBuilding(p.id, 'hq', s.x, s.y, true);
-      const toward = s.x < this.config.size / 2 ? 1 : -1;
-      const bx = hq.cx + toward * 3.2;
-      const by = hq.cy + toward * 3.2;
+      // Unités de départ du côté du centre de la carte.
+      const tx = hq.cx < this.config.size / 2 ? 1 : -1;
+      const ty = hq.cy < this.config.size / 2 ? 1 : -1;
+      const bx = hq.cx + tx * 3.2;
+      const by = hq.cy + ty * 3.2;
       for (let i = 0; i < 6; i++) {
-        const u = this.spawn(p.id, 'worker', bx + (i - 2.5) * 0.8 * toward, by - (i - 2.5) * 0.8 * toward);
+        const u = this.spawn(p.id, 'worker', bx + (i - 2.5) * 0.8 * ty, by - (i - 2.5) * 0.8 * tx);
         const node = nearestNode(this, u.x, u.y, 20, true);
         if (node) this.giveOrder(u, { k: 'harvest', node: node.id });
       }
-      for (let i = 0; i < 3; i++) this.spawn(p.id, 'rifle', bx + toward * (2 + i * 0.8), by + toward * (3 - i * 0.8));
-      if (p.setup.ai) this.brains.push(new AiBrain(p.id, p.setup.ai, this.config.seed));
+      for (let i = 0; i < 3; i++) {
+        const near = 2 + i * 0.8;
+        const far = 3 - i * 0.8;
+        this.spawn(p.id, 'rifle', bx + tx * (tx === ty ? near : far), by + ty * (tx === ty ? far : near));
+      }
+      if (p.setup.ai) this.brains.push(new AiBrain(p.id, p.setup.ai, this.config));
     }
   }
 
@@ -150,7 +160,7 @@ export class World {
     const mix: UnitKind[] = ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank'];
     const kind = mix[this.rng.int(mix.length)];
     const s = this.map.starts[owner];
-    const e = this.map.starts[1 - owner];
+    const e = this.map.starts[(owner + 1) % this.players.length];
     const at = (from: number, to: number): number =>
       Math.min(this.config.size - 1, Math.max(0, from + (to - from) * ahead + 2 + this.rng.range(-13, 13)));
     const spot = this.map.nearestFree(at(s.x, e.x), at(s.y, e.y));
@@ -224,11 +234,15 @@ export class World {
   }
 
   relation(a: PlayerId, b: PlayerId): Relation {
-    return this.relations[a][b];
+    return this.diplomacy.relations[a][b];
   }
 
   isEnemy(a: PlayerId, b: PlayerId): boolean {
-    return this.relations[a][b] === 'enemy';
+    return this.diplomacy.relations[a][b] === 'enemy';
+  }
+
+  isAlly(a: PlayerId, b: PlayerId): boolean {
+    return this.diplomacy.relations[a][b] === 'ally';
   }
 
   emit(e: SimEvent): void {
@@ -336,7 +350,7 @@ export class World {
         break;
       case 'assist': {
         const b = this.getBuilding(cmd.building);
-        if (!b || b.owner !== player) break;
+        if (!b || !this.isAlly(player, b.owner)) break;
         for (const u of this.ownUnits(player, cmd.units)) {
           if (u.kind === 'worker') this.giveOrder(u, { k: 'build', building: b.id }, cmd.queue);
         }
@@ -381,6 +395,12 @@ export class World {
         b.hp = 0;
         break;
       }
+      case 'diplo':
+      case 'gift':
+      case 'signal':
+      case 'say':
+        this.diplomacy.exec(player, cmd);
+        break;
       case 'surrender':
         this.defeat(p);
         break;
@@ -550,6 +570,7 @@ export class World {
     this.tick++;
     this.events = [];
     this.fields.beginTick(this.tick);
+    this.diplomacy.update();
     for (const b of this.brains) for (const cmd of b.think(this)) this.exec({ player: b.player, cmd });
     for (const c of commands) this.exec(c);
     if (this.pathsDirty && this.tick % 40 === 0) {
@@ -586,7 +607,7 @@ export class World {
         if ((this.tick + b.id) % HOSPITAL_MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
         if ((this.tick + b.id) % HOSPITAL_HEAL_TICKS === 0) {
           this.grid.query(this.units, b.cx, b.cy, HOSPITAL_RADIUS, (u) => {
-            if (u.owner === b.owner && u.def.armor === 'infantry' && u.hp > 0 && u.hp < u.def.hp) {
+            if (this.isAlly(b.owner, u.owner) && u.def.armor === 'infantry' && u.hp > 0 && u.hp < u.def.hp) {
               u.hp = Math.min(u.def.hp, u.hp + 1);
             }
           });
@@ -661,6 +682,7 @@ export class World {
   damageBuilding(b: Building, amount: number, by: PlayerId): void {
     if (b.hp <= 0) return;
     b.hp -= amount;
+    this.players[b.owner].hurt[by] += amount;
     if (!b.def.passable) this.noteAttack(b.owner, b.cx, b.cy, true);
     if (b.hp <= 0 && !b.def.passable) this.players[by].stats.kills++;
   }
@@ -731,7 +753,8 @@ export class World {
   private checkVictory(): void {
     if (this.over) return;
     const alive = this.players.filter((p) => !p.defeated);
-    if (alive.some((a) => alive.some((b) => this.isEnemy(a.id, b.id)))) return;
+    // Une trêve ne suffit pas à finir la partie : il faut une alliance entre tous les survivants.
+    if (alive.some((a) => alive.some((b) => !this.isAlly(a.id, b.id)))) return;
     this.over = true;
     this.winners = alive.map((p) => p.id);
     this.emit({ t: 'gameover', winners: this.winners });
@@ -754,6 +777,7 @@ export class World {
       mix(p.oil);
       mix(p.men);
       mix(p.pop);
+      if (this.config.diplomacy) for (const r of this.diplomacy.relations[p.id]) mix(r === 'enemy' ? 0 : r === 'ally' ? 1 : 2);
     }
     for (const u of this.units) {
       mix(u.id);
