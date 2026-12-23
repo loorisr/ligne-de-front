@@ -58,7 +58,7 @@ export class Effects {
   private tracers: InstancedMesh;
   private tr: { x: number; y: number; z: number; dx: number; dy: number; dz: number; len: number; t: number; dur: number }[] = [];
   private shells: InstancedModel;
-  private sh: { x: number; y: number; z: number; tx: number; ty: number; tz: number; t: number; dur: number; arc: number; heavy: boolean }[] = [];
+  private sh: { x: number; y: number; z: number; tx: number; ty: number; tz: number; t: number; dur: number; arc: number; heavy: boolean; trail: 'none' | 'thin' | 'rocket'; bomb: boolean }[] = [];
   private craters: InstancedModel;
   private cr: { x: number; y: number; z: number; s: number; a: number }[] = [];
   private crNext = 0;
@@ -158,8 +158,9 @@ export class Effects {
     this.glow[i] = glow ? 1 : 0;
   }
 
-  muzzle(x: number, z: number, dx: number, dz: number, big: boolean): void {
-    const y = this.heightAt(x, z) + (big ? 0.6 : 0.5);
+  /** `up` : altitude du tireur. */
+  muzzle(x: number, z: number, dx: number, dz: number, big: boolean, up = 0): void {
+    const y = this.heightAt(x, z) + up + (big ? 0.6 : 0.5);
     const r = big ? 1 : 0.55;
     const mx = x + dx * r;
     const mz = z + dz * r;
@@ -173,10 +174,10 @@ export class Effects {
     }
   }
 
-  tracer(x: number, z: number, tx: number, tz: number): void {
+  tracer(x: number, z: number, tx: number, tz: number, up = 0, tup = 0): void {
     if (this.tr.length >= MAX_TRACERS) return;
-    const y = this.heightAt(x, z) + 0.5;
-    const ty = this.heightAt(tx, tz) + 0.4;
+    const y = this.heightAt(x, z) + up + 0.5;
+    const ty = this.heightAt(tx, tz) + tup + 0.4;
     const dx = tx - x + rnd(0.25);
     const dy = ty - y;
     const dz = tz - z + rnd(0.25);
@@ -184,7 +185,7 @@ export class Effects {
     this.tr.push({ x, y, z, dx: dx / len, dy: dy / len, dz: dz / len, len, t: 0, dur: len / 55 });
   }
 
-  shell(x: number, z: number, tx: number, tz: number, seconds: number, heavy: boolean): void {
+  shell(x: number, z: number, tx: number, tz: number, seconds: number, heavy: boolean, rocket = false): void {
     const d = Math.hypot(tx - x, tz - z);
     this.sh.push({
       x,
@@ -197,7 +198,38 @@ export class Effects {
       dur: Math.max(0.05, seconds),
       arc: heavy ? d * 0.22 : 0.15,
       heavy,
+      trail: rocket ? 'rocket' : heavy ? 'thin' : 'none',
+      bomb: false,
     });
+    if (!rocket) return;
+    // Souffle arrière du lance-roquettes.
+    const y = this.heightAt(x, z) + 0.75;
+    for (let k = 0; k < 5; k++) {
+      const v = 1.2 + k * 0.6;
+      this.spawn(x - ((tx - x) / d) * 0.5, y, z - ((tz - z) / d) * 0.5, (-(tx - x) / d) * v, 0.2, (-(tz - z) / d) * v, 0.8, 0.25, 0.9, '#cfc6b4', 0.45);
+    }
+  }
+
+  /** Bombe larguée d'une altitude `up`. */
+  bomb(x: number, z: number, up: number, tx: number, tz: number, seconds: number): void {
+    const ty = this.heightAt(tx, tz);
+    this.sh.push({ x, y: this.heightAt(x, z) + up, z, tx, ty, tz, t: 0, dur: Math.max(0.1, seconds), arc: 0, heavy: true, trail: 'none', bomb: true });
+  }
+
+  /** Éclat noir d'un obus antiaérien. */
+  flakBurst(x: number, z: number, up: number): void {
+    const px = x + rnd(0.8);
+    const py = this.heightAt(x, z) + up + rnd(0.6);
+    const pz = z + rnd(0.8);
+    this.spawn(px, py, pz, 0, 0, 0, 0.1, 0.6, 0.3, '#ffc873', 1, 0, true);
+    this.spawn(px, py, pz, 0.15, 0.1, 0, 1.1, 0.3, 0.75, '#2e2a26', 0.7);
+  }
+
+  /** Avion touché en vol. */
+  airburst(x: number, y: number, z: number): void {
+    this.spawn(x, y, z, 0, 0, 0, 0.2, 1.6, 0.9, '#ffd98c', 1, 0, true);
+    for (let k = 0; k < 7; k++) this.spawn(x, y, z, rnd(1.6), rnd(1), rnd(1.6), 1 + Math.random() * 0.6, 0.35, 1.1, k % 2 ? '#3a3530' : '#6d5c47', 0.6);
+    this.spark(x, y, z);
   }
 
   explosion(x: number, z: number, heavy: boolean): void {
@@ -317,14 +349,15 @@ export class Effects {
       const k = s.t / s.dur;
       const x = s.x + (s.tx - s.x) * k;
       const z = s.z + (s.tz - s.z) * k;
-      const y = s.y + (s.ty - s.y) * k + s.arc * 4 * k * (1 - k);
+      const y = s.y + (s.ty - s.y) * (s.bomb ? k * k : k) + s.arc * 4 * k * (1 - k);
       const dx = s.tx - s.x;
       const dz = s.tz - s.z;
       const d = Math.hypot(dx, dz) || 1;
-      const slope = (s.ty - s.y + s.arc * 4 * (1 - 2 * k)) / d;
-      const size = s.heavy ? 1.25 : 0.7;
+      const slope = ((s.ty - s.y) * (s.bomb ? 2 * k : 1) + s.arc * 4 * (1 - 2 * k)) / d;
+      const size = s.bomb ? 1.9 : s.heavy ? 1.25 : s.trail === 'rocket' ? 1 : 0.7;
       this.shells.push(x, y, z, dx / d, dz / d, size, size, size, 1, 1, 1, 1, 0, 0, 0, 0, Math.atan(slope));
-      if (s.heavy && Math.random() < 0.35) this.spawn(x, y, z, 0, 0.05, 0, 0.5, 0.12, 0.35, '#cfc8ba', 0.3);
+      if (s.trail === 'rocket') this.spawn(x, y, z, rnd(0.1), 0.1, rnd(0.1), 0.6, 0.16, 0.5, '#d8d0be', 0.5);
+      if (s.trail === 'thin' && Math.random() < 0.35) this.spawn(x, y, z, 0, 0.05, 0, 0.5, 0.12, 0.35, '#cfc8ba', 0.3);
     }
     this.shells.end();
   }

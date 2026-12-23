@@ -4,6 +4,7 @@ import {
   MEN_CAP,
   TPS,
   UNITS,
+  type AgeId,
   type BuildingKind,
   type Cost,
   type UnitKind,
@@ -38,6 +39,9 @@ export const ICONS = {
   attack: '<svg viewBox="0 0 24 24"><path d="M5 5l11 11M19 5L8 16" stroke="#1b2128" stroke-width="2.4"/><path d="M4 16l4 4M20 16l-4 4" stroke="#b22d25" stroke-width="3"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8z" fill="#b22d25"/><path d="M8 12h8" stroke="#fff" stroke-width="3"/></svg>',
   hold: '<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z" fill="#5f7a8e"/><path d="M12 6v12" stroke="#fff" stroke-width="2"/></svg>',
+  land: '<svg viewBox="0 0 24 24"><path d="M3 20h18" stroke="#1b2128" stroke-width="2.6"/><path d="M4 5l5 1 4 4 5 2c2 1 3 3 1 3L6 12z" fill="#5f7a8e"/><path d="M9 16l3 3 3-3" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
+  wings: '<svg viewBox="0 0 24 24"><path d="M11 2h2l1 6 8 5v2l-8-2-.6 5 2.6 2v1.6h-8V20l2.6-2-.6-5-8 2v-2l8-5z" fill="#3f5563"/><circle cx="5" cy="13" r="1.6" fill="#b22d25"/><circle cx="19" cy="13" r="1.6" fill="#b22d25"/></svg>',
+  age: '<svg viewBox="0 0 24 24"><path d="M12 2l1.5 2.6 3-.4.8 2.9 2.7 1.2-1 2.8 1.7 2.4-2.4 1.8.1 3-3 .4-1.5 2.6L12 20l-1.9 1.3-1.5-2.6-3-.4.1-3-2.4-1.8L5 11.1 4 8.3l2.7-1.2.8-2.9 3 .4z" fill="#8a6a2c"/><circle cx="12" cy="12" r="5.2" fill="#efe3c4"/><path d="M12 8.2v7M8.8 11.2L12 8l3.2 3.2" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
   demolish: '<svg viewBox="0 0 24 24"><path d="M4 20h16v-6l-4 2-2-5-3 3-3-4-4 4z" fill="#47525b"/><path d="M12 2l1 4 4-2-2 4 4 1-4 2" stroke="#b22d25" stroke-width="1.8" fill="none"/></svg>',
 };
 
@@ -63,6 +67,8 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: 'Forme au moins 6 combattants à la caserne.', done: (h) => h.army >= 6 },
   { text: 'Creuse une tranchée entre ta base et le centre de la carte et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
+  { text: 'Au quartier général, passe à la Guerre mécanisée (450 acier, 100 pétrole).', done: (h) => h.age === 2, skip: (h) => h.age === null },
+  { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.age === null },
   { text: 'Détruis le QG, les casernes et les arsenaux ennemis.', done: () => false },
 ];
 
@@ -75,6 +81,9 @@ export interface Progress {
   derrick: boolean;
   trench: number;
   arsenal: boolean;
+  /** Null quand la partie reste en 1914-1918. */
+  age: AgeId | null;
+  airfield: boolean;
 }
 
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
@@ -173,7 +182,9 @@ export class Hud {
     const w = tip.offsetWidth;
     const h = tip.offsetHeight;
     tip.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
-    tip.style.top = `${r.top > innerHeight / 2 ? Math.min(r.top, $('bottom').offsetTop + (innerWidth <= 620 ? 0 : r.top)) - h - 10 : r.bottom + 8}px`;
+    // Au-dessus du panneau, pour ne jamais cacher les autres boutons.
+    const above = t.dataset.slot || innerWidth <= 620 ? Math.min(r.top, $('bottom').offsetTop) : r.top;
+    tip.style.top = `${r.top > innerHeight / 2 ? above - h - 10 : r.bottom + 8}px`;
   }
 
   stocks(me: MyState): void {
@@ -283,6 +294,8 @@ export class Hud {
   private unitSheet(u: UnitView, { mine, tag }: Selection): string {
     const d = UNITS[u.kind];
     const w = d.weapon;
+    const f = d.flight;
+    const decimal = (n: number): string => String(n).replace('.', ',');
     const state = [mine ? ORDER_LABELS[u.order] : tag];
     if (u.flags & F_TRENCH) state.push('à couvert');
     if (w && w.setup > 0) state.push(u.flags & F_DEPLOYED ? 'en batterie' : 'à mettre en batterie');
@@ -291,7 +304,8 @@ export class Hud {
       `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
       `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
       (w
-        ? `<span>Dégâts <b>${w.damage}</b></span><span>Cadence <b>${(TPS / w.reload).toFixed(1).replace('.', ',')}/s</b></span><span>Portée <b>${String(w.range).replace('.', ',')}</b></span>`
+        ? `<span>Dégâts <b>${w.damage}</b></span>` +
+          (f && !mine ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span><span>Portée <b>${decimal(w.range)}</b></span>`)
         : '') +
       `</div></div></div>`
     );
@@ -315,6 +329,7 @@ export class Hud {
     const site = b.built < 1;
     const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) : site ? `En chantier, ${Math.floor(b.built * 100)} %` : '';
     const q = sel.own?.queue ?? [];
+    const study = sel.own?.research ?? 0;
     const queue = q.length
       ? `<div class="queue">${q
           .map(
@@ -322,10 +337,13 @@ export class Hud {
               `<button type="button" data-queue="${i}" data-building="${b.id}" data-tip="${esc(UNITS[it.kind].name)} en formation : cliquer pour annuler et être remboursé" aria-label="Annuler ${esc(UNITS[it.kind].name)}"><img src="${this.portraits.get(it.kind)}" alt="">${i === 0 ? `<i style="width:${Math.round(it.frac * 100)}%"></i>` : ''}</button>`,
           )
           .join('')}</div>`
-      : `<p class="desc">${esc(d.desc)}</p>`;
+      : study > 0
+        ? ''
+        : `<p class="desc">${esc(d.desc)}</p>`;
+    const research = study > 0 ? `<p class="study">Passage à l'âge suivant, ${Math.floor(study * 100)} %<span><i style="width:${Math.round(study * 100)}%"></i></span></p>` : '';
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
-      `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${queue}` +
+      `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${research}${queue}` +
       `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span></div></div></div>`
     );
   }

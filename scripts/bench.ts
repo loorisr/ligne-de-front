@@ -1,11 +1,12 @@
-/** Coût du moteur de règles avec beaucoup d'unités. Usage : npm run bench -- [unités] [secondes simulées] */
-import { TPS } from '../src/sim/data';
+/** Coût du moteur de règles avec beaucoup d'unités. Usage : npm run bench -- [unités] [secondes simulées] [âge] */
+import { TPS, type AgeId } from '../src/sim/data';
 import { World } from '../src/sim/world';
 
-const [n = '1000', s = '60'] = process.argv.slice(2);
+const [n = '1000', s = '60', age = '1'] = process.argv.slice(2);
 const w = new World({
   seed: 1,
   size: 96,
+  ages: [Number(age) as AgeId, Number(age) as AgeId],
   stress: Number(n),
   players: [
     { name: 'A', color: 0, ai: null },

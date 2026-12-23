@@ -24,6 +24,8 @@ export const PART = {
   beam: 7,
   tool: 8,
   cargo: 9,
+  prop: 10,
+  dish: 11,
 } as const;
 
 export interface PieceOptions {

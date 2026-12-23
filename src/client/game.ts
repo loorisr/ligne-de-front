@@ -1,4 +1,4 @@
-import { BUILDINGS, TPS, UNITS, type BuildingKind, type UnitKind } from '../sim/data';
+import { AGES, AGE_UP, BUILDINGS, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type UnitKind } from '../sim/data';
 import type { MyState, OwnBuilding, Snapshot } from '../sim/snapshot';
 import type { Command, GameConfig, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
@@ -24,7 +24,12 @@ export interface EndReport {
   rows: { name: string; trained: number; losses: number; kills: number; built: number; steel: number }[];
 }
 
-const BUILD_SLOTS: BuildingKind[] = ['depot', 'derrick', 'barracks', 'arsenal', 'hospital', 'pillbox', 'trench', 'wire', 'hq'];
+/** Une rangée pour produire, une pour soutenir, une pour défendre. */
+const BUILD_SLOTS: BuildingKind[] = [
+  'depot', 'derrick', 'barracks', 'arsenal',
+  'hospital', 'airfield', 'radar', 'hq',
+  'trench', 'wire', 'pillbox', 'flaktower',
+];
 const SPEEDS = [1, 1.5, 2, 3];
 
 const NOTICES: Record<NoticeCode, string> = {
@@ -35,6 +40,8 @@ const NOTICES: Record<NoticeCode, string> = {
   badPlace: 'Impossible de construire ici',
   needBuilding: 'Bâtiment requis',
   queueFull: 'File de formation pleine',
+  noStand: 'Aérodrome plein : quatre avions au maximum',
+  noBase: "Aérodrome perdu : des avions n'ont plus où se poser",
   underAttack: 'Nos troupes sont attaquées',
   baseUnderAttack: 'Notre base est attaquée',
   built: 'Construction terminée',
@@ -73,6 +80,8 @@ export class Game {
   private perf = false;
   private foreign = new Map<string, string>();
   private talked = false;
+  /** Âge affiché : celui du joueur, ou le plus avancé pour un spectateur. */
+  private age: AgeId = 1;
   private slow = 0;
   private occupied = new Uint8Array(0);
   private occupiedAt = -1;
@@ -133,6 +142,7 @@ export class Game {
     this.ended = false;
     this.surrendered = false;
     this.talked = false;
+    this.setAge(config.ages?.[0] ?? 1);
     this.lastAlert = null;
     this.occupiedAt = -1;
     this.view.load(config, this.viewer);
@@ -167,8 +177,20 @@ export class Game {
     this.view.resize();
   }
 
+  /** Dernier âge accessible dans cette partie. */
+  private get maxAge(): AgeId {
+    return this.config.ages?.[1] ?? 1;
+  }
+
+  private setAge(age: AgeId): void {
+    this.age = age;
+    const a = AGES.find((x) => x.id === age)!;
+    $('age').textContent = `${a.name}, ${a.years}`;
+  }
+
   private makePortraits(color: number): void {
     for (const k of [...Object.keys(UNITS), ...Object.keys(BUILDINGS)]) {
+      if ((UNITS[k as UnitKind] ?? BUILDINGS[k as BuildingKind]).age > this.maxAge) continue;
       this.hud.portraits.set(k, this.view.portrait(k as UnitKind | BuildingKind, color));
     }
   }
@@ -206,6 +228,8 @@ export class Game {
     this.tick = s.tick;
     this.view.apply(s, performance.now());
     if (s.me) this.me = s.me;
+    const age = s.me?.age ?? s.diplo?.ages.reduce((a, x) => (x > a ? x : a));
+    if (age && age !== this.age) this.setAge(age);
     this.own.clear();
     for (const b of s.own) this.own.set(b.id, b);
     if (this.kind === 'demo') return;
@@ -215,10 +239,16 @@ export class Game {
       this.report(e, s.events);
       switch (e.t) {
         case 'shot': {
-          const v = e.kind === 'mg' || e.kind === 'pillbox' ? 'mg' : e.kind === 'gun' ? 'gun' : e.kind === 'tank' ? 'cannon' : 'rifle';
-          this.sound(v, e.x, e.y);
+          const w = weaponOf(e.kind)!;
+          this.sound(w.type === 'bullet' ? (w.suppress ? 'mg' : 'rifle') : w.type === 'shell' ? 'gun' : w.type === 'bomb' ? 'whistle' : w.type, e.x, e.y);
           break;
         }
+        case 'bomb':
+          this.sound('whistle', e.tx, e.ty);
+          break;
+        case 'age':
+          this.reach(e.player, e.age);
+          break;
         case 'boom':
           this.sound(e.heavy ? 'bigboom' : 'boom', e.x, e.y);
           break;
@@ -247,6 +277,16 @@ export class Game {
       this.audio.play('lose');
       this.finish({ won: false, early: true, winner: '', tick: s.tick }, s.stats);
     }
+  }
+
+  private reach(player: number, age: AgeId): void {
+    if (this.kind === 'stress') return;
+    const mine = player === this.viewer;
+    const name = AGES.find((a) => a.id === age)!.name;
+    const who = this.viewer >= 0 && this.config.players.length < 3 ? "L'ennemi" : this.config.players[player].name;
+    if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, l'arsenal et les chantiers ont de nouveaux modèles`, false, 8000);
+    else this.hud.toast(`${who} entre dans la ${name}`, this.viewer >= 0 && this.stance(player) === 'enemy', 6000);
+    this.audio.play(mine ? 'age' : 'ready');
   }
 
   private finish(r: Omit<EndReport, 'rows' | 'surrendered'>, stats: PlayerStats[]): void {
@@ -330,7 +370,7 @@ export class Game {
     let text = NOTICES[code];
     if (code === 'needBuilding' && kind) text = `Il faut d'abord : ${BUILDINGS[kind].name.toLowerCase()}`;
     if (code === 'built' && kind) text = `${BUILDINGS[kind].name} : construction terminée`;
-    const alarm = code === 'underAttack' || code === 'baseUnderAttack';
+    const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase';
     const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
     if (lack) this.hud.flashLack(lack);
     this.hud.toast(text, alarm || lack !== null || code === 'badPlace');
@@ -404,6 +444,8 @@ export class Game {
     let found = this.view.unitsIn(x0, y0, x1, y1, (u) => u.owner === this.viewer);
     // Un cadre qui contient des combattants laisse les sapeurs à leur travail.
     if (found.some((u) => u.kind !== 'worker')) found = found.filter((u) => u.kind !== 'worker');
+    // De même, des troupes au sol laissent les avions à leur aérodrome.
+    if (found.some((u) => !UNITS[u.kind].flight)) found = found.filter((u) => !UNITS[u.kind].flight);
     const ids = found.map((u) => u.id);
     this.select(add ? [...new Set([...this.commandable().map((u) => u.id), ...ids])] : ids);
     if (ids.length > 0) this.audio.play('click');
@@ -418,7 +460,18 @@ export class Game {
   }
 
   selectArmy(): void {
-    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker').map((u) => u.id));
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !UNITS[u.kind].flight).map((u) => u.id));
+  }
+
+  selectPlanes(): void {
+    const ids = [...this.view.units.values()].filter((u) => u.owner === this.viewer && UNITS[u.kind].flight).map((u) => u.id);
+    if (ids.length > 0) this.select(ids);
+  }
+
+  /** Vrai si la sélection ne contient que des avions. */
+  airOnly(): boolean {
+    const units = this.commandable();
+    return units.length > 0 && units.every((u) => UNITS[u.kind].flight);
   }
 
   private idleWorkers(): UnitView[] {
@@ -472,7 +525,7 @@ export class Game {
     const node = this.nodeAt(p.x, p.y);
     if (ids.length === 0) {
       const b = this.selectedBuilding();
-      if (b && b.owner === this.viewer && BUILDINGS[b.kind].trains.length > 0) {
+      if (b && b.owner === this.viewer && BUILDINGS[b.kind].trains.length > 0 && !BUILDINGS[b.kind].stands) {
         this.send({ t: 'rally', building: b.id, x: p.x, y: p.y, node: node ?? undefined });
         this.view.ping(p.x, p.y, '#f3ead2');
         this.audio.play('order');
@@ -486,6 +539,13 @@ export class Game {
       this.send({ t: 'attack', units: ids, target: foe.id, queue });
       this.view.ping(x, y, '#e5402f');
       this.audio.play('attack');
+      return;
+    }
+    const under = this.view.buildingAt(p.x, p.y);
+    if (this.airOnly() && under?.owner === this.viewer && under.kind === 'airfield') {
+      this.send({ t: 'stop', units: ids });
+      this.view.ping(p.x, p.y, '#f0c65a');
+      this.audio.play('order');
       return;
     }
     const workers = units.filter((u) => u.kind === 'worker').map((u) => u.id);
@@ -546,8 +606,8 @@ export class Game {
 
   attackMoveAt(px: number, py: number, queue: boolean): void {
     const units = this.commandable().map((u) => u.id);
-    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy');
     const p = this.view.pick(px, py);
+    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy') ?? (p && this.airOnly() ? this.foeBuilding(p.x, p.y) : null);
     if (foe) this.send({ t: 'attack', units, target: foe.id, queue });
     else if (p) return this.orderMove(p.x, p.y, true, queue);
     this.audio.play('attack');
@@ -616,7 +676,7 @@ export class Game {
     if (this.viewer < 0) return [];
     const units = this.commandable();
     const list: CommandButton[] = [];
-    const lack = (c: { steel: number; oil: number; men: number }): boolean => {
+    const lack = (c: Cost): boolean => {
       const m = this.me;
       if (!m) return true;
       const code = m.steel < c.steel ? 'noSteel' : m.oil < c.oil ? 'noOil' : m.men < c.men ? 'noMen' : null;
@@ -628,7 +688,9 @@ export class Game {
       if (units.every((u) => u.kind === 'worker')) {
         BUILD_SLOTS.forEach((kind, slot) => {
           const d = BUILDINGS[kind];
-          const locked = d.requires && !this.has(d.requires) ? `Il faut d'abord : ${BUILDINGS[d.requires].name.toLowerCase()}` : undefined;
+          if (d.age > this.maxAge) return;
+          const early = d.age > this.age ? `Il faut d'abord entrer dans la ${AGES[d.age - 1].name} (quartier général)` : undefined;
+          const locked = early ?? (d.requires && !this.has(d.requires) ? `Il faut d'abord : ${BUILDINGS[d.requires].name.toLowerCase()}` : undefined);
           list.push({
             slot,
             title: d.name,
@@ -638,12 +700,35 @@ export class Game {
             locked,
             active: this.input.mode?.t === 'build' && this.input.mode.kind === kind,
             run: () => {
-              if (locked) this.notice('needBuilding', undefined, undefined, d.requires!);
+              if (early) this.refuse(early);
+              else if (locked) this.notice('needBuilding', undefined, undefined, d.requires!);
               else if (!lack(d.cost)) this.input.setMode({ t: 'build', kind });
             },
           });
         });
-        list.push(this.stopButton(11, ids));
+        if (this.maxAge === 1) list.push(this.stopButton(11, ids));
+        return list;
+      }
+      if (this.airOnly()) {
+        list.push({
+          slot: 0,
+          title: 'Attaquer ou patrouiller',
+          desc: 'Clique sur une cible pour la frapper jusqu’à sa destruction, ou sur un point à surveiller. Les avions rentrent seuls se réarmer.',
+          icon: ICONS.attack,
+          active: this.input.mode?.t === 'attack',
+          run: () => this.input.setMode({ t: 'attack' }),
+        });
+        list.push({ ...this.stopButton(1, ids), title: 'Rentrer à la base', desc: 'Annule la mission. Les chasseurs au sol décollent seuls si un avion ennemi approche.', icon: ICONS.land });
+        list.push({
+          slot: 2,
+          title: 'Rester au sol',
+          desc: 'Rentre et ne décolle plus sans ordre, même en cas de raid.',
+          icon: ICONS.hold,
+          run: () => {
+            this.send({ t: 'hold', units: ids });
+            this.audio.play('order');
+          },
+        });
         return list;
       }
       list.push({
@@ -671,7 +756,7 @@ export class Game {
     if (!b || b.owner !== this.viewer) return list;
     const d = BUILDINGS[b.kind];
     if (b.built >= 1) {
-      d.trains.forEach((kind, slot) => {
+      trainable(b.kind, this.age).forEach((kind, slot) => {
         const u = UNITS[kind];
         list.push({
           slot,
@@ -688,6 +773,16 @@ export class Game {
         });
       });
     }
+    if (b.built >= 1 && b.kind === 'hq' && this.age < this.maxAge) list.push(this.advanceButton(b, lack));
+    if (b.built >= 1 && d.stands) {
+      list.push({
+        slot: 4,
+        title: "Choisir l'aviation",
+        desc: 'Sélectionne tous tes avions, en vol ou au sol (touche B).',
+        icon: ICONS.wings,
+        run: () => this.selectPlanes(),
+      });
+    }
     list.push({
       slot: 11,
       title: b.built < 1 ? 'Annuler le chantier' : 'Démolir',
@@ -696,6 +791,47 @@ export class Game {
       run: () => this.demolish(),
     });
     return list;
+  }
+
+  private refuse(text: string): void {
+    this.hud.toast(text, true);
+    this.audio.play('deny');
+  }
+
+  /** Passage à l'âge suivant, étudié au quartier général. */
+  private advanceButton(b: BuildingView, lack: (c: Cost) => boolean): CommandButton {
+    const next = AGES[this.age];
+    const up = AGE_UP[next.id]!;
+    const running = [...this.own.values()].find((o) => o.research > 0);
+    if (running) {
+      return {
+        slot: 4,
+        title: `Annuler le passage à la ${next.name}`,
+        desc: 'Arrête la modernisation et rembourse son coût.',
+        icon: ICONS.age,
+        active: true,
+        run: () => {
+          this.send({ t: 'cancelAdvance', building: running.id });
+          this.audio.play('click');
+        },
+      };
+    }
+    const locked = this.has(up.requires) ? undefined : `Il faut d'abord : ${BUILDINGS[up.requires].name.toLowerCase()}`;
+    return {
+      slot: 4,
+      title: `${next.name}, ${next.years}`,
+      desc: `Change d'âge en ${Math.round(up.time / TPS)} s : infanterie rééquipée sur place, nouveaux blindés, avions, radar, défense antiaérienne. Acier et pétrole rentrent plus vite.`,
+      cost: up.cost,
+      icon: ICONS.age,
+      locked,
+      run: () => {
+        if (locked) this.notice('needBuilding', undefined, undefined, up.requires);
+        else if (!lack(up.cost)) {
+          this.send({ t: 'advance', building: b.id });
+          this.audio.play('build');
+        }
+      },
+    };
   }
 
   private stopButton(slot: number, units: number[]): CommandButton {
@@ -741,7 +877,7 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.maxAge > 1 ? this.age : null, airfield: false };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
@@ -753,6 +889,7 @@ export class Game {
       if (b.kind === 'barracks') p.barracks = true;
       if (b.kind === 'derrick') p.derrick = true;
       if (b.kind === 'arsenal') p.arsenal = true;
+      if (b.kind === 'airfield') p.airfield = true;
       if (b.kind === 'trench') p.trench++;
     }
     return p;

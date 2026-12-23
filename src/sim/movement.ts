@@ -111,6 +111,12 @@ function displace(w: World, u: Unit, dx: number, dy: number): void {
 export function moveUnits(w: World): void {
   const { map } = w;
   for (const u of w.units) {
+    if (u.def.flight) {
+      if (!u.moving) continue;
+      u.x = Math.min(map.size - 0.6, Math.max(0.6, u.x + u.vx));
+      u.y = Math.min(map.size - 0.6, Math.max(0.6, u.y + u.vy));
+      continue;
+    }
     const cx = Math.floor(u.x);
     const cy = Math.floor(u.y);
     if (!map.free(cx, cy)) {
@@ -173,9 +179,9 @@ export function inTrench(w: World, u: Unit): boolean {
   );
 }
 
-/** Les sapeurs qui récoltent se croisent sans se gêner. */
+/** Les sapeurs qui récoltent se croisent sans se gêner, les avions survolent tout. */
 function ghost(u: Unit): boolean {
-  return u.kind === 'worker' && u.orders.length > 0 && u.orders[0].k === 'harvest';
+  return u.def.flight !== undefined || (u.kind === 'worker' && u.orders.length > 0 && u.orders[0].k === 'harvest');
 }
 
 function separate(w: World): void {

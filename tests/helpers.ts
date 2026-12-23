@@ -1,18 +1,19 @@
-import type { BuildingKind, UnitKind } from '../src/sim/data';
+import type { AgeId, BuildingKind, UnitKind } from '../src/sim/data';
 import type { Command, Difficulty, PlayerCommand } from '../src/sim/types';
 import { World } from '../src/sim/world';
 
-export function newWorld(seed = 7, ai: (Difficulty | null)[] = [null, null]): World {
+export function newWorld(seed = 7, ai: (Difficulty | null)[] = [null, null], ages?: [AgeId, AgeId]): World {
   return new World({
     seed,
+    ages,
     size: 96,
     players: ai.map((a, i) => ({ name: `J${i}`, color: i, ai: a })),
   });
 }
 
 /** Terrain nu avec les deux QG, sans aucune unité : pour isoler une règle. */
-export function arena(seed = 7): World {
-  const w = newWorld(seed);
+export function arena(seed = 7, ages?: [AgeId, AgeId]): World {
+  const w = newWorld(seed, [null, null], ages);
   w.units.length = 0;
   w.players.forEach((p) => {
     p.pop = 0;

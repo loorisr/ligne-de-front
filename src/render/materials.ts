@@ -63,7 +63,7 @@ function bind(shader: WebGLProgramParametersWithUniforms): void {
 /**
  * Matériau des unités, bâtiments et décors instanciés.
  * aPart : 0 fixe, 1-2 jambes, 3 tourelle, 4 affût qui recule, 5 canon de tourelle,
- *         6 drapeau, 7 balancier, 8 outil, 9 chargement.
+ *         6 drapeau, 7 balancier, 8 outil, 9 chargement, 10 hélice, 11 antenne tournante.
  * iTeam : couleur du camp + luminosité. iAnim : phase, amplitude, angle ou charge, recul ou outil.
  */
 export function modelMaterial(): MeshLambertMaterial {
@@ -111,8 +111,12 @@ if (aPart > 0.5) {
     p.xy = rot(p.xy, sin(uTime * 2.2 + instanceMatrix[3][0]) * 0.28);
   } else if (aPart < 8.5) {
     p.xy = rot(p.xy, iAnim.w);
-  } else {
+  } else if (aPart < 9.5) {
     p *= iAnim.z;
+  } else if (aPart < 10.5) {
+    p.yz = rot(p.yz, iAnim.x);
+  } else {
+    p.xz = rot(p.xz, uTime * 1.1);
   }
   transformed = p + aPivot;
 }

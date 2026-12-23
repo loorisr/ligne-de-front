@@ -1,9 +1,12 @@
 import {
+  AGE_UP,
   BUILDINGS,
   HOSPITAL_HEAL_TICKS,
   HOSPITAL_MEN_TICKS,
   HOSPITAL_RADIUS,
   HQ_STEEL_TICKS,
+  LATE_START,
+  MAX_AGE,
   MAX_POP,
   MAX_QUEUE,
   MEN_CAP,
@@ -14,11 +17,14 @@ import {
   START_STEEL,
   UNITS,
   sec,
+  trainable,
+  type AgeId,
   type BuildingKind,
   type Cost,
   type UnitKind,
 } from './data';
-import { landShells, updatePillbox, type Shell } from './combat';
+import { freeStand, standPos } from './air';
+import { canHit, landShells, updatePillbox, type Shell } from './combat';
 import { Diplomacy } from './diplomacy';
 import { Building, Unit, type Entity, type Order } from './entities';
 import { FlowFields } from './flowfield';
@@ -51,6 +57,7 @@ export interface PlayerStats {
 export interface Player {
   id: PlayerId;
   setup: PlayerSetup;
+  age: AgeId;
   steel: number;
   oil: number;
   men: number;
@@ -72,6 +79,7 @@ export class World {
   tick = 0;
   readonly map: GameMap;
   readonly rng: Rng;
+  readonly maxAge: AgeId;
   readonly players: Player[];
   readonly diplomacy: Diplomacy;
   units: Unit[] = [];
@@ -101,11 +109,14 @@ export class World {
     this.fields = new FlowFields(this.map);
     for (const n of this.map.steel) this.nodes.set(n.id, n);
     this.nextId = 1 + Math.max(...this.map.steel.map((n) => n.id), ...this.map.oil.map((o) => o.id));
+    const [age, maxAge] = config.ages ?? [1, 1];
+    this.maxAge = maxAge < MAX_AGE ? maxAge : MAX_AGE;
     this.players = config.players.map((setup, id) => ({
       id,
       setup,
-      steel: START_STEEL,
-      oil: START_OIL,
+      age,
+      steel: START_STEEL + (age - 1) * LATE_START.steel,
+      oil: START_OIL + (age - 1) * LATE_START.oil,
       men: MEN_START,
       pop: 0,
       defeated: false,
@@ -140,7 +151,7 @@ export class World {
       for (let i = 0; i < 3; i++) {
         const near = 2 + i * 0.8;
         const far = 3 - i * 0.8;
-        this.spawn(p.id, 'rifle', bx + tx * (tx === ty ? near : far), by + ty * (tx === ty ? far : near));
+        this.spawn(p.id, p.age > 1 ? 'soldier' : 'rifle', bx + tx * (tx === ty ? near : far), by + ty * (tx === ty ? far : near));
       }
       if (p.setup.ai) this.brains.push(new AiBrain(p.id, p.setup.ai, this.config));
     }
@@ -157,7 +168,10 @@ export class World {
 
   /** `ahead` : fraction du chemin déjà parcourue vers l'adversaire. */
   private spawnStressUnit(owner: PlayerId, ahead = 0): void {
-    const mix: UnitKind[] = ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank'];
+    const mix: UnitKind[] =
+      this.players[owner].age > 1
+        ? ['soldier', 'soldier', 'soldier', 'lmg', 'bazooka', 'car', 'howitzer', 'medium']
+        : ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank'];
     const kind = mix[this.rng.int(mix.length)];
     const s = this.map.starts[owner];
     const e = this.map.starts[(owner + 1) % this.players.length];
@@ -171,7 +185,7 @@ export class World {
   }
 
   spawn(owner: PlayerId, kind: UnitKind, x: number, y: number): Unit {
-    const spot = this.map.free(Math.floor(x), Math.floor(y)) ? null : this.map.nearestFree(x, y);
+    const spot = UNITS[kind].flight || this.map.free(Math.floor(x), Math.floor(y)) ? null : this.map.nearestFree(x, y);
     const u = new Unit(this.nextId++, owner, kind, spot ? spot[0] + 0.5 : x, spot ? spot[1] + 0.5 : y);
     const c = this.config.size / 2;
     const dx = c - u.x;
@@ -326,10 +340,12 @@ export class World {
         if (Number.isFinite(cmd.x) && Number.isFinite(cmd.y)) this.cmdMove(this.ownUnits(player, cmd.units), cmd);
         break;
       case 'attack': {
-        const e = this.getEntity(cmd.target);
+        let e = this.getEntity(cmd.target);
+        // Viser un avion au sol, c'est viser son aérodrome.
+        if (e?.isUnit && e.landed) e = this.getBuilding(e.home);
         if (!e || !this.isEnemy(player, e.owner)) break;
         for (const u of this.ownUnits(player, cmd.units)) {
-          if (u.def.weapon) this.giveOrder(u, { k: 'attack', target: e.id }, cmd.queue);
+          if (u.def.weapon && canHit(u.def.weapon, e)) this.giveOrder(u, { k: 'attack', target: e.id }, cmd.queue);
         }
         break;
       }
@@ -368,6 +384,16 @@ export class World {
       case 'train':
         this.cmdTrain(p, cmd.building, cmd.kind);
         break;
+      case 'advance':
+        this.cmdAdvance(p, cmd.building);
+        break;
+      case 'cancelAdvance': {
+        const b = this.getBuilding(cmd.building);
+        if (!b || b.owner !== player || b.research === 0) break;
+        b.research = 0;
+        this.pay(p, AGE_UP[(p.age + 1) as AgeId]!.cost, -1);
+        break;
+      }
       case 'cancelTrain': {
         const b = this.getBuilding(cmd.building);
         if (!b || b.owner !== player || !b.queue[cmd.index]) break;
@@ -378,7 +404,7 @@ export class World {
       }
       case 'rally': {
         const b = this.getBuilding(cmd.building);
-        if (!b || b.owner !== player || b.def.trains.length === 0) break;
+        if (!b || b.owner !== player || b.def.trains.length === 0 || b.def.stands) break;
         const spot = this.map.nearestFree(cmd.x, cmd.y, 8);
         if (spot) b.rally = { x: spot[0] + 0.5, y: spot[1] + 0.5, node: this.getNode(cmd.node ?? 0) ? cmd.node! : 0 };
         break;
@@ -387,6 +413,7 @@ export class World {
         const b = this.getBuilding(cmd.building);
         if (!b || b.owner !== player) break;
         if (!b.done) this.pay(p, b.def.cost, -(1 - b.progress / b.def.buildTime));
+        if (b.research > 0) this.pay(p, AGE_UP[(p.age + 1) as AgeId]!.cost, -1);
         for (const q of b.queue) {
           this.pay(p, UNITS[q.kind].cost, -1);
           p.pop -= UNITS[q.kind].pop;
@@ -407,7 +434,15 @@ export class World {
     }
   }
 
-  private cmdMove(units: Unit[], cmd: Extract<Command, { t: 'move' }>): void {
+  private cmdMove(all: Unit[], cmd: Extract<Command, { t: 'move' }>): void {
+    // Les avions patrouillent autour du point, sans formation ni obstacles.
+    for (const u of all) {
+      if (!u.def.flight) continue;
+      const x = Math.min(Math.max(cmd.x, 1), this.map.size - 1);
+      const y = Math.min(Math.max(cmd.y, 1), this.map.size - 1);
+      this.giveOrder(u, { k: 'move', x, y, fx: 0, fy: 0, attack: true }, cmd.queue);
+    }
+    const units = all.filter((u) => !u.def.flight);
     if (units.length === 0) return;
     const S = this.map.size;
     const tx = Math.min(Math.max(cmd.x, 0.5), S - 0.5);
@@ -521,7 +556,7 @@ export class World {
   private cmdBuild(p: Player, cmd: Extract<Command, { t: 'build' }>): void {
     const def = BUILDINGS[cmd.kind];
     const workers = this.ownUnits(p.id, cmd.units).filter((u) => u.kind === 'worker');
-    if (!def || workers.length === 0 || !Array.isArray(cmd.tiles)) return;
+    if (!def || def.age > p.age || workers.length === 0 || !Array.isArray(cmd.tiles)) return;
     if (def.requires && !this.hasBuilding(p.id, def.requires)) {
       this.notice(p.id, 'needBuilding', undefined, undefined, def.requires);
       return;
@@ -550,10 +585,32 @@ export class World {
     });
   }
 
+  /** Lance l'étude de l'âge suivant. Une seule à la fois. */
+  private cmdAdvance(p: Player, id: EntityId): void {
+    const b = this.getBuilding(id);
+    const up = AGE_UP[(p.age + 1) as AgeId];
+    if (!b || b.owner !== p.id || b.kind !== 'hq' || !b.done || !up || p.age >= this.maxAge) return;
+    if (this.solid.some((x) => x.owner === p.id && x.research > 0)) return;
+    if (!this.hasBuilding(p.id, up.requires)) return this.notice(p.id, 'needBuilding', undefined, undefined, up.requires);
+    const lack = this.canAfford(p, up.cost);
+    if (lack) return this.notice(p.id, lack);
+    this.pay(p, up.cost, 1);
+    b.research = 1;
+  }
+
+  private reachAge(p: Player): void {
+    p.age = (p.age + 1) as AgeId;
+    const next = (k: UnitKind): UnitKind => (UNITS[k].upgrade && UNITS[UNITS[k].upgrade].age <= p.age ? UNITS[k].upgrade : k);
+    for (const u of this.units) if (u.owner === p.id && next(u.kind) !== u.kind) u.become(next(u.kind));
+    for (const b of this.solid) if (b.owner === p.id) for (const q of b.queue) q.kind = next(q.kind);
+    this.emit({ t: 'age', player: p.id, age: p.age });
+  }
+
   private cmdTrain(p: Player, id: EntityId, kind: UnitKind): void {
     const b = this.getBuilding(id);
     const def = UNITS[kind];
-    if (!b || !def || b.owner !== p.id || !b.done || !b.def.trains.includes(kind)) return;
+    if (!b || !def || b.owner !== p.id || !b.done || !trainable(b.kind, p.age).includes(kind)) return;
+    if (b.def.stands && this.units.filter((u) => u.home === b.id).length + b.queue.length >= b.def.stands.length) return this.notice(p.id, 'noStand');
     if (b.queue.length >= MAX_QUEUE) return this.notice(p.id, 'queueFull');
     if (p.pop + def.pop > MAX_POP) return this.notice(p.id, 'popCap');
     const lack = this.canAfford(p, def.cost);
@@ -600,7 +657,7 @@ export class World {
       if (!b.done || b.hp <= 0) continue;
       const p = this.players[b.owner];
       if (b.kind === 'derrick') {
-        if ((this.tick + b.id) % OIL_TICKS === 0) p.oil++;
+        if ((this.tick + b.id) % OIL_TICKS[p.age] === 0) p.oil++;
       } else if (b.kind === 'hq') {
         if ((this.tick + b.id) % HQ_STEEL_TICKS === 0) p.steel++;
       } else if (b.kind === 'hospital') {
@@ -613,7 +670,13 @@ export class World {
           });
         }
       }
+      if (b.research > 0 && ++b.research > AGE_UP[(p.age + 1) as AgeId]!.time) {
+        b.research = 0;
+        this.reachAge(p);
+      }
       const q = b.queue[0];
+      // Appareil terminé mais plus de place : il attend dans le hangar.
+      if (q && b.def.stands && q.t + 1 >= UNITS[q.kind].buildTime && freeStand(this, b) < 0) continue;
       if (q && ++q.t >= UNITS[q.kind].buildTime) {
         b.queue.shift();
         this.players[b.owner].pop -= UNITS[q.kind].pop;
@@ -624,6 +687,19 @@ export class World {
 
   /** Fait sortir une unité formée et l'envoie au point de ralliement. */
   private deliver(b: Building, kind: UnitKind): void {
+    if (b.def.stands) {
+      const stand = freeStand(this, b);
+      const at = standPos(b, stand);
+      const u = this.spawn(b.owner, kind, at.x, at.y);
+      u.home = b.id;
+      u.stand = stand;
+      u.landed = true;
+      u.dx = u.ax = 0;
+      u.dy = u.ay = 1;
+      this.players[b.owner].stats.trained++;
+      this.emit({ t: 'trained', id: u.id, kind, owner: b.owner });
+      return;
+    }
     const c = this.config.size / 2;
     const toX = b.rally?.x ?? c;
     const toY = b.rally?.y ?? c;
@@ -735,7 +811,7 @@ export class World {
   /** Un camp est vaincu quand il n'a plus ni QG, ni caserne, ni arsenal. */
   private checkDefeat(): void {
     for (const p of this.players) {
-      const alive = this.solid.some((b) => b.owner === p.id && b.hp > 0 && b.def.trains.length > 0);
+      const alive = this.solid.some((b) => b.owner === p.id && b.hp > 0 && BASTIONS.includes(b.kind));
       if (!alive) this.defeat(p);
     }
     this.checkVictory();
@@ -777,6 +853,7 @@ export class World {
       mix(p.oil);
       mix(p.men);
       mix(p.pop);
+      if (p.age > 1) mix(p.age);
       if (this.config.diplomacy) for (const r of this.diplomacy.relations[p.id]) mix(r === 'enemy' ? 0 : r === 'ally' ? 1 : 2);
     }
     for (const u of this.units) {
@@ -786,6 +863,7 @@ export class World {
       mix(u.hp);
       mix(u.cooldown);
       mix(u.orders.length);
+      if (u.def.flight) mix(u.fuel * 64 + u.ammo);
     }
     for (const b of this.buildings) {
       mix(b.id);
@@ -796,4 +874,24 @@ export class World {
   }
 }
 
-const RANK: Record<UnitKind, number> = { tank: 0, cavalry: 1, rifle: 2, mg: 3, worker: 4, gun: 5 };
+/** Bâtiments à détruire pour vaincre un camp. */
+const BASTIONS: BuildingKind[] = ['hq', 'barracks', 'arsenal'];
+
+const RANK: Record<UnitKind, number> = {
+  heavy: 0,
+  tank: 0,
+  medium: 0,
+  cavalry: 1,
+  car: 1,
+  rifle: 2,
+  soldier: 2,
+  bazooka: 3,
+  mg: 3,
+  lmg: 3,
+  worker: 4,
+  flak: 4,
+  gun: 5,
+  howitzer: 5,
+  fighter: 6,
+  bomber: 6,
+};

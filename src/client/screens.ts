@@ -1,5 +1,5 @@
 import { TEAM_COLORS } from '../render/palette';
-import { TPS } from '../sim/data';
+import { TPS, type AgeId } from '../sim/data';
 import { MAP_SIZES } from '../sim/map';
 import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
@@ -10,6 +10,14 @@ const LEVELS: { id: Difficulty; name: string; hint: string }[] = [
   { id: 'easy', name: 'Facile', hint: 'Première attaque après 5 minutes, petites vagues. Idéal pour apprendre.' },
   { id: 'normal', name: 'Normal', hint: "L'adversaire se retranche, s'étend et attaque dès 3 ou 4 minutes." },
   { id: 'hard', name: 'Difficile', hint: 'Économie poussée et assauts combinés de fantassins, canons et chars.' },
+];
+
+type Era = 'first' | 'both' | 'second';
+
+const ERAS: { id: Era; name: string; ages: [AgeId, AgeId]; hint: string }[] = [
+  { id: 'first', name: '1914-1918', ages: [1, 1], hint: 'La Grande Guerre seulement : tranchées, mitrailleuses, premiers chars.' },
+  { id: 'both', name: '1914 à 1945', ages: [1, 2], hint: 'Commence dans les tranchées, puis passe à la Guerre mécanisée depuis le quartier général.' },
+  { id: 'second', name: '1936-1945', ages: [2, 2], hint: 'Tout de suite les blindés rapides, les lance-roquettes, les avions et le radar.' },
 ];
 
 type Pact = 'free' | 'teams' | 'war';
@@ -32,6 +40,7 @@ interface Prefs {
   pact: Pact;
   level: Difficulty;
   color: number;
+  era: Era;
 }
 
 const KEY = 'ligne-de-front';
@@ -44,9 +53,10 @@ function loadPrefs(): Prefs {
       pact: PACTS.some((x) => x.id === p.pact) ? p.pact! : 'free',
       level: LEVELS.some((l) => l.id === p.level) ? p.level! : 'easy',
       color: Number.isInteger(p.color) && p.color! >= 0 && p.color! < TEAM_COLORS.length ? p.color! : 0,
+      era: ERAS.some((e) => e.id === p.era) ? p.era! : 'both',
     };
   } catch {
-    return { camps: 2, pact: 'free', level: 'easy', color: 0 };
+    return { camps: 2, pact: 'free', level: 'easy', color: 0, era: 'both' };
   }
 }
 
@@ -90,11 +100,16 @@ export class Screens {
     }
   }
 
+  private get era(): (typeof ERAS)[number] {
+    return ERAS.find((e) => e.id === this.prefs.era)!;
+  }
+
   demo(): void {
     this.game.start(
       {
         seed: 7,
         size: 96,
+        ages: [this.era.ages[0], this.era.ages[0]],
         stress: 170,
         players: [
           { name: 'Ouest', color: 0, ai: null },
@@ -111,7 +126,11 @@ export class Screens {
     this.show(
       `<main class="card side">
         <h1>Ligne de front</h1>
-        <p class="lead">Premier âge : la Grande Guerre, 1914-1918. Bâtis ta base, creuse tes tranchées, perce le front.</p>
+        <p class="lead">Des tranchées de 1914 aux blindés et aux avions de 1945. Bâtis ta base, modernise ton armée, perce le front.</p>
+        <fieldset class="field"><legend>Époque</legend>
+          <div class="seg" id="eras">${ERAS.map((e) => `<button type="button" data-v="${e.id}">${e.name}</button>`).join('')}</div>
+          <p class="hint" id="era-hint"></p>
+        </fieldset>
         <fieldset class="field"><legend>Adversaire</legend>
           <div class="seg" id="levels">${LEVELS.map((l) => `<button type="button" data-v="${l.id}">${l.name}</button>`).join('')}</div>
           <p class="hint" id="level-hint"></p>
@@ -147,6 +166,12 @@ export class Screens {
         if (v) set(v);
         this.syncMenu();
       });
+    pick('eras', (v) => {
+      const from = this.era.ages[0];
+      this.prefs.era = v as Era;
+      // Le décor derrière le menu suit l'époque de départ.
+      if (this.era.ages[0] !== from) this.demo();
+    });
     pick('levels', (v) => (this.prefs.level = v as Difficulty));
     pick('colors', (v) => (this.prefs.color = Number(v)));
     pick('camps', (v) => (this.prefs.camps = Number(v)));
@@ -169,6 +194,7 @@ export class Screens {
       this.launch('stress', {
         seed: this.seed,
         size: 96,
+        ages: [this.era.ages[1], this.era.ages[1]],
         stress: 1000,
         players: [
           { name: 'Ouest', color: 0, ai: null },
@@ -194,16 +220,17 @@ export class Screens {
         team: pact === 'teams' ? Math.floor(i / 2) : undefined,
       };
     });
-    return { seed: this.seed, size: MAP_SIZES[camps], players, diplomacy: pact === 'free' };
+    return { seed: this.seed, size: MAP_SIZES[camps], ages: this.era.ages, players, diplomacy: pact === 'free' };
   }
 
   private syncMenu(): void {
-    const { level, color, camps, pact } = this.prefs;
-    for (const [id, v] of Object.entries({ levels: level, colors: color, camps, pacts: pact })) {
+    const { level, color, camps, pact, era } = this.prefs;
+    for (const [id, v] of Object.entries({ eras: era, levels: level, colors: color, camps, pacts: pact })) {
       for (const b of document.querySelectorAll<HTMLElement>(`#${id} button`)) b.setAttribute('aria-pressed', String(b.dataset.v === String(v)));
     }
     document.getElementById('pact-field')!.hidden = camps < 3;
     document.getElementById('pact-hint')!.textContent = PACTS.find((p) => p.id === pact)!.hint(camps);
+    document.getElementById('era-hint')!.textContent = this.era.hint;
     document.getElementById('level-hint')!.textContent = LEVELS.find((l) => l.id === this.prefs.level)!.hint;
   }
 
@@ -269,7 +296,8 @@ export class Screens {
           <dt>Flèches, molette</dt><dd>Bouger et zoomer. Le bord de l'écran et le clic molette déplacent aussi la vue.</dd>
           <dt>Ctrl + 1 à 9</dt><dd>Enregistrer un groupe (ou Alt + chiffre). Le chiffre seul le rappelle, deux fois pour centrer la vue.</dd>
           <dt>N</dt><dd>À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.</dd>
-          <dt>Tab, G, H</dt><dd>Sapeur inactif suivant, toute l'armée, quartier général.</dd>
+          <dt>Tab, G, B, H</dt><dd>Sapeur inactif suivant, toute l'armée, toute l'aviation, quartier général.</dd>
+          <dt>Avions</dt><dd>Clic droit sur une cible pour la frapper, ailleurs pour patrouiller. Ils rentrent seuls se réarmer à leur aérodrome, quatre par aérodrome.</dd>
           <dt>Espace</dt><dd>Aller à la dernière alerte.</dd>
           <dt>Échap, I</dt><dd>Annuler ou mettre en pause, afficher les performances.</dd>
         </dl>

@@ -248,6 +248,21 @@ input:focus-visible {
   height: 6px;
   background: var(--green);
 }
+.study {
+  font-weight: 600;
+}
+.study span {
+  display: block;
+  height: 9px;
+  margin-top: 4px;
+  max-width: 260px;
+  background: var(--blue-edge);
+}
+.study i {
+  display: block;
+  height: 100%;
+  background: #c79a3a;
+}
 .troops {
   display: flex;
   flex-wrap: wrap;
@@ -645,6 +660,12 @@ input:focus-visible {
   min-height: 100%;
   border-right-width: 4px;
 }
+/* Le menu défile sur un petit écran, le bouton de départ reste sous la main. */
+.card.side .go {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
 .card.mid {
   width: 560px;
   max-width: calc(100% - 24px);
@@ -660,12 +681,12 @@ input:focus-visible {
   font-size: 46px;
 }
 .card .lead {
-  margin: 10px 0 22px;
+  margin: 8px 0 18px;
   font-size: 17px;
 }
 .field {
   border: 0;
-  margin: 0 0 18px;
+  margin: 0 0 13px;
   padding: 0;
 }
 .field legend,

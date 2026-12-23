@@ -1,7 +1,7 @@
 /** Tous les sons sont synthétisés : aucun fichier à charger. */
-type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
+type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
 
-const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, boom: 0.06, bigboom: 0.07 };
+const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -94,6 +94,20 @@ export class Audio {
       case 'gun':
         this.burst(520 * r, 0.6, 0.5, 0.75 * vol, pan, 'lowpass', 70);
         this.tone(95 * r, 32, 0.4, 0.7 * vol, 'sine', 0, pan);
+        break;
+      case 'auto':
+        this.burst(980 * r, 1, 0.09, 0.42 * vol, pan, 'bandpass', 380);
+        this.tone(190 * r, 90, 0.07, 0.18 * vol, 'square', 0, pan);
+        break;
+      case 'rocket':
+        this.burst(500 * r, 0.9, 0.5, 0.55 * vol, pan, 'bandpass', 2600);
+        this.burst(300 * r, 0.6, 0.2, 0.4 * vol, pan, 'lowpass', 90);
+        break;
+      case 'whistle':
+        this.tone(1500 * r, 620, 0.55, 0.13 * vol, 'sine', 0, pan);
+        break;
+      case 'age':
+        [294, 392, 494, 587, 784].forEach((f, i) => this.tone(f, f, i === 4 ? 0.8 : 0.16, 0.2, 'sawtooth', i * 0.15));
         break;
       case 'boom':
         this.burst(600 * r, 0.5, 0.4, 0.5 * vol, pan, 'lowpass', 90);

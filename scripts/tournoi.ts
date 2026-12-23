@@ -1,15 +1,19 @@
-/** Matchs IA contre IA, sans affichage. Usage : npm run tournoi -- [parties] [niveauA] [niveauB] [minutes max] */
-import { TPS } from '../src/sim/data';
+/**
+ * Matchs IA contre IA, sans affichage. Usage : npm run tournoi -- [parties] [niveauA] [niveauB] [minutes max]
+ * AGES=1-2 (progression) ou 2-2 (départ en 1936) ; SEED : première carte ; V=1 : détail minute par minute. */
+import { TPS, type AgeId } from '../src/sim/data';
 import type { Difficulty } from '../src/sim/types';
 import { World } from '../src/sim/world';
 
 const [games = '6', a = 'normal', b = 'normal', maxMin = '40'] = process.argv.slice(2);
 const wins = [0, 0, 0];
+const ages = process.env.AGES?.split('-').map(Number) as [AgeId, AgeId] | undefined;
 const first = Number(process.env.SEED ?? 100);
 for (let g = 0; g < Number(games); g++) {
   const w = new World({
     seed: first + g,
     size: 96,
+    ages,
     players: [
       { name: 'A', color: 0, ai: a as Difficulty },
       { name: 'B', color: 1, ai: b as Difficulty },
@@ -29,7 +33,7 @@ for (let g = 0; g < Number(games); g++) {
         for (const u of w.units) if (u.owner === p.id) c[u.kind] = (c[u.kind] ?? 0) + 1;
         const bl: Record<string, number> = {};
         for (const u of w.solid) if (u.owner === p.id) bl[u.kind] = (bl[u.kind] ?? 0) + 1;
-        return `[${p.steel}a ${p.oil}p ${p.men}h ${JSON.stringify(c)} ${JSON.stringify(bl)}]`;
+        return `[âge ${p.age} ${p.steel}a ${p.oil}p ${p.men}h ${JSON.stringify(c)} ${JSON.stringify(bl)}]`;
       });
       console.log(`  ${w.tick / TPS / 60}min ${line.join(' ')}`.replaceAll('"', ''));
     }

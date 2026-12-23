@@ -1,4 +1,4 @@
-import { BUILDINGS, UNITS, sec, type BuildingKind, type UnitKind } from '../sim/data';
+import { AGE_UP, BUILDINGS, MAX_POP, UNITS, sec, type AgeId, type BuildingKind, type UnitKind } from '../sim/data';
 import { distToRect, type Building, type Unit } from '../sim/entities';
 import { lineTiles } from '../sim/geometry';
 import { OVERLAY_TRENCH } from '../sim/map';
@@ -27,6 +27,12 @@ interface Level {
   peace: number;
   /** Attend canons et chars avant d'attaquer. */
   combined: boolean;
+  /** Début des économies pour changer d'âge. */
+  advanceAt: number;
+  airfields: number;
+  fighters: number;
+  bombers: number;
+  heavies: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -44,6 +50,11 @@ export const LEVELS: Record<Difficulty, Level> = {
     depth: 1,
     peace: sec(330),
     combined: false,
+    advanceAt: sec(600),
+    airfields: 1,
+    fighters: 1,
+    bombers: 1,
+    heavies: 0,
   },
   normal: {
     period: 24,
@@ -59,6 +70,11 @@ export const LEVELS: Record<Difficulty, Level> = {
     depth: 2,
     peace: sec(210),
     combined: false,
+    advanceAt: sec(390),
+    airfields: 1,
+    fighters: 2,
+    bombers: 2,
+    heavies: 1,
   },
   hard: {
     period: 12,
@@ -74,10 +90,29 @@ export const LEVELS: Record<Difficulty, Level> = {
     depth: 2,
     peace: sec(150),
     combined: true,
+    advanceAt: sec(270),
+    airfields: 2,
+    fighters: 3,
+    bombers: 5,
+    heavies: 3,
   },
 };
 
 type Phase = 'gather' | 'stage' | 'assault';
+
+/** Intérêt d'un bâtiment pour nos bombardiers. */
+const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
+  airfield: 11,
+  arsenal: 9,
+  derrick: 8,
+  barracks: 7,
+  pillbox: 7,
+  hq: 6,
+  radar: 6,
+  depot: 5,
+  hospital: 4,
+  flaktower: 3,
+};
 
 /**
  * Joueur artificiel. Il reçoit les mêmes informations qu'un humain (brouillard
@@ -94,7 +129,7 @@ export class AiBrain {
   private stageX = 0;
   private stageY = 0;
   /** Bâtiments ennemis déjà repérés. */
-  private known = new Map<EntityId, { x: number; y: number; owner: PlayerId }>();
+  private known = new Map<EntityId, { x: number; y: number; owner: PlayerId; kind: BuildingKind }>();
   private dugIn = false;
   private garrisoned = 0;
   private garrisonTick = 0;
@@ -107,6 +142,11 @@ export class AiBrain {
   readonly diplomat: Diplomat | null;
   private lastAid = -9999;
   private lastCall = -9999;
+  /** Pétrole mis de côté pour un bâtiment ou le prochain âge. */
+  private oilSaving = 0;
+  /** Dernier avion ennemi aperçu. */
+  private airSeen = -99999;
+  private sortie = -9999;
 
   constructor(
     readonly player: PlayerId,
@@ -126,20 +166,25 @@ export class AiBrain {
     const out: Command[] = [];
     const mine = w.units.filter((u) => u.owner === this.player);
     const workers = mine.filter((u) => u.kind === 'worker');
-    const army = mine.filter((u) => u.kind !== 'worker');
+    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight);
+    const planes = mine.filter((u) => u.def.flight);
     const bases = w.solid.filter((b) => b.owner === this.player);
     this.scout(w);
     this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
     const saving = this.economy(w, workers, bases, out);
-    this.recruit(w, workers, army, bases, saving, out);
+    this.recruit(w, workers, army, planes, bases, saving, out);
     this.command(w, army, bases, out);
+    if (planes.length > 0) this.fly(w, planes, bases, out);
     return out;
   }
 
   /** Mémorise les bâtiments vus, oublie ceux dont la destruction est constatée. */
   private scout(w: World): void {
     for (const b of w.solid) {
-      if (w.isEnemy(this.player, b.owner) && canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner });
+      if (w.isEnemy(this.player, b.owner) && canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner, kind: b.kind });
+    }
+    if (w.maxAge > 1 && w.units.some((u) => u.def.flight && !u.landed && w.isEnemy(this.player, u.owner) && canSee(w, this.player, u))) {
+      this.airSeen = w.tick;
     }
     const vis = w.players[this.player].vis;
     for (const [id, pos] of this.known) {
@@ -152,6 +197,7 @@ export class AiBrain {
   /** Renvoie l'acier à mettre de côté pour le prochain bâtiment. */
   private economy(w: World, workers: Unit[], bases: Building[], out: Command[]): number {
     const p = w.players[this.player];
+    this.oilSaving = 0;
     const done = (k: BuildingKind): number => bases.filter((b) => b.kind === k && b.done).length;
     const count = (k: BuildingKind): number => bases.filter((b) => b.kind === k).length;
 
@@ -195,8 +241,28 @@ export class AiBrain {
     if (count('arsenal') < this.level.arsenals && done('hospital') >= 1) plan.push('arsenal');
     if (p.steel > 700 && count('barracks') < this.level.barracks + 2 && done('barracks') >= 1) plan.push('barracks');
 
+    if (p.age > 1) {
+      const raided = w.tick - this.airSeen < sec(240);
+      if (raided && count('flaktower') < (this.level.fortify ? 2 : 1)) plan.unshift('flaktower');
+      if (count('airfield') < 1 && done('arsenal') >= 1) plan.push('airfield');
+      if (this.level.fortify && count('radar') < 1 && done('airfield') >= 1) plan.push('radar');
+      if (count('airfield') < this.level.airfields && done('radar') >= 1) plan.push('airfield');
+      if (this.level.fortify && count('derrick') < this.level.derricks + 1 && done('airfield') >= 1) plan.push('derrick');
+    }
+
     if (this.level.fortify && !this.dugIn && done('barracks') >= 1 && w.tick > this.level.arsenalAt && p.steel > 160) {
       this.digIn(w, free, home, out);
+    }
+
+    // Changer d'âge passe avant les bâtiments de confort.
+    const up = AGE_UP[(p.age + 1) as AgeId];
+    if (up && hq?.done && p.age < w.maxAge && w.tick > this.level.advanceAt && done(up.requires) >= 1 && !bases.some((b) => b.research > 0)) {
+      if (p.steel >= up.cost.steel && p.oil >= up.cost.oil) {
+        out.push({ t: 'advance', building: hq.id });
+      } else {
+        this.oilSaving = up.cost.oil;
+        return up.cost.steel;
+      }
     }
 
     const building = bases.filter((b) => !b.done).length;
@@ -204,7 +270,10 @@ export class AiBrain {
     const kind = plan[0];
     const def = BUILDINGS[kind];
     if (def.requires && done(def.requires) === 0) return 0;
-    if (p.steel < def.cost.steel) return def.cost.steel;
+    if (p.steel < def.cost.steel || p.oil < def.cost.oil) {
+      this.oilSaving = def.cost.oil;
+      return def.cost.steel;
+    }
     this.expandTo = null;
     const spot = this.place(w, kind, home, bases);
     if (!spot) {
@@ -381,7 +450,7 @@ export class AiBrain {
 
   // ------------------------------------------------------------------ recrutement
 
-  private recruit(w: World, workers: Unit[], army: Unit[], bases: Building[], saving: number, out: Command[]): void {
+  private recruit(w: World, workers: Unit[], army: Unit[], planes: Unit[], bases: Building[], saving: number, out: Command[]): void {
     const p = w.players[this.player];
     let steel = p.steel;
     let oil = p.oil;
@@ -393,7 +462,7 @@ export class AiBrain {
     const order = (b: Building, kind: UnitKind, reserve: number): boolean => {
       const c = UNITS[kind].cost;
       const keep = b.kind === 'barracks' ? heavy : 0;
-      if (steel - reserve < c.steel || oil < c.oil || men - keep < c.men) return false;
+      if (steel - reserve < c.steel || oil - this.oilSaving < c.oil || men - keep < c.men) return false;
       steel -= c.steel;
       oil -= c.oil;
       men -= c.men;
@@ -411,18 +480,52 @@ export class AiBrain {
     }
 
     const has = (k: UnitKind): number => army.filter((u) => u.kind === k).length + queued(k);
-    const armor = w.units.some((u) => u.kind === 'tank' && w.isEnemy(this.player, u.owner) && canSee(w, this.player, u));
+    const armor = w.units.some((u) => u.def.armor === 'vehicle' && w.isEnemy(this.player, u.owner) && canSee(w, this.player, u));
     const home = hq ?? bases[0];
-    for (const b of bases) {
+    const modern = p.age > 1;
+    const raided = w.tick - this.airSeen < sec(240);
+    // Guerre mécanisée : l'arsenal se sert avant les casernes, qui lui laissent de quoi payer le prochain engin.
+    const weight = (infantry: boolean): number =>
+      army.reduce((n, u) => n + ((u.def.armor === 'infantry') === infantry ? u.def.pop : 0), 0) +
+      bases.reduce((n, b) => n + b.queue.reduce((m, q) => m + (!UNITS[q.kind].flight && (UNITS[q.kind].armor === 'infantry') === infantry ? UNITS[q.kind].pop : 0), 0), 0);
+    const foot = modern ? weight(true) : 0;
+    const machines = modern ? weight(false) : 0;
+    const shops = modern ? [...bases].sort((a, b) => Number(b.kind === 'arsenal') - Number(a.kind === 'arsenal') || a.id - b.id) : bases;
+    let tankFund = 0;
+    for (const b of shops) {
       if (!b.done || b.kind === 'hq' || b.def.trains.length === 0) continue;
-      if (!b.rally && home) {
+      if (!b.rally && home && !b.def.stands) {
         const f = this.frontPoint(w, home);
         out.push({ t: 'rally', building: b.id, x: f.x, y: f.y });
       }
       if (b.queue.length >= this.level.depth) continue;
       // Garder une petite armée même quand on économise pour construire.
       const reserve = army.length < 4 ? 0 : saving;
-      if (b.kind === 'barracks') {
+      if (b.kind === 'airfield') {
+        const count = (k: UnitKind): number => planes.filter((u) => u.kind === k).length + queued(k);
+        const parked = planes.filter((u) => u.home === b.id).length + b.queue.length;
+        if (parked >= b.def.stands!.length || (army.length < 6 && !raided)) continue;
+        const fighters = count('fighter');
+        const bombers = count('bomber');
+        if (fighters < this.level.fighters && (fighters <= bombers || raided)) order(b, 'fighter', reserve);
+        else if (bombers < this.level.bombers) order(b, 'bomber', reserve);
+      } else if (modern && b.kind === 'barracks') {
+        // Trop de fantassins pour trop peu de blindés : garder la place et les hommes.
+        if (foot > 40 && machines < foot * 0.6) continue;
+        const troops = has('soldier');
+        let kind: UnitKind = 'soldier';
+        if (has('bazooka') < troops * (armor ? 0.7 : 0.2)) kind = 'bazooka';
+        else if (has('lmg') < troops * 0.35) kind = 'lmg';
+        if (!order(b, kind, reserve + tankFund) && kind !== 'soldier' && men > 14 && troops < 10) order(b, 'soldier', reserve + tankFund);
+      } else if (modern) {
+        const tanks = has('medium') + has('heavy') * 1.5;
+        let kind: UnitKind = 'medium';
+        if (raided && has('flak') < (this.level.fortify ? 2 : 1)) kind = 'flak';
+        else if (has('car') < 1) kind = 'car';
+        else if (has('howitzer') + has('gun') < tanks * 0.6) kind = 'howitzer';
+        else if (tanks >= 3 && has('heavy') < this.level.heavies) kind = 'heavy';
+        if (!order(b, kind, reserve) && foot >= 10 && machines < foot && oil >= UNITS[kind].cost.oil) tankFund = UNITS[kind].cost.steel;
+      } else if (b.kind === 'barracks') {
         const rifles = has('rifle');
         let kind: UnitKind = 'rifle';
         if (has('mg') < rifles * 0.35) kind = 'mg';
@@ -457,7 +560,7 @@ export class AiBrain {
     let threat: Unit | null = null;
     let threats = 0;
     for (const u of w.units) {
-      if (!w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      if (u.def.flight || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
       if (!bases.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 11)) continue;
       threats += u.def.pop;
       if (!threat || u.kind !== 'worker') threat = u;
@@ -479,8 +582,13 @@ export class AiBrain {
       const aid = !threat && dip !== null && this.aidAlly(w, dip, reserve, out);
       if (!threat && !aid) this.garrison(w, reserve, front, out);
       const size = reserve.reduce((n, u) => n + u.def.pop, 0);
-      const heavies = reserve.filter((u) => u.kind === 'gun' || u.kind === 'tank').length;
-      const ready = !this.level.combined || w.tick < this.level.arsenalAt + sec(90) || heavies >= 3;
+      const heavies = reserve.filter((u) => u.def.armor === 'gun' || u.def.armor === 'vehicle').length;
+      // À effectif plein, attendre davantage ne sert plus à rien.
+      const me = w.players[this.player];
+      const crowded = me.pop >= MAX_POP - 6;
+      // En 1914, un assaut précoce de fusiliers peut réussir. Face aux mitrailleuses de 1936, non.
+      const early = me.age === 1 && w.tick < this.level.arsenalAt + sec(90);
+      const ready = !this.level.combined || early || heavies >= 3 || crowded;
       if (dip) {
         // Un allié a désigné une cible : partir sans attendre la vague complète.
         const eager = dip.strike !== null && size >= Math.max(6, Math.min(this.wave, this.level.maxWave) * 0.55);
@@ -533,7 +641,7 @@ export class AiBrain {
       if (friends.length === 0 || reserve.length < 4) return false;
       let pop = 0;
       for (const u of w.units) {
-        if (u.kind === 'worker' || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+        if (u.kind === 'worker' || u.def.flight || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
         if (!friends.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 9)) continue;
         pop += u.def.pop;
         spot ??= u;
@@ -634,6 +742,61 @@ export class AiBrain {
       if (vis[w.map.idx(rx, ry)] !== VISIBLE && w.map.free(rx, ry)) return { x: rx + 0.5, y: ry + 0.5 };
     }
     return { x: w.map.size / 2, y: w.map.size / 2 };
+  }
+
+  // ------------------------------------------------------------------ aviation
+
+  private fly(w: World, planes: Unit[], bases: Building[], out: Command[]): void {
+    const ready = planes.filter((u) => u.landed && u.rearm === 0 && u.orders.length === 0 && u.hp >= u.def.hp * 0.5);
+    const bombers = ready.filter((u) => u.kind === 'bomber');
+    const fighters = ready.filter((u) => u.kind === 'fighter');
+    const fleet = planes.filter((u) => u.kind === 'bomber').length;
+    // Frapper groupé, pour ne pas offrir les bombardiers un par un à la défense.
+    if (bombers.length > 0 && bombers.length >= Math.min(fleet, 3)) {
+      const target = this.bombTarget(w, bases);
+      if (target) {
+        out.push({ t: 'attack', units: bombers.map((u) => u.id), target: target.id });
+        const escort = fighters.slice(0, Math.ceil(fighters.length / 2)).map((u) => u.id);
+        if (escort.length > 0) out.push({ t: 'move', units: escort, x: target.x, y: target.y });
+        this.sortie = w.tick;
+        return;
+      }
+    }
+    if (this.phase === 'assault' && fighters.length > 0 && w.tick - this.sortie > sec(30)) {
+      const lead = w.units.find((u) => this.force.has(u.id));
+      if (lead) {
+        out.push({ t: 'move', units: fighters.map((u) => u.id), x: lead.x, y: lead.y });
+        this.sortie = w.tick;
+      }
+    }
+    // Fin de l'escorte : les chasseurs reviennent couvrir la base.
+    if (w.tick - this.sortie > sec(45)) {
+      const away = planes.filter((u) => u.kind === 'fighter' && u.orders.length > 0).map((u) => u.id);
+      if (away.length > 0) out.push({ t: 'stop', units: away });
+    }
+  }
+
+  /** D'abord les engins qui menacent la base, sinon le bâtiment connu le plus rentable. */
+  private bombTarget(w: World, bases: Building[]): { id: EntityId; x: number; y: number } | null {
+    for (const u of w.units) {
+      if ((u.def.armor !== 'vehicle' && u.def.armor !== 'gun') || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      if (bases.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 13)) return u;
+    }
+    const field = bases.find((b) => b.kind === 'airfield');
+    if (!field) return null;
+    let best: { id: EntityId; x: number; y: number } | null = null;
+    let bestS = -Infinity;
+    for (const [id, k] of this.known) {
+      if (!w.isEnemy(this.player, k.owner)) continue;
+      let s = (BOMB_VALUE[k.kind] ?? 0) - Math.sqrt((k.x - field.cx) ** 2 + (k.y - field.cy) ** 2) * 0.05;
+      for (const f of this.known.values()) if (f.kind === 'flaktower' && (f.x - k.x) ** 2 + (f.y - k.y) ** 2 < 100) s -= 4;
+      if (this.diplomat && k.owner === this.diplomat.foe) s += 3;
+      if (s > bestS) {
+        bestS = s;
+        best = { id, x: k.x, y: k.y };
+      }
+    }
+    return best;
   }
 
   private closest(units: Unit[], x: number, y: number, max: number): Unit | null {

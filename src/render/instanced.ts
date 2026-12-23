@@ -56,12 +56,13 @@ export class InstancedModel {
   /**
    * (dx, dz) : direction de l'avant du modèle. `bright` négatif active la coupe
    * de chantier, `a` à `d` alimentent les animations (voir modelMaterial).
+   * `roll` lève le nez, `bank` incline sur le côté.
    */
   push(
     x: number, y: number, z: number, dx: number, dz: number,
     sx: number, sy: number, sz: number,
     r: number, g: number, b: number, bright: number,
-    a = 0, b2 = 0, c = 0, d = 0, roll = 0,
+    a = 0, b2 = 0, c = 0, d = 0, roll = 0, bank = 0,
   ): void {
     if (this.count >= this.capacity) {
       this.capacity *= 2;
@@ -84,6 +85,16 @@ export class InstancedModel {
     m[o + 9] = 0;
     m[o + 10] = dx * sz;
     m[o + 11] = 0;
+    if (bank !== 0) {
+      const cb = Math.cos(bank);
+      const sb = Math.sin(bank);
+      for (let k = 0; k < 3; k++) {
+        const up = m[o + 4 + k];
+        const side = m[o + 8 + k];
+        m[o + 4 + k] = up * cb + side * sb;
+        m[o + 8 + k] = side * cb - up * sb;
+      }
+    }
     m[o + 12] = x;
     m[o + 13] = y;
     m[o + 14] = z;

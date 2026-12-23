@@ -3,10 +3,12 @@ import {
   CARRY_CAPACITY,
   GATHER_TICKS,
   REPAIR_HP_PER_STEEL,
+  STEEL_YIELD,
   type BuildingKind,
 } from './data';
+import { updatePlane } from './air';
 import { distToRect, type Building, type Entity, type Order, type Unit } from './entities';
-import { ACQUIRE_PERIOD, approachRect, engage, findTarget } from './combat';
+import { ACQUIRE_PERIOD, approachRect, canHit, engage, findTarget } from './combat';
 import { inTrench, resetPath, steer } from './movement';
 import type { SteelNode } from './map';
 import { canSee } from './visibility';
@@ -19,6 +21,10 @@ export function updateUnit(w: World, u: Unit): void {
   u.working = false;
   if (u.cooldown > 0) u.cooldown--;
   if (u.suppress > 0) u.suppress--;
+  if (u.def.flight) {
+    updatePlane(w, u);
+    return;
+  }
   const o = u.orders[0];
   if (!o) {
     idle(w, u);
@@ -56,7 +62,7 @@ function autoTarget(w: World, u: Unit, range: number): Entity | null {
   const wp = u.def.weapon;
   if (!wp) return null;
   let e = u.target ? w.getEntity(u.target) : null;
-  if (e && (e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canSee(w, u.owner, e))) e = null;
+  if (e && (e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canHit(wp, e) || !canSee(w, u.owner, e))) e = null;
   if (e && distance(u, e) > range + 0.5) e = null;
   if ((w.tick + u.id) % ACQUIRE_PERIOD === 0 && (!e || (w.tick + u.id) % (ACQUIRE_PERIOD * 4) === 0)) {
     e = findTarget(w, u.owner, u.x, u.y, wp, range) ?? e;
@@ -125,7 +131,7 @@ function doMove(w: World, u: Unit, o: Extract<Order, { k: 'move' }>): void {
 
 function doAttack(w: World, u: Unit, o: Extract<Order, { k: 'attack' }>): void {
   const e = w.getEntity(o.target);
-  if (!e || e.hp <= 0 || !u.def.weapon || !w.isEnemy(u.owner, e.owner) || (e.isUnit && !canSee(w, u.owner, e))) {
+  if (!e || e.hp <= 0 || !u.def.weapon || !canHit(u.def.weapon, e) || !w.isEnemy(u.owner, e.owner) || (e.isUnit && !canSee(w, u.owner, e))) {
     nextOrder(w, u);
     return;
   }
@@ -196,8 +202,9 @@ function doHarvest(w: World, u: Unit, o: Extract<Order, { k: 'harvest' }>): void
     if (!b) return;
     if (distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 0.6) {
       const p = w.players[u.owner];
-      p.steel += u.carry;
-      p.stats.steel += u.carry;
+      const steel = Math.round(u.carry * STEEL_YIELD[p.age]);
+      p.steel += steel;
+      p.stats.steel += steel;
       u.carry = 0;
       u.returning = false;
       resetPath(u);
@@ -326,7 +333,7 @@ export function canPlace(w: World, owner: number, kind: BuildingKind, tx: number
   }
   if (!def.passable) {
     for (const u of w.units) {
-      if (u.owner !== owner && u.x > tx && u.x < tx + def.w && u.y > ty && u.y < ty + def.h) return false;
+      if (u.owner !== owner && !u.def.flight && u.x > tx && u.x < tx + def.w && u.y > ty && u.y < ty + def.h) return false;
     }
   }
   return true;

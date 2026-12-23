@@ -41,7 +41,7 @@ export function updateVisibility(w: World): void {
       }
     }
   };
-  for (const u of w.units) mark(u.owner, u.x, u.y, u.def.sight);
+  for (const u of w.units) if (!u.landed) mark(u.owner, u.x, u.y, u.def.sight);
   for (const b of w.buildings) mark(b.owner, b.cx, b.cy, b.done ? b.def.sight : Math.min(3, b.def.sight));
 }
 

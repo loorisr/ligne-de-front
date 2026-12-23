@@ -1,4 +1,4 @@
-import type { BuildingKind, UnitKind } from './data';
+import type { AgeId, BuildingKind, UnitKind } from './data';
 
 export type PlayerId = number;
 export type EntityId = number;
@@ -23,6 +23,8 @@ export interface GameConfig {
   players: PlayerSetup[];
   /** Vrai si les camps peuvent négocier. Sinon les relations de départ sont définitives. */
   diplomacy?: boolean;
+  /** Âge de départ et dernier âge accessible. Absent : premier âge seulement. */
+  ages?: [AgeId, AgeId];
   /** Nombre total d'unités pour le test de charge, 0 pour une partie normale. */
   stress?: number;
 }
@@ -59,6 +61,8 @@ export type Command =
   | { t: 'hold'; units: EntityId[] }
   | { t: 'train'; building: EntityId; kind: UnitKind }
   | { t: 'cancelTrain'; building: EntityId; index: number }
+  | { t: 'advance'; building: EntityId }
+  | { t: 'cancelAdvance'; building: EntityId }
   | { t: 'rally'; building: EntityId; x: number; y: number; node?: EntityId }
   | { t: 'demolish'; building: EntityId }
   | { t: 'diplo'; to: PlayerId; act: DiploAct }
@@ -80,6 +84,8 @@ export type NoticeCode =
   | 'badPlace'
   | 'needBuilding'
   | 'queueFull'
+  | 'noStand'
+  | 'noBase'
   | 'underAttack'
   | 'baseUnderAttack'
   | 'built'
@@ -87,12 +93,25 @@ export type NoticeCode =
 
 /** Événements visuels et sonores : ils n'influencent jamais la simulation. */
 export type SimEvent =
-  | { t: 'shot'; kind: UnitKind | 'pillbox'; from: EntityId; x: number; y: number; tx: number; ty: number; owner: PlayerId }
-  | { t: 'shell'; x: number; y: number; tx: number; ty: number; ticks: number; heavy: boolean; owner: PlayerId }
+  | {
+      t: 'shot';
+      kind: UnitKind | BuildingKind;
+      from: EntityId;
+      x: number;
+      y: number;
+      tx: number;
+      ty: number;
+      owner: PlayerId;
+      /** 1 : tiré d'un avion, 2 : sur un avion, 3 : les deux. */
+      air: number;
+    }
+  | { t: 'shell'; x: number; y: number; tx: number; ty: number; ticks: number; heavy: boolean; rocket: boolean; owner: PlayerId }
+  | { t: 'bomb'; x: number; y: number; tx: number; ty: number; ticks: number; owner: PlayerId }
   | { t: 'boom'; x: number; y: number; r: number; heavy: boolean }
   | { t: 'death'; id: EntityId; kind: UnitKind; x: number; y: number; dx: number; dy: number; owner: PlayerId }
   | { t: 'collapse'; kind: BuildingKind; x: number; y: number; owner: PlayerId }
   | { t: 'trained'; id: EntityId; kind: UnitKind; owner: PlayerId }
+  | { t: 'age'; player: PlayerId; age: AgeId }
   | { t: 'notice'; code: NoticeCode; player: PlayerId; x?: number; y?: number; kind?: BuildingKind }
   | { t: 'offer'; from: PlayerId; to: PlayerId; kind: OfferKind }
   | { t: 'refused'; from: PlayerId; to: PlayerId; kind: OfferKind }

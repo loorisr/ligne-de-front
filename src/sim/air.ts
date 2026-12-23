@@ -1,0 +1,242 @@
+import { SCRAMBLE_RANGE, sec } from './data';
+import { ACQUIRE_PERIOD, canHit, findTarget, fire } from './combat';
+import { distToEntity, type Building, type Entity, type Unit } from './entities';
+import { nextOrder } from './orders';
+import { canSee } from './visibility';
+import type { World } from './world';
+
+/** Rayon de recherche de cibles pendant une patrouille. */
+const PATROL_SIGHT = 9;
+/** Distance au point de patrouille au-delà de laquelle on abandonne une cible. */
+const PATROL_LEASH = 14;
+
+export function standPos(b: Building, stand: number): { x: number; y: number } {
+  const [dx, dy] = b.def.stands![stand];
+  return { x: b.tx + dx, y: b.ty + dy };
+}
+
+/** Première place libre, ou -1. */
+export function freeStand(w: World, b: Building): number {
+  const taken = new Set<number>();
+  for (const u of w.units) if (u.home === b.id && u.hp > 0) taken.add(u.stand);
+  for (let i = 0; i < b.def.stands!.length; i++) if (!taken.has(i)) return i;
+  return -1;
+}
+
+function homeOf(w: World, u: Unit): Building | null {
+  const b = u.home ? w.getBuilding(u.home) : null;
+  return b && b.hp > 0 ? b : null;
+}
+
+/** Aérodrome détruit : chercher une place ailleurs. */
+function rebase(w: World, u: Unit): void {
+  let best: Building | null = null;
+  let bestD = Infinity;
+  for (const b of w.solid) {
+    if (b.owner !== u.owner || b.kind !== 'airfield' || !b.done || b.hp <= 0) continue;
+    const d = (b.cx - u.x) ** 2 + (b.cy - u.y) ** 2;
+    if (d >= bestD || freeStand(w, b) < 0) continue;
+    best = b;
+    bestD = d;
+  }
+  if (best) u.stand = freeStand(w, best);
+  else if (u.home) w.notice(u.owner, 'noBase', u.x, u.y);
+  u.home = best ? best.id : 0;
+}
+
+/** Vire vers un point sans dépasser l'angle permis. Aucune fonction trigonométrique. */
+function turnTo(u: Unit, x: number, y: number, rate: number): void {
+  const dx = x - u.x;
+  const dy = y - u.y;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  if (d < 1e-6) return;
+  const nx = dx / d;
+  const ny = dy / d;
+  if (u.dx * nx + u.dy * ny > 1 - (rate * rate) / 2) {
+    u.dx = nx;
+    u.dy = ny;
+    return;
+  }
+  const s = u.dx * ny - u.dy * nx >= 0 ? rate : -rate;
+  const ax = u.dx - u.dy * s;
+  const ay = u.dy + u.dx * s;
+  const len = Math.sqrt(ax * ax + ay * ay);
+  u.dx = ax / len;
+  u.dy = ay / len;
+}
+
+function advance(u: Unit, factor = 1): void {
+  u.vx = u.dx * u.def.speed * factor;
+  u.vy = u.dy * u.def.speed * factor;
+  u.ax = u.dx;
+  u.ay = u.dy;
+  u.moving = true;
+}
+
+function takeOff(u: Unit): void {
+  u.landed = false;
+  u.homing = false;
+  u.pass = 0;
+}
+
+/** Au sol : plein, munitions, réparations, puis reprise de la mission. */
+function parked(w: World, u: Unit): void {
+  const b = homeOf(w, u);
+  if (!b) {
+    u.hp = 0;
+    return;
+  }
+  const f = u.def.flight!;
+  if (u.rearm > 0) {
+    if (--u.rearm === 0) {
+      u.ammo = f.ammo;
+      u.fuel = f.fuel;
+    }
+    return;
+  }
+  if (u.hp < u.def.hp) {
+    if (w.tick % 4 === 0) u.hp = Math.min(u.def.hp, u.hp + 1);
+    // Trop abîmé pour repartir.
+    if (u.hp < u.def.hp * 0.5) return;
+  }
+  const o = u.orders[0];
+  if (o) {
+    if (o.k === 'move' || (o.k === 'attack' && strikeable(w, u, w.getEntity(o.target)))) takeOff(u);
+    else nextOrder(w, u);
+    return;
+  }
+  if (u.hold || u.def.weapon!.hits === 'ground' || (w.tick + u.id) % 10 !== 0) return;
+  const raider = nearestRaider(w, u, b);
+  if (raider) {
+    u.target = raider.id;
+    takeOff(u);
+  }
+}
+
+/** Avion ennemi en vol, visible et proche de l'aérodrome. */
+function nearestRaider(w: World, u: Unit, b: Building): Unit | null {
+  let best: Unit | null = null;
+  let bestD = SCRAMBLE_RANGE * SCRAMBLE_RANGE;
+  w.grid.query(w.units, b.cx, b.cy, SCRAMBLE_RANGE, (e, d2) => {
+    if (!e.def.flight || e.landed || e.hp <= 0 || d2 >= bestD || !w.isEnemy(u.owner, e.owner) || !canSee(w, u.owner, e)) return;
+    best = e;
+    bestD = d2;
+  });
+  return best;
+}
+
+function strikeable(w: World, u: Unit, e: Entity | null): e is Entity {
+  if (!e || e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canHit(u.def.weapon!, e)) return false;
+  // Un bâtiment repéré reste où il est, une unité doit rester en vue.
+  return !e.isUnit || canSee(w, u.owner, e);
+}
+
+/** Passe d'attaque : viser, tirer ou larguer, dépasser, revenir. */
+function strike(w: World, u: Unit, e: Entity): void {
+  const f = u.def.flight!;
+  const wp = u.def.weapon!;
+  const prey = e.isUnit && e.def.flight ? e : null;
+  const tx = prey ? prey.x + prey.vx * 5 : e.isUnit ? e.x : e.cx;
+  const ty = prey ? prey.y + prey.vy * 5 : e.isUnit ? e.y : e.cy;
+  const dx = tx - u.x;
+  const dy = ty - u.y;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  let speed = 1;
+  if (prey) {
+    // Combat tournoyant : virages plus serrés, et on ralentit pour rester dans son sillage.
+    turnTo(u, tx, ty, f.turn * 1.4);
+    if (d < 3 && u.dx * prey.dx + u.dy * prey.dy > 0.2) speed = Math.min(1, (prey.def.speed / u.def.speed) * (d < 1.6 ? 0.8 : 1));
+  } else if (u.pass > 0) u.pass--;
+  else if (d < 1.1) u.pass = wp.type === 'bomb' ? 18 : 12;
+  else {
+    // En route, chacun garde sa place dans la formation.
+    const side = d > 6 ? (u.stand - 1.5) * 1.1 : 0;
+    turnTo(u, tx - (dy / d) * side, ty + (dx / d) * side, f.turn);
+  }
+  advance(u, speed);
+  if (u.cooldown > 0 || u.ammo <= 0 || distToEntity(u, e) > wp.range) return;
+  if (wp.type !== 'bomb' && u.dx * dx + u.dy * dy < d * 0.85) return;
+  fire(w, u.owner, u.x, u.y, wp, e, u.kind, u.id);
+  u.cooldown = wp.reload;
+  u.ammo--;
+}
+
+function flyHome(w: World, u: Unit, b: Building): void {
+  const f = u.def.flight!;
+  const { x, y } = standPos(b, u.stand);
+  const d = Math.sqrt((x - u.x) ** 2 + (y - u.y) ** 2);
+  if (d < 0.6) {
+    u.landed = true;
+    u.x = x;
+    u.y = y;
+    u.dx = u.ax = 0;
+    u.dy = u.ay = 1;
+    u.target = 0;
+    u.homing = false;
+    u.moving = false;
+    const used = Math.max(1 - u.ammo / f.ammo, 1 - u.fuel / f.fuel);
+    u.rearm = Math.max(sec(2), Math.round(f.rearm * used));
+    return;
+  }
+  // Virages serrés et vitesse réduite à l'approche, sinon il tournerait autour de la piste.
+  turnTo(u, x, y, f.turn * (d < 2 ? 10 : d < 6 ? 3 : 1));
+  advance(u, d < 6 ? 0.65 : 1);
+}
+
+export function updatePlane(w: World, u: Unit): void {
+  if (u.landed) {
+    parked(w, u);
+    return;
+  }
+  const f = u.def.flight!;
+  if (--u.fuel <= 0) {
+    u.hp = 0;
+    return;
+  }
+  let b = homeOf(w, u);
+  if (!b && (w.tick + u.id) % 10 === 0) {
+    rebase(w, u);
+    b = homeOf(w, u);
+  }
+  if (!u.homing) {
+    const d = b ? Math.sqrt((b.cx - u.x) ** 2 + (b.cy - u.y) ** 2) : 0;
+    u.homing = u.ammo <= 0 || u.fuel < (d / u.def.speed) * 1.25 + sec(4);
+  }
+  if (!u.homing) {
+    const o = u.orders[0];
+    if (o?.k === 'attack') {
+      const e = w.getEntity(o.target);
+      if (strikeable(w, u, e)) return strike(w, u, e);
+      nextOrder(w, u);
+    } else if (o?.k === 'move') {
+      return patrol(w, u, o.x, o.y);
+    } else if (o) {
+      nextOrder(w, u);
+    } else if (u.target) {
+      const e = w.getEntity(u.target);
+      if (strikeable(w, u, e)) return strike(w, u, e);
+      u.target = 0;
+    }
+  }
+  if (b) return flyHome(w, u, b);
+  // Plus aucune piste : tourner en rond jusqu'à la panne sèche ou un nouvel aérodrome.
+  turnTo(u, u.x - u.dy, u.y + u.dx, f.turn * 0.6);
+  advance(u);
+}
+
+function patrol(w: World, u: Unit, x: number, y: number): void {
+  const f = u.def.flight!;
+  const away = Math.sqrt((x - u.x) ** 2 + (y - u.y) ** 2);
+  let e = u.target ? w.getEntity(u.target) : null;
+  if (!strikeable(w, u, e) || away > PATROL_LEASH) e = null;
+  if (!e && away < PATROL_LEASH && (w.tick + u.id) % ACQUIRE_PERIOD === 0) {
+    e = findTarget(w, u.owner, u.x, u.y, u.def.weapon!, PATROL_SIGHT);
+  }
+  u.target = e ? e.id : 0;
+  if (e) return strike(w, u, e);
+  if (away < 2.5 && u.orders.length > 1) nextOrder(w, u);
+  // Cercle autour du point : viser à côté plutôt que dessus.
+  if (away > 5) turnTo(u, x, y, f.turn);
+  else turnTo(u, u.x - u.dy, u.y + u.dx, f.turn * 0.55);
+  advance(u);
+}

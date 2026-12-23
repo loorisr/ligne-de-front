@@ -1,9 +1,9 @@
 /**
  * Parties IA à plusieurs camps, sans affichage.
  * Usage : npm run melee -- [parties] [camps] [libre|equipes|guerre] [niveau] [minutes max]
- * SEED : première carte ; V=1 : journal diplomatique.
+ * AGES=1-2 (progression) ou 2-2 (départ en 1936) ; SEED : première carte ; V=1 : journal diplomatique.
  */
-import { TPS } from '../src/sim/data';
+import { TPS, type AgeId } from '../src/sim/data';
 import { MAP_SIZES } from '../src/sim/map';
 import { power } from '../src/sim/diplomacy';
 import type { Difficulty } from '../src/sim/types';
@@ -16,11 +16,13 @@ const first = Number(process.env.SEED ?? 100);
 const wins = new Array<number>(camps).fill(0);
 const total: Record<string, number> = {};
 let draws = 0;
+const ages = process.env.AGES?.split('-').map(Number) as [AgeId, AgeId] | undefined;
 for (let g = 0; g < Number(games); g++) {
   const seed = first + g;
   const w = new World({
     seed,
     size: MAP_SIZES[camps],
+    ages,
     diplomacy: mode === 'libre',
     players: Array.from({ length: camps }, (_, i) => ({
       name: 'ABCD'[i],

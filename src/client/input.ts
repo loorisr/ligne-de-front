@@ -88,7 +88,9 @@ export class Input {
         : m.t === 'signal'
           ? 'Cible pour tes alliés : clique sur la carte ou la mini-carte (clic droit pour annuler)'
           : m.t === 'attack'
-          ? "Marche d'attaque : clique sur la destination (clic droit pour annuler)"
+          ? this.game.airOnly()
+            ? 'Clique sur la cible à frapper, ou sur un point à surveiller (clic droit pour annuler)'
+            : "Marche d'attaque : clique sur la destination (clic droit pour annuler)"
           : BUILDINGS[m.kind].line
             ? `${BUILDINGS[m.kind].name} : maintiens le clic et trace une ligne (clic droit pour annuler)`
             : m.kind === 'derrick'
@@ -362,6 +364,9 @@ export class Input {
         break;
       case 'KeyG':
         game.selectArmy();
+        break;
+      case 'KeyB':
+        game.selectPlanes();
         break;
       case 'KeyI':
         game.togglePerf();

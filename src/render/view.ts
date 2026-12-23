@@ -24,12 +24,14 @@ import {
   WebGLRenderTarget,
   type DataTexture,
 } from 'three';
-import { BUILDINGS, BUILDING_KINDS, UNITS, UNIT_KINDS, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, BUILDING_KINDS, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
 import { generateMap, type GameMap } from '../sim/map';
 import {
   B,
   B_STRIDE,
   F_CARRYING,
+  F_FLYING,
+  F_LANDING,
   F_MOVING,
   F_TRENCH,
   F_WORKING,
@@ -74,6 +76,11 @@ export interface UnitView {
   kick: number;
   turret: number;
   sink: number;
+  /** Altitude, inclinaison et assiette d'un avion. */
+  alt: number;
+  bank: number;
+  pitch: number;
+  ammo: number;
   seen: number;
 }
 
@@ -103,10 +110,19 @@ interface Corpse {
   dx: number;
   dy: number;
   t: number;
+  /** Altitude restante d'un avion abattu, -1 une fois au sol. */
+  alt: number;
 }
 
-const HEAD_HEIGHT: Record<UnitKind, number> = { worker: 1.05, rifle: 1.05, mg: 1, cavalry: 1.6, gun: 1.1, tank: 1.35 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2 };
+/** Altitude de croisière, puis en approche. */
+const CRUISE = 3.6;
+const APPROACH = 1.1;
+
+const HEAD_HEIGHT: Record<UnitKind, number> = {
+  worker: 1.05, rifle: 1.05, mg: 1, cavalry: 1.6, gun: 1.1, tank: 1.35,
+  soldier: 1.05, lmg: 0.95, bazooka: 1.1, car: 1.15, medium: 1.25, heavy: 1.5, howitzer: 1.25, flak: 1.35, fighter: 0.95, bomber: 1.1,
+};
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -165,6 +181,8 @@ export class WorldView {
   private snapAt = 0;
   private interval = 50;
   private snapNo = 0;
+  /** Altitude des avions disparus dans le dernier état reçu. */
+  private lost = new Map<number, number>();
   private lastFrame = 0;
   private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0 };
   private tileList: { x: number; y: number; ok: boolean }[] = [];
@@ -304,12 +322,15 @@ export class WorldView {
           dx: d[o + U.dx], dy: d[o + U.dy], ax: d[o + U.ax], ay: d[o + U.ay],
           hp: 1, flags: 0, order: 0,
           rx: x, ry: y, yx: d[o + U.dx], yy: d[o + U.dy],
-          phase: (id * 1.7) % 6.28, amp: 0, kick: 0, turret: 0, sink: 0, seen: 0,
+          phase: (id * 1.7) % 6.28, amp: 0, kick: 0, turret: 0, sink: 0,
+          alt: d[o + U.flags] & F_FLYING ? CRUISE : 0, bank: 0, pitch: 0, ammo: 1, seen: 0,
         };
         this.units.set(id, v);
       } else {
         v.px = v.x;
         v.py = v.y;
+        // Rééquipement au changement d'âge.
+        v.kind = UNIT_KINDS[d[o + U.kind]];
       }
       v.x = x;
       v.y = y;
@@ -320,10 +341,13 @@ export class WorldView {
       v.hp = d[o + U.hp];
       v.flags = d[o + U.flags];
       v.order = d[o + U.order];
+      v.ammo = d[o + U.ammo];
       v.seen = this.snapNo;
     }
+    this.lost.clear();
     for (const [id, v] of this.units) {
       if (v.seen === this.snapNo) continue;
+      if (UNITS[v.kind].flight) this.lost.set(id, v.alt);
       this.units.delete(id);
       this.selected.delete(id);
     }
@@ -382,24 +406,32 @@ export class WorldView {
       switch (e.t) {
         case 'shot': {
           const d = Math.hypot(e.tx - e.x, e.ty - e.y) || 1;
-          const big = e.kind === 'gun' || e.kind === 'tank';
-          this.effects.muzzle(e.x, e.y, (e.tx - e.x) / d, (e.ty - e.y) / d, big);
-          if (!big && (e.kind !== 'mg' || Math.random() < 0.6)) this.effects.tracer(e.x, e.y, e.tx, e.ty);
+          const weapon = weaponOf(e.kind)!;
+          const big = weapon.type === 'cannon' || weapon.type === 'shell' || weapon.type === 'rocket';
           const u = this.units.get(e.from);
+          const up = e.air & 1 ? (u?.alt ?? CRUISE) : 0;
+          const tup = e.air & 2 ? CRUISE : 0;
+          this.effects.muzzle(e.x, e.y, (e.tx - e.x) / d, (e.ty - e.y) / d, big, up);
+          if (!big && (!weapon.suppress || Math.random() < 0.6)) this.effects.tracer(e.x, e.y, e.tx, e.ty, up, tup);
+          if (tup > 0 && weapon.type === 'auto' && up === 0 && Math.random() < 0.5) this.effects.flakBurst(e.tx, e.ty, tup);
           if (u) u.kick = 1;
           const b = this.buildings.get(e.from);
           if (b) b.kick = 1;
           break;
         }
         case 'shell':
-          this.effects.shell(e.x, e.y, e.tx, e.ty, (e.ticks * this.interval) / 1000, e.heavy);
+          this.effects.shell(e.x, e.y, e.tx, e.ty, (e.ticks * this.interval) / 1000, e.heavy, e.rocket);
+          break;
+        case 'bomb':
+          this.effects.bomb(e.x, e.y, CRUISE * 0.8, e.tx, e.ty, (e.ticks * this.interval) / 1000);
           break;
         case 'boom':
           this.effects.explosion(e.x, e.y, e.heavy);
           break;
         case 'death':
-          this.corpses.push({ kind: e.kind, owner: e.owner, x: e.x, y: e.y, dx: e.dx, dy: e.dy, t: 0 });
-          if (e.kind === 'tank') this.effects.explosion(e.x, e.y, true);
+          this.corpses.push({ kind: e.kind, owner: e.owner, x: e.x, y: e.y, dx: e.dx, dy: e.dy, t: 0, alt: this.lost.get(e.id) ?? 0 });
+          if (UNITS[e.kind].armor === 'vehicle') this.effects.explosion(e.x, e.y, true);
+          if (UNITS[e.kind].flight) this.effects.airburst(e.x, this.terrain.heightAt(e.x, e.y) + (this.lost.get(e.id) ?? 0) + 0.4, e.y);
           break;
         case 'collapse': {
           const def = BUILDINGS[e.kind];
@@ -524,7 +556,7 @@ export class WorldView {
     const s = this.scale;
     for (const u of this.units.values()) {
       if (!accept(u)) continue;
-      const p = this.toScreen(u.rx, u.ry, 0.45);
+      const p = this.toScreen(u.rx, u.ry, 0.45 + u.alt);
       const r = Math.max(14, (UNITS[u.kind].radius + 0.3) * s);
       const d = Math.hypot(p.x - px, p.y - py);
       if (d < r && d < bestD) {
@@ -539,7 +571,7 @@ export class WorldView {
     const out: UnitView[] = [];
     for (const u of this.units.values()) {
       if (!accept(u)) continue;
-      const p = this.toScreen(u.rx, u.ry, 0.4);
+      const p = this.toScreen(u.rx, u.ry, 0.4 + u.alt);
       if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) out.push(u);
     }
     return out;
@@ -663,21 +695,25 @@ export class WorldView {
       const len = Math.hypot(u.yx, u.yy) || 1;
       const cx = u.yx / len;
       const cy = u.yy / len;
+      if (def.flight) {
+        this.drawPlane(u, tx, ty, cx, cy, dt);
+        continue;
+      }
       u.amp += ((moving ? (u.kind === 'cavalry' ? 0.75 : 0.62) : 0) - u.amp) * Math.min(1, dt * 10);
       if (moving) u.phase += dt * (u.kind === 'cavalry' ? 13 : def.speed * 20 * 5.2);
-      u.kick = Math.max(0, u.kick - dt * (u.kind === 'gun' ? 2.2 : 7));
+      u.kick = Math.max(0, u.kick - dt * (def.weapon?.type === 'shell' ? 2.2 : 7));
       u.sink += (((u.flags & F_TRENCH) !== 0 ? 0.16 : 0) - u.sink) * Math.min(1, dt * 8);
       const lx = u.ax * cx + u.ay * cy;
       const lz = -u.ax * cy + u.ay * cx;
       let c = 0;
       let d = u.kick;
-      if (u.kind === 'tank') {
+      if (def.turret) {
         let diff = Math.atan2(lz, lx) - u.turret;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         u.turret += diff * Math.min(1, dt * 6);
         c = u.turret;
-        if (moving && Math.random() < dt * 9) this.effects.dust(tx - cx * 0.7, ty - cy * 0.7);
+        if (moving && def.armor === 'vehicle' && Math.random() < dt * 9) this.effects.dust(tx - cx * 0.7, ty - cy * 0.7);
       } else if (u.kind === 'worker') {
         c = (u.flags & F_CARRYING) !== 0 ? 1 : 0;
         const w = (u.flags & F_WORKING) !== 0 ? Math.sin(shared.uTime.value * 7 + u.id) : 0;
@@ -687,8 +723,8 @@ export class WorldView {
       }
       const y = this.terrain.heightAt(tx, ty) - u.sink;
       const t = this.teamRgb[u.owner];
-      const legs = u.kind === 'gun' || u.kind === 'mg' ? u.amp * 0.7 : u.amp;
-      this.unitModels[u.kind].push(tx, y, ty, cx, cy, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, u.kind === 'tank' ? 0 : legs, c, d);
+      const legs = def.armor === 'vehicle' ? 0 : def.weapon?.setup ? u.amp * 0.7 : u.amp;
+      this.unitModels[u.kind].push(tx, y, ty, cx, cy, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, legs, c, d);
 
       const chosen = this.selected.has(u.id);
       if (chosen || this.hovered === u.id) {
@@ -702,7 +738,23 @@ export class WorldView {
     this.corpses = this.corpses.filter((c) => (c.t += dt) < 7);
     for (const c of this.corpses) {
       const t = this.teamRgb[c.owner];
-      const heavy = c.kind === 'tank' || c.kind === 'gun';
+      const armor = UNITS[c.kind].armor;
+      if (armor === 'aircraft' && c.alt >= 0) {
+        // Chute en vrille, traînée noire, puis l'épave au sol.
+        c.alt -= dt * (1.2 + c.t * 6);
+        c.x += c.dx * dt * 3.4;
+        c.y += c.dy * dt * 3.4;
+        const y = this.terrain.heightAt(c.x, c.y) + Math.max(0, c.alt);
+        this.unitModels[c.kind].push(c.x, y, c.y, c.dx, c.dy, 1, 1, 1, t.r, t.g, t.b, 0.6, c.t * 20, 0, 0, 0, -Math.min(0.9, c.t * 1.2), c.t * 3);
+        this.effects.smoke(c.x, y + 0.4, c.y, true, 0.9);
+        if (Math.random() < 0.5) this.effects.fire(c.x, y + 0.4, c.y);
+        if (c.alt < 0) {
+          c.t = 0;
+          this.effects.explosion(c.x, c.y, true);
+        }
+        continue;
+      }
+      const heavy = armor === 'vehicle' || armor === 'gun' || armor === 'aircraft';
       const fall = Math.min(1, c.t * 3);
       const sink = Math.max(0, c.t - 5) * 0.25;
       const y = this.terrain.heightAt(c.x, c.y) - sink;
@@ -713,6 +765,31 @@ export class WorldView {
       if (heavy && c.t < 5 && Math.random() < dt * 8) this.effects.smoke(c.x, y + 0.7, c.y, true);
     }
     for (const k of UNIT_KINDS) this.unitModels[k].end();
+  }
+
+  private drawPlane(u: UnitView, x: number, z: number, cx: number, cz: number, dt: number): void {
+    const def = UNITS[u.kind];
+    const flying = (u.flags & F_FLYING) !== 0;
+    const goal = !flying ? 0 : (u.flags & F_LANDING) !== 0 ? APPROACH : CRUISE;
+    const before = u.alt;
+    u.alt += (goal - u.alt) * Math.min(1, dt * (goal === CRUISE ? 1.5 : 2.6));
+    if (!flying && u.alt < 0.02) u.alt = 0;
+    u.kick = Math.max(0, u.kick - dt * (u.kind === 'bomber' ? 1.2 : 7));
+    // Écart entre le cap voulu et le cap affiché : l'avion s'incline dans le virage.
+    const veer = flying ? cx * u.dy - cz * u.dx : 0;
+    u.bank += (Math.max(-0.9, Math.min(0.9, veer * 5)) - u.bank) * Math.min(1, dt * 5);
+    const climb = dt > 0 ? (u.alt - before) / dt : 0;
+    const nose = flying ? Math.max(-0.4, Math.min(0.4, climb * 0.12)) + (u.kind === 'bomber' ? u.kick * 0.35 : 0) : 0;
+    u.pitch += (nose - u.pitch) * Math.min(1, dt * 6);
+    if (flying) u.phase += dt * 31;
+    const ground = this.terrain.heightAt(x, z);
+    const y = ground + u.alt + (flying ? 0 : 0.1);
+    const t = this.teamRgb[u.owner];
+    this.unitModels[u.kind].push(x, y, z, cx, cz, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, 0, 0, 0, u.pitch, u.bank);
+    if (flying && u.hp < 0.5 && Math.random() < dt * 22) this.effects.smoke(x - cx * 0.6, y + 0.4, z - cz * 0.6, true, 0.6);
+    const chosen = this.selected.has(u.id);
+    if (chosen || this.hovered === u.id) this.ring(x, z, def.radius + 0.25, this.tone(u.owner), chosen ? 1 : 0.6, y + 0.02);
+    if (chosen || this.hovered === u.id || u.hp < 0.999) this.bar(x, y + HEAD_HEIGHT[u.kind], z, 0.55 + def.radius * 0.7, u.hp, u.owner);
   }
 
   private drawBuildings(dt: number): void {
@@ -732,7 +809,7 @@ export class WorldView {
       const t = this.teamRgb[b.owner];
       const roof = ROOF[b.kind];
       const site = b.built < 1;
-      if (b.kind === 'pillbox') {
+      if (def.weapon) {
         let diff = Math.atan2(b.ay, b.ax) - b.turret;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
@@ -806,8 +883,9 @@ export class WorldView {
       const id = this.selected.values().next().value!;
       const u = this.units.get(id);
       const b = this.buildings.get(id);
-      const r = u ? UNITS[u.kind].weapon?.range : b ? BUILDINGS[b.kind].weapon?.range : undefined;
-      if (r && (u?.kind === 'gun' || u?.kind === 'mg' || b)) {
+      const arm = u ? UNITS[u.kind].weapon : b ? weaponOf(b.kind) : null;
+      const r = b?.kind === 'radar' ? BUILDINGS.radar.sight : b || arm?.setup ? arm?.range : undefined;
+      if (r) {
         const x = u ? u.rx : b!.tx + BUILDINGS[b!.kind].w / 2;
         const y = u ? u.ry : b!.ty + BUILDINGS[b!.kind].h / 2;
         this.range.visible = true;
@@ -817,7 +895,7 @@ export class WorldView {
     }
   }
 
-  private ring(x: number, y: number, r: number, css: string, bright: number): void {
+  private ring(x: number, y: number, r: number, css: string, bright: number, height?: number): void {
     const big = r > 0.95;
     const mesh = big ? this.bigRings : this.rings;
     const n = big ? this.dirty.bigRings++ : this.dirty.rings++;
@@ -826,7 +904,7 @@ export class WorldView {
       else this.dirty.rings--;
       return;
     }
-    this.m4.makeScale(r, 1, r).setPosition(x, this.terrain.heightAt(x, y) + 0.09, y);
+    this.m4.makeScale(r, 1, r).setPosition(x, height ?? this.terrain.heightAt(x, y) + 0.09, y);
     mesh.setMatrixAt(n, this.m4);
     mesh.setColorAt(n, TMP.copy(col(css)).multiplyScalar(bright));
   }

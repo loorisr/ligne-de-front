@@ -9,7 +9,7 @@ export type Order =
 
 export class Unit {
   readonly isUnit = true;
-  readonly def: UnitDef;
+  def: UnitDef;
   hp: number;
   /** Direction du corps. */
   dx = 1;
@@ -48,10 +48,24 @@ export class Unit {
   lastNode: EntityId = 0;
   working = false;
 
+  // Avions
+  /** Aérodrome d'attache et place occupée. */
+  home: EntityId = 0;
+  stand = 0;
+  landed = false;
+  ammo = 0;
+  fuel = 0;
+  /** Tics restants avant d'être prêt à redécoller. */
+  rearm = 0;
+  /** À court de munitions ou de carburant : rentre sans discuter. */
+  homing = false;
+  /** Tics de ligne droite après un passage sur la cible. */
+  pass = 0;
+
   constructor(
     readonly id: EntityId,
     readonly owner: PlayerId,
-    readonly kind: UnitKind,
+    public kind: UnitKind,
     public x: number,
     public y: number,
   ) {
@@ -60,6 +74,17 @@ export class Unit {
     this.setup = this.def.weapon?.setup ?? 0;
     this.guardX = this.sx = x;
     this.guardY = this.sy = y;
+    this.ammo = this.def.flight?.ammo ?? 0;
+    this.fuel = this.def.flight?.fuel ?? 0;
+  }
+
+  /** Rééquipement au changement d'âge : mêmes hommes, nouvelles armes. */
+  become(kind: UnitKind): void {
+    const health = this.hp / this.def.hp;
+    this.kind = kind;
+    this.def = UNITS[kind];
+    this.hp = Math.max(1, Math.round(health * this.def.hp));
+    this.setup = this.def.weapon?.setup ?? 0;
   }
 }
 
@@ -80,6 +105,8 @@ export class Building {
   target: EntityId = 0;
   ax = 1;
   ay = 0;
+  /** Tics d'étude de l'âge suivant, 0 si aucune étude en cours. */
+  research = 0;
   /** Ouvriers au travail pendant ce tic. */
   builders = 0;
 

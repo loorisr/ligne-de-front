@@ -1,4 +1,4 @@
-import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, type DamageType, type Weapon } from './data';
+import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, type BuildingKind, type DamageType, type UnitKind, type Weapon } from './data';
 import { distToEntity, distToRect, type Building, type Entity, type Unit } from './entities';
 import { inTrench, resetPath, steer } from './movement';
 import type { PlayerId } from './types';
@@ -17,6 +17,12 @@ export interface Shell {
 
 export const ACQUIRE_PERIOD = 8;
 
+/** Cette arme peut-elle atteindre cette cible ? Un avion posé se détruit avec son aérodrome. */
+export function canHit(wp: Weapon, e: Entity): boolean {
+  if (e.isUnit && e.def.flight) return !e.landed && wp.hits !== 'ground';
+  return wp.hits !== 'air';
+}
+
 /** Plus le score est bas, plus la cible est intéressante. */
 function targetScore(wp: Weapon, e: Entity, dist: number): number {
   const armor = e.isUnit ? e.def.armor : 'building';
@@ -26,6 +32,7 @@ function targetScore(wp: Weapon, e: Entity, dist: number): number {
   else score -= Math.min(mult, 1.6) * 1.5;
   if (e.isUnit) {
     if (e.kind === 'worker') score += 2.5;
+    else if (e.def.flight && wp.type === 'auto') score -= 6;
   } else {
     score += e.def.weapon ? 1 : 5;
   }
@@ -36,7 +43,7 @@ export function findTarget(w: World, owner: PlayerId, x: number, y: number, wp: 
   let best: Entity | null = null;
   let bestScore = Infinity;
   w.grid.query(w.units, x, y, range + 0.6, (e, d2) => {
-    if (e.hp <= 0 || !w.isEnemy(owner, e.owner)) return;
+    if (e.hp <= 0 || !w.isEnemy(owner, e.owner) || !canHit(wp, e)) return;
     const d = Math.sqrt(d2) - e.def.radius;
     if (d > range || d < wp.minRange) return;
     const s = targetScore(wp, e, d);
@@ -56,12 +63,24 @@ export function findTarget(w: World, owner: PlayerId, x: number, y: number, wp: 
   return best;
 }
 
-function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weapon, e: Entity, kind: Unit['kind'] | 'pillbox', id: number): void {
+/** Durée de chute d'une bombe. */
+const BOMB_TICKS = 12;
+
+export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weapon, e: Entity, kind: UnitKind | BuildingKind, id: number): void {
   let tx = e.isUnit ? e.x : Math.min(Math.max(sx, e.tx + 0.4), e.tx + e.def.w - 0.4);
   let ty = e.isUnit ? e.y : Math.min(Math.max(sy, e.ty + 0.4), e.ty + e.def.h - 0.4);
   const dx = tx - sx;
   const dy = ty - sy;
   const dist = Math.sqrt(dx * dx + dy * dy);
+  if (wp.type === 'bomb') {
+    tx += w.rng.range(-0.35, 0.35);
+    ty += w.rng.range(-0.35, 0.35);
+    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: 'bomb', owner, land: w.tick + BOMB_TICKS });
+    w.emit({ t: 'bomb', x: sx, y: sy, tx, ty, ticks: BOMB_TICKS, owner });
+    return;
+  }
+  const up = e.isUnit && e.def.flight ? 2 : 0;
+  const air = up + (kind === 'fighter' ? 1 : 0);
   if (wp.projectileSpeed > 0) {
     const ticks = Math.max(1, Math.round(dist / wp.projectileSpeed));
     if (wp.spread > 0) {
@@ -70,11 +89,11 @@ function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weapon, e: 
       ty += w.rng.range(-s, s);
     }
     w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks });
-    w.emit({ t: 'shell', x: sx, y: sy, tx, ty, ticks, heavy: wp.type === 'shell', owner });
-    w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner });
+    w.emit({ t: 'shell', x: sx, y: sy, tx, ty, ticks, heavy: wp.type === 'shell', rocket: wp.type === 'rocket', owner });
+    w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner, air });
     return;
   }
-  w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner });
+  w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner, air });
   if (e.isUnit) {
     hitUnit(w, e, wp.damage, wp.type, owner);
     if (wp.suppress && e.def.armor === 'infantry' && !inTrench(w, e)) e.suppress = SUPPRESS_TICKS;
@@ -100,9 +119,9 @@ export function landShells(w: World): void {
       w.shells[kept++] = s;
       continue;
     }
-    w.emit({ t: 'boom', x: s.x, y: s.y, r: s.splash, heavy: s.type === 'shell' });
+    w.emit({ t: 'boom', x: s.x, y: s.y, r: s.splash, heavy: s.type === 'shell' || s.type === 'bomb' });
     w.grid.query(w.units, s.x, s.y, s.splash + 0.6, (u, d2) => {
-      if (!w.isEnemy(s.owner, u.owner)) return;
+      if (u.def.flight || !w.isEnemy(s.owner, u.owner)) return;
       const d = Math.max(0, Math.sqrt(d2) - u.def.radius);
       if (d > s.splash) return;
       hitUnit(w, u, s.damage * (1 - 0.55 * (d / s.splash)), s.type, s.owner);
@@ -134,8 +153,8 @@ export function engage(w: World, u: Unit, e: Entity, chase: boolean): boolean {
     const len = Math.sqrt(dx * dx + dy * dy) || 1;
     u.ax = dx / len;
     u.ay = dy / len;
-    // Le char garde sa caisse, seule la tourelle pivote.
-    if (u.kind !== 'tank') {
+    // Un char garde sa caisse, seule la tourelle pivote.
+    if (!u.def.turret) {
       u.dx = u.ax;
       u.dy = u.ay;
     }
@@ -172,6 +191,7 @@ export function approachRect(w: World, u: Unit, tx: number, ty: number, tw: numb
   steer(w, u, px, py, tx, ty, tw, th);
 }
 
+/** Bâtiments armés : casemate, batterie antiaérienne. */
 export function updatePillbox(w: World, b: Building): void {
   const wp = b.def.weapon!;
   if (b.cooldown > 0) b.cooldown--;
@@ -180,6 +200,7 @@ export function updatePillbox(w: World, b: Building): void {
     e !== null &&
     e.hp > 0 &&
     w.isEnemy(b.owner, e.owner) &&
+    canHit(wp, e) &&
     rangeFrom(b.cx, b.cy, e) <= wp.range + 0.5 &&
     canSee(w, b.owner, e);
   if (!valid || (w.tick + b.id) % 20 === 0) {
@@ -199,7 +220,7 @@ export function updatePillbox(w: World, b: Building): void {
   b.ax = dx / len;
   b.ay = dy / len;
   if (b.cooldown <= 0) {
-    fire(w, b.owner, b.cx + b.ax * 0.9, b.cy + b.ay * 0.9, wp, e, 'pillbox', b.id);
+    fire(w, b.owner, b.cx + b.ax * 0.9, b.cy + b.ay * 0.9, wp, e, b.kind, b.id);
     b.cooldown = wp.reload;
   }
 }

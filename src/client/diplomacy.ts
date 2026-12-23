@@ -1,6 +1,6 @@
 import { temperOf, type Temper } from '../ai/diplomat';
 import { TEAM_COLORS } from '../render/palette';
-import { TPS } from '../sim/data';
+import { AGES, TPS } from '../sim/data';
 import { NOTICE_TICKS, RENEW_TICKS, TRUCE_TICKS } from '../sim/diplomacy';
 import type { DiploState } from '../sim/snapshot';
 import type { Command, GameConfig, OfferKind, SayLine, SignalKind, SimEvent } from '../sim/types';
@@ -249,6 +249,7 @@ export class DiploPanel {
     const cls = gone ? 'gone' : warIn > 0 ? 'enemy' : (rel ?? '');
     const facts: string[] = [];
     if (setup.ai && this.config.diplomacy) facts.push(TEMPERS[temperOf(this.config.seed, p)]);
+    if (!gone && (this.config.ages?.[1] ?? 1) > 1) facts.push(AGES[s.ages[p] - 1].years);
     const others = (r: string): string[] => this.config.players.flatMap((_, q) => (q !== p && q !== me && !s.defeated[q] && s.relations[p][q] === r ? [this.name(q)] : []));
     if (!gone) {
       const allies = others('ally');

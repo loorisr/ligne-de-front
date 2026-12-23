@@ -18,6 +18,22 @@ describe('déterminisme', () => {
     expect(a.units.length).toBeGreaterThan(20);
   });
 
+  it("reste identique à travers un changement d'âge et des combats aériens", () => {
+    const a = newWorld(42, ['normal', 'hard'], [1, 2]);
+    const b = newWorld(42, ['normal', 'hard'], [1, 2]);
+    const seen = new Set<string>();
+    for (let i = 0; i < 11 * 60 * TPS && !a.over; i++) {
+      a.step();
+      b.step();
+      if (i % 200 !== 0) continue;
+      expect(a.hash()).toBe(b.hash());
+      for (const u of a.units) seen.add(u.kind);
+    }
+    // L'IA a bien changé d'âge et fait décoller des avions.
+    expect(a.players.some((p) => p.age === 2)).toBe(true);
+    expect(seen.has('soldier') && seen.has('fighter')).toBe(true);
+  });
+
   it('rejouer les ordres sérialisés redonne la même partie', () => {
     const a = newWorld(5, [null, 'normal']);
     const log: string[] = [];

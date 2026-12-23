@@ -1,5 +1,5 @@
 import { power } from './diplomacy';
-import { BUILDING_KINDS, UNIT_KINDS, UNITS, type UnitKind } from './data';
+import { AGE_UP, BUILDING_KINDS, UNIT_KINDS, UNITS, type AgeId, type UnitKind } from './data';
 import type { Unit } from './entities';
 import { inTrench } from './movement';
 import type { EntityId, OfferKind, PlayerId, Relation, SimEvent } from './types';
@@ -10,8 +10,8 @@ import type { PlayerStats, World } from './world';
 export const SPECTATOR = -1;
 
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
-export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11 } as const;
-export const U_STRIDE = 12;
+export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12 } as const;
+export const U_STRIDE = 13;
 /** Champs d'un bâtiment. `built` vaut 1 quand il est terminé. */
 export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9 } as const;
 export const B_STRIDE = 10;
@@ -23,12 +23,17 @@ export const F_DEPLOYED = 8;
 export const F_HOLD = 16;
 export const F_SUPPRESSED = 32;
 export const F_CARRYING = 64;
+export const F_FLYING = 128;
+/** Avion en approche, train sorti. */
+export const F_LANDING = 256;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', "Plus d'aérodrome où se poser"];
 
 export interface OwnBuilding {
   id: EntityId;
   queue: { kind: UnitKind; frac: number }[];
+  /** Avancement du passage à l'âge suivant, 0 si aucun. */
+  research: number;
   rally: { x: number; y: number } | null;
 }
 
@@ -37,6 +42,7 @@ export interface MyState {
   oil: number;
   men: number;
   pop: number;
+  age: AgeId;
 }
 
 /** Ce que chacun sait des accords en cours. Les offres ne sont connues que des intéressés. */
@@ -48,6 +54,7 @@ export interface DiploState {
   offers: { from: PlayerId; to: PlayerId; kind: OfferKind; left: number }[];
   power: number[];
   defeated: boolean[];
+  ages: AgeId[];
 }
 
 export interface Snapshot {
@@ -70,6 +77,11 @@ export interface Snapshot {
 
 function orderCode(u: Unit): number {
   const o = u.orders[0];
+  if (u.def.flight) {
+    if (u.landed) return u.rearm > 0 || u.hp < u.def.hp * 0.5 ? 7 : 6;
+    if (u.homing || (!o && !u.target)) return u.home ? 9 : 10;
+    return u.target || o?.k === 'attack' ? 3 : 8;
+  }
   if (!o) return u.target ? 3 : 0;
   if (o.k === 'move') return o.attack ? 2 : 1;
   return o.k === 'attack' ? 3 : o.k === 'harvest' ? 4 : 5;
@@ -91,6 +103,7 @@ function diploState(w: World, viewer: PlayerId): DiploState {
     offers,
     power: power(w),
     defeated: w.players.map((p) => p.defeated),
+    ages: w.players.map((p) => p.age),
   };
 }
 
@@ -109,6 +122,11 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     if (u.hold) flags |= F_HOLD;
     if (u.suppress > 0) flags |= F_SUPPRESSED;
     if (u.carry > 0) flags |= F_CARRYING;
+    if (u.def.flight && !u.landed) {
+      flags |= F_FLYING;
+      const b = u.homing || (u.orders.length === 0 && !u.target) ? w.getBuilding(u.home) : null;
+      if (b && (b.cx - u.x) ** 2 + (b.cy - u.y) ** 2 < 30) flags |= F_LANDING;
+    }
     units[o + U.id] = u.id;
     units[o + U.kind] = UNIT_KINDS.indexOf(u.kind);
     units[o + U.owner] = u.owner;
@@ -121,6 +139,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.hp] = Math.max(0, u.hp / u.def.hp);
     units[o + U.flags] = flags;
     units[o + U.order] = orderCode(u);
+    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : 1;
   });
 
   const known = w.buildings.filter((b) => all || canSee(w, viewer, b));
@@ -152,6 +171,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
       switch (e.t) {
         case 'shot':
         case 'shell':
+        case 'bomb':
           return e.owner === viewer || at(e.x, e.y) || at(e.tx, e.ty);
         case 'boom':
         case 'death':
@@ -187,13 +207,14 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     events,
     vis: p && (full || w.tick % 5 === 0) ? p.vis.slice() : null,
     nodes,
-    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop },
+    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age },
     own: all
       ? []
       : w.solid
           .filter((b) => b.owner === viewer && b.def.trains.length > 0)
           .map((b) => ({
             id: b.id,
+            research: b.research > 0 ? b.research / AGE_UP[(w.players[b.owner].age + 1) as AgeId]!.time : 0,
             queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
             rally: b.rally && { x: b.rally.x, y: b.rally.y },
           })),
