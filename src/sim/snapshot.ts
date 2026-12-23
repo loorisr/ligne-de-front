@@ -1,0 +1,163 @@
+import { BUILDING_KINDS, UNIT_KINDS, UNITS, type UnitKind } from './data';
+import type { Unit } from './entities';
+import { inTrench } from './movement';
+import type { EntityId, PlayerId, SimEvent } from './types';
+import { canSee, EXPLORED, VISIBLE } from './visibility';
+import type { PlayerStats, World } from './world';
+
+/** Spectateur : voit tout, ne commande rien. */
+export const SPECTATOR = -1;
+
+/** Champs d'une unité dans le tableau transmis à l'affichage. */
+export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11 } as const;
+export const U_STRIDE = 12;
+/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé. */
+export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9 } as const;
+export const B_STRIDE = 10;
+
+export const F_MOVING = 1;
+export const F_WORKING = 2;
+export const F_TRENCH = 4;
+export const F_DEPLOYED = 8;
+export const F_HOLD = 16;
+export const F_SUPPRESSED = 32;
+export const F_CARRYING = 64;
+
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier'];
+
+export interface OwnBuilding {
+  id: EntityId;
+  queue: { kind: UnitKind; frac: number }[];
+  rally: { x: number; y: number } | null;
+}
+
+export interface MyState {
+  steel: number;
+  oil: number;
+  men: number;
+  pop: number;
+}
+
+export interface Snapshot {
+  tick: number;
+  units: Float32Array;
+  buildings: Float32Array;
+  events: SimEvent[];
+  vis: Uint8Array | null;
+  nodes: [EntityId, number][];
+  me: MyState | null;
+  own: OwnBuilding[];
+  over: { winners: PlayerId[]; stats: PlayerStats[] } | null;
+  /** Durée de calcul du tic, en ms. */
+  cost: number;
+}
+
+function orderCode(u: Unit): number {
+  const o = u.orders[0];
+  if (!o) return u.target ? 3 : 0;
+  if (o.k === 'move') return o.attack ? 2 : 1;
+  return o.k === 'attack' ? 3 : o.k === 'harvest' ? 4 : 5;
+}
+
+/** Photographie de la partie telle que ce joueur a le droit de la voir. */
+export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapshot {
+  const all = viewer === SPECTATOR;
+  const seen = w.units.filter((u) => all || canSee(w, viewer, u));
+  const units = new Float32Array(seen.length * U_STRIDE);
+  seen.forEach((u, i) => {
+    const o = i * U_STRIDE;
+    let flags = 0;
+    if (u.moving) flags |= F_MOVING;
+    if (u.working) flags |= F_WORKING;
+    if (inTrench(w, u)) flags |= F_TRENCH;
+    if (u.def.weapon && u.def.weapon.setup > 0 && u.setup === 0) flags |= F_DEPLOYED;
+    if (u.hold) flags |= F_HOLD;
+    if (u.suppress > 0) flags |= F_SUPPRESSED;
+    if (u.carry > 0) flags |= F_CARRYING;
+    units[o + U.id] = u.id;
+    units[o + U.kind] = UNIT_KINDS.indexOf(u.kind);
+    units[o + U.owner] = u.owner;
+    units[o + U.x] = u.x;
+    units[o + U.y] = u.y;
+    units[o + U.dx] = u.dx;
+    units[o + U.dy] = u.dy;
+    units[o + U.ax] = u.ax;
+    units[o + U.ay] = u.ay;
+    units[o + U.hp] = Math.max(0, u.hp / u.def.hp);
+    units[o + U.flags] = flags;
+    units[o + U.order] = orderCode(u);
+  });
+
+  const known = w.buildings.filter((b) => all || canSee(w, viewer, b));
+  const buildings = new Float32Array(known.length * B_STRIDE);
+  known.forEach((b, i) => {
+    const o = i * B_STRIDE;
+    const q = b.queue[0];
+    buildings[o + B.id] = b.id;
+    buildings[o + B.kind] = BUILDING_KINDS.indexOf(b.kind);
+    buildings[o + B.owner] = b.owner;
+    buildings[o + B.tx] = b.tx;
+    buildings[o + B.ty] = b.ty;
+    buildings[o + B.hp] = Math.max(0, b.hp / b.def.hp);
+    buildings[o + B.built] = b.done ? 1 : Math.min(0.99, b.progress / b.def.buildTime);
+    buildings[o + B.train] = q ? q.t / UNITS[q.kind].buildTime : 0;
+    buildings[o + B.ax] = b.ax;
+    buildings[o + B.ay] = b.ay;
+  });
+
+  let events = w.events;
+  if (!all) {
+    const vis = w.players[viewer].vis;
+    const at = (x: number, y: number): boolean => {
+      const cx = Math.floor(x);
+      const cy = Math.floor(y);
+      return w.map.inside(cx, cy) && vis[w.map.idx(cx, cy)] === VISIBLE;
+    };
+    events = events.filter((e) => {
+      switch (e.t) {
+        case 'shot':
+        case 'shell':
+          return e.owner === viewer || at(e.x, e.y) || at(e.tx, e.ty);
+        case 'boom':
+        case 'death':
+        case 'collapse':
+          return at(e.x, e.y);
+        case 'trained':
+          return e.owner === viewer;
+        case 'notice':
+          return e.player === viewer;
+        default:
+          return true;
+      }
+    });
+  }
+
+  const nodes: [EntityId, number][] = [];
+  if (full) for (const n of w.map.steel) nodes.push([n.id, n.amount]);
+  else for (const id of w.dirtyNodes) nodes.push([id, w.getNode(id)?.amount ?? 0]);
+  w.dirtyNodes.clear();
+
+  const p = all ? null : w.players[viewer];
+  return {
+    tick: w.tick,
+    units,
+    buildings,
+    events,
+    vis: p && (full || w.tick % 5 === 0) ? p.vis.slice() : null,
+    nodes,
+    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop },
+    own: all
+      ? []
+      : w.solid
+          .filter((b) => b.owner === viewer && b.def.trains.length > 0)
+          .map((b) => ({
+            id: b.id,
+            queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
+            rally: b.rally && { x: b.rally.x, y: b.rally.y },
+          })),
+    over: w.over ? { winners: w.winners, stats: w.players.map((x) => ({ ...x.stats })) } : null,
+    cost: 0,
+  };
+}
+
+export { EXPLORED, VISIBLE };

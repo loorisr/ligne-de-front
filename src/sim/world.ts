@@ -1,0 +1,768 @@
+import {
+  BUILDINGS,
+  HOSPITAL_HEAL_TICKS,
+  HOSPITAL_MEN_TICKS,
+  HOSPITAL_RADIUS,
+  HQ_STEEL_TICKS,
+  MAX_POP,
+  MAX_QUEUE,
+  MEN_CAP,
+  MEN_START,
+  MEN_TICKS,
+  OIL_TICKS,
+  START_OIL,
+  START_STEEL,
+  UNITS,
+  sec,
+  type BuildingKind,
+  type Cost,
+  type UnitKind,
+} from './data';
+import { landShells, updatePillbox, type Shell } from './combat';
+import { Building, Unit, type Entity, type Order } from './entities';
+import { FlowFields } from './flowfield';
+import { generateMap, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, type GameMap, type SteelNode } from './map';
+import { Grid, moveUnits, resetPath } from './movement';
+import { canPlace, nearestNode, updateUnit } from './orders';
+import { Rng } from './rng';
+import type {
+  Command,
+  EntityId,
+  GameConfig,
+  NoticeCode,
+  PlayerCommand,
+  PlayerId,
+  PlayerSetup,
+  Relation,
+  SimEvent,
+} from './types';
+import { updateVisibility } from './visibility';
+import { AiBrain } from '../ai/ai';
+
+export interface PlayerStats {
+  kills: number;
+  losses: number;
+  trained: number;
+  built: number;
+  steel: number;
+}
+
+export interface Player {
+  id: PlayerId;
+  setup: PlayerSetup;
+  steel: number;
+  oil: number;
+  men: number;
+  /** Population en jeu et en formation. */
+  pop: number;
+  defeated: boolean;
+  vis: Uint8Array;
+  stats: PlayerStats;
+  lastNotice: Record<string, number>;
+}
+
+/**
+ * État complet d'une partie. `step` avance d'un tic à partir des ordres reçus :
+ * mêmes graine et mêmes ordres donnent toujours la même partie.
+ */
+export class World {
+  tick = 0;
+  readonly map: GameMap;
+  readonly rng: Rng;
+  readonly players: Player[];
+  readonly relations: Relation[][];
+  units: Unit[] = [];
+  buildings: Building[] = [];
+  /** Bâtiments hors tranchées et barbelés. */
+  solid: Building[] = [];
+  shells: Shell[] = [];
+  events: SimEvent[] = [];
+  readonly grid: Grid;
+  readonly fields: FlowFields;
+  readonly harvesters = new Map<EntityId, number>();
+  /** Gisements dont la quantité a changé depuis le dernier envoi au client. */
+  readonly dirtyNodes = new Set<EntityId>();
+  over = false;
+  winners: PlayerId[] = [];
+
+  private entities = new Map<EntityId, Entity>();
+  private nodes = new Map<EntityId, SteelNode>();
+  private nextId: number;
+  private brains: AiBrain[] = [];
+  private pathsDirty = false;
+
+  constructor(readonly config: GameConfig) {
+    this.map = generateMap(config.seed, config.size);
+    this.rng = new Rng(config.seed);
+    this.grid = new Grid(config.size);
+    this.fields = new FlowFields(this.map);
+    for (const n of this.map.steel) this.nodes.set(n.id, n);
+    this.nextId = 1 + Math.max(...this.map.steel.map((n) => n.id), ...this.map.oil.map((o) => o.id));
+    this.players = config.players.map((setup, id) => ({
+      id,
+      setup,
+      steel: START_STEEL,
+      oil: START_OIL,
+      men: MEN_START,
+      pop: 0,
+      defeated: false,
+      vis: new Uint8Array(config.size * config.size),
+      stats: { kills: 0, losses: 0, trained: 0, built: 0, steel: 0 },
+      lastNotice: {},
+    }));
+    this.relations = this.players.map((a) => this.players.map((b) => (a.id === b.id ? 'ally' : 'enemy')));
+    if (config.stress) this.setupStress(config.stress);
+    else this.setupBases();
+    this.grid.rebuild(this.units);
+    updateVisibility(this);
+  }
+
+  // ------------------------------------------------------------------ mise en place
+
+  private setupBases(): void {
+    for (const p of this.players) {
+      const s = this.map.starts[p.id];
+      const hq = this.addBuilding(p.id, 'hq', s.x, s.y, true);
+      const toward = s.x < this.config.size / 2 ? 1 : -1;
+      const bx = hq.cx + toward * 3.2;
+      const by = hq.cy + toward * 3.2;
+      for (let i = 0; i < 6; i++) {
+        const u = this.spawn(p.id, 'worker', bx + (i - 2.5) * 0.8 * toward, by - (i - 2.5) * 0.8 * toward);
+        const node = nearestNode(this, u.x, u.y, 20, true);
+        if (node) this.giveOrder(u, { k: 'harvest', node: node.id });
+      }
+      for (let i = 0; i < 3; i++) this.spawn(p.id, 'rifle', bx + toward * (2 + i * 0.8), by + toward * (3 - i * 0.8));
+      if (p.setup.ai) this.brains.push(new AiBrain(p.id, p.setup.ai, this.config.seed));
+    }
+  }
+
+  /** Test de charge : deux armées face à face, renouvelées en permanence. */
+  private setupStress(total: number): void {
+    for (const p of this.players) {
+      const s = this.map.starts[p.id];
+      this.addBuilding(p.id, 'hq', s.x, s.y, true);
+    }
+    for (let i = 0; i < total; i++) this.spawnStressUnit(i % this.players.length);
+  }
+
+  private spawnStressUnit(owner: PlayerId): void {
+    const mix: UnitKind[] = ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank'];
+    const kind = mix[this.rng.int(mix.length)];
+    const s = this.map.starts[owner];
+    const e = this.map.starts[1 - owner];
+    const spot = this.map.nearestFree(s.x + 2 + this.rng.range(-13, 17), s.y + 2 + this.rng.range(-13, 17));
+    const goal = this.map.nearestFree(e.x + 2 + this.rng.range(-10, 10), e.y + 2 + this.rng.range(-10, 10));
+    if (!spot || !goal) return;
+    const u = this.spawn(owner, kind, spot[0] + 0.5, spot[1] + 0.5);
+    u.orders.push({ k: 'move', x: goal[0] + 0.5, y: goal[1] + 0.5, fx: e.x + 5, fy: e.y + 5, attack: true });
+  }
+
+  spawn(owner: PlayerId, kind: UnitKind, x: number, y: number): Unit {
+    const spot = this.map.free(Math.floor(x), Math.floor(y)) ? null : this.map.nearestFree(x, y);
+    const u = new Unit(this.nextId++, owner, kind, spot ? spot[0] + 0.5 : x, spot ? spot[1] + 0.5 : y);
+    const c = this.config.size / 2;
+    const dx = c - u.x;
+    const dy = c - u.y;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    u.dx = u.ax = dx / d;
+    u.dy = u.ay = dy / d;
+    this.units.push(u);
+    this.entities.set(u.id, u);
+    this.players[owner].pop += u.def.pop;
+    return u;
+  }
+
+  addBuilding(owner: PlayerId, kind: BuildingKind, tx: number, ty: number, done = false): Building {
+    const b = new Building(this.nextId++, owner, kind, tx, ty);
+    if (done) {
+      b.done = true;
+      b.hp = b.def.hp;
+      b.progress = b.def.buildTime;
+    }
+    this.buildings.push(b);
+    this.entities.set(b.id, b);
+    if (b.def.passable) {
+      this.map.overlayId[this.map.idx(tx, ty)] = b.id;
+      if (done) this.setOverlay(b);
+    } else {
+      this.solid.push(b);
+      for (let y = ty; y < ty + b.def.h; y++) {
+        for (let x = tx; x < tx + b.def.w; x++) this.map.occupied[this.map.idx(x, y)] = b.id;
+      }
+      this.map.version++;
+    }
+    return b;
+  }
+
+  private setOverlay(b: Building): void {
+    this.map.overlay[this.map.idx(b.tx, b.ty)] = b.kind === 'trench' ? OVERLAY_TRENCH : OVERLAY_WIRE;
+    this.pathsDirty = true;
+  }
+
+  // ------------------------------------------------------------------ accès
+
+  getEntity(id: EntityId): Entity | null {
+    return this.entities.get(id) ?? null;
+  }
+
+  getUnit(id: EntityId): Unit | null {
+    const e = this.entities.get(id);
+    return e && e.isUnit ? e : null;
+  }
+
+  getBuilding(id: EntityId): Building | null {
+    const e = this.entities.get(id);
+    return e && !e.isUnit ? e : null;
+  }
+
+  getNode(id: EntityId): SteelNode | null {
+    const n = this.nodes.get(id);
+    return n && n.amount > 0 ? n : null;
+  }
+
+  relation(a: PlayerId, b: PlayerId): Relation {
+    return this.relations[a][b];
+  }
+
+  isEnemy(a: PlayerId, b: PlayerId): boolean {
+    return this.relations[a][b] === 'enemy';
+  }
+
+  emit(e: SimEvent): void {
+    this.events.push(e);
+  }
+
+  notice(player: PlayerId, code: NoticeCode, x?: number, y?: number, kind?: BuildingKind): void {
+    this.emit({ t: 'notice', code, player, x, y, kind });
+  }
+
+  /** Alerte d'attaque, limitée pour ne pas inonder le joueur. */
+  noteAttack(player: PlayerId, x: number, y: number, base: boolean): void {
+    const p = this.players[player];
+    const code = base ? 'baseUnderAttack' : 'underAttack';
+    if (this.tick - (p.lastNotice[code] ?? -9999) < sec(12)) return;
+    p.lastNotice[code] = this.tick;
+    this.notice(player, code, x, y);
+  }
+
+  countHarvester(node: EntityId, delta: number): void {
+    this.harvesters.set(node, Math.max(0, (this.harvesters.get(node) ?? 0) + delta));
+  }
+
+  // ------------------------------------------------------------------ ordres
+
+  giveOrder(u: Unit, o: Order, queue = false): void {
+    if (!queue) this.clearOrders(u);
+    if (o.k === 'harvest') {
+      this.countHarvester(o.node, 1);
+      u.lastNode = o.node;
+    }
+    u.orders.push(o);
+  }
+
+  private clearOrders(u: Unit): void {
+    for (const o of u.orders) if (o.k === 'harvest') this.countHarvester(o.node, -1);
+    u.orders.length = 0;
+    u.target = 0;
+    u.chasing = false;
+    u.hold = false;
+    u.gather = 0;
+    u.guardX = u.x;
+    u.guardY = u.y;
+    resetPath(u);
+  }
+
+  private ownUnits(player: PlayerId, ids: EntityId[]): Unit[] {
+    const out: Unit[] = [];
+    const seen = new Set<EntityId>();
+    for (const id of ids) {
+      const u = this.getUnit(id);
+      if (!u || u.owner !== player || u.hp <= 0 || seen.has(id)) continue;
+      seen.add(id);
+      out.push(u);
+    }
+    return out;
+  }
+
+  canAfford(p: Player, c: Cost): NoticeCode | null {
+    if (p.steel < c.steel) return 'noSteel';
+    if (p.oil < c.oil) return 'noOil';
+    if (p.men < c.men) return 'noMen';
+    return null;
+  }
+
+  private pay(p: Player, c: Cost, sign: number): void {
+    p.steel -= Math.trunc(c.steel * sign);
+    p.oil -= Math.trunc(c.oil * sign);
+    p.men -= Math.trunc(c.men * sign);
+  }
+
+  hasBuilding(player: PlayerId, kind: BuildingKind): boolean {
+    return this.solid.some((b) => b.owner === player && b.kind === kind && b.done);
+  }
+
+  exec({ player, cmd }: PlayerCommand): void {
+    const p = this.players[player];
+    if (!p || p.defeated || this.over) return;
+    switch (cmd.t) {
+      case 'move':
+        if (Number.isFinite(cmd.x) && Number.isFinite(cmd.y)) this.cmdMove(this.ownUnits(player, cmd.units), cmd);
+        break;
+      case 'attack': {
+        const e = this.getEntity(cmd.target);
+        if (!e || !this.isEnemy(player, e.owner)) break;
+        for (const u of this.ownUnits(player, cmd.units)) {
+          if (u.def.weapon) this.giveOrder(u, { k: 'attack', target: e.id }, cmd.queue);
+        }
+        break;
+      }
+      case 'harvest': {
+        const node = this.getNode(cmd.node);
+        if (!node) break;
+        const workers = this.ownUnits(player, cmd.units).filter((u) => u.kind === 'worker');
+        for (const u of workers) if (!cmd.queue) this.clearOrders(u);
+        for (const u of workers) {
+          const n = nearestNode(this, node.x + 0.5, node.y + 0.5, 4, true) ?? node;
+          this.giveOrder(u, { k: 'harvest', node: n.id }, true);
+          if (u.carry >= 10) u.returning = true;
+        }
+        break;
+      }
+      case 'build':
+        this.cmdBuild(p, cmd);
+        break;
+      case 'assist': {
+        const b = this.getBuilding(cmd.building);
+        if (!b || b.owner !== player) break;
+        for (const u of this.ownUnits(player, cmd.units)) {
+          if (u.kind === 'worker') this.giveOrder(u, { k: 'build', building: b.id }, cmd.queue);
+        }
+        break;
+      }
+      case 'stop':
+        for (const u of this.ownUnits(player, cmd.units)) this.clearOrders(u);
+        break;
+      case 'hold':
+        for (const u of this.ownUnits(player, cmd.units)) {
+          this.clearOrders(u);
+          u.hold = true;
+        }
+        break;
+      case 'train':
+        this.cmdTrain(p, cmd.building, cmd.kind);
+        break;
+      case 'cancelTrain': {
+        const b = this.getBuilding(cmd.building);
+        if (!b || b.owner !== player || !b.queue[cmd.index]) break;
+        const [item] = b.queue.splice(cmd.index, 1);
+        this.pay(p, UNITS[item.kind].cost, -1);
+        p.pop -= UNITS[item.kind].pop;
+        break;
+      }
+      case 'rally': {
+        const b = this.getBuilding(cmd.building);
+        if (!b || b.owner !== player || b.def.trains.length === 0) break;
+        const spot = this.map.nearestFree(cmd.x, cmd.y, 8);
+        if (spot) b.rally = { x: spot[0] + 0.5, y: spot[1] + 0.5, node: this.getNode(cmd.node ?? 0) ? cmd.node! : 0 };
+        break;
+      }
+      case 'demolish': {
+        const b = this.getBuilding(cmd.building);
+        if (!b || b.owner !== player) break;
+        if (!b.done) this.pay(p, b.def.cost, -(1 - b.progress / b.def.buildTime));
+        for (const q of b.queue) {
+          this.pay(p, UNITS[q.kind].cost, -1);
+          p.pop -= UNITS[q.kind].pop;
+        }
+        b.queue.length = 0;
+        b.hp = 0;
+        break;
+      }
+      case 'surrender':
+        this.defeat(p);
+        break;
+    }
+  }
+
+  private cmdMove(units: Unit[], cmd: Extract<Command, { t: 'move' }>): void {
+    if (units.length === 0) return;
+    const S = this.map.size;
+    const tx = Math.min(Math.max(cmd.x, 0.5), S - 0.5);
+    const ty = Math.min(Math.max(cmd.y, 0.5), S - 0.5);
+    const goal = this.map.nearestFree(tx, ty);
+    if (!goal) return;
+    const [fx, fy] = goal;
+    const send = (u: Unit, x: number, y: number): void =>
+      this.giveOrder(u, { k: 'move', x, y, fx, fy, attack: cmd.attack === true }, cmd.queue);
+
+    let rest = units;
+    if (this.map.overlay[this.map.idx(fx, fy)] === OVERLAY_TRENCH) rest = this.garrisonTrench(units, fx, fy, send);
+    if (rest.length === 0) return;
+    if (rest.length === 1 && rest === units) {
+      const exact = this.map.free(Math.floor(tx), Math.floor(ty));
+      send(rest[0], exact ? tx : fx + 0.5, exact ? ty : fy + 0.5);
+      return;
+    }
+
+    // Formation : rangs perpendiculaires à la marche, blindés devant, canons derrière.
+    let mx = 0;
+    let my = 0;
+    for (const u of rest) {
+      mx += u.x;
+      my += u.y;
+    }
+    let dx = tx - mx / rest.length;
+    let dy = ty - my / rest.length;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len > 0.5) {
+      dx /= len;
+      dy /= len;
+    } else {
+      dx = 1;
+      dy = 0;
+    }
+    const rx = -dy;
+    const ry = dx;
+    const sorted = [...rest].sort((a, b) => RANK[a.kind] - RANK[b.kind] || a.id - b.id);
+    const cols = Math.max(1, Math.ceil(Math.sqrt(sorted.length * 1.8)));
+    let depth = 0;
+    const rows: { units: Unit[]; depth: number; gap: number }[] = [];
+    for (let i = 0; i < sorted.length; i += cols) {
+      const row = sorted.slice(i, i + cols);
+      const gap = Math.max(...row.map((u) => u.def.radius)) * 2 + 0.25;
+      row.sort((a, b) => a.x * rx + a.y * ry - (b.x * rx + b.y * ry) || a.id - b.id);
+      rows.push({ units: row, depth, gap });
+      depth += gap;
+    }
+    for (const row of rows) {
+      row.units.forEach((u, c) => {
+        const side = (c - (row.units.length - 1) / 2) * row.gap;
+        const back = row.depth - depth / 2 + row.gap / 2;
+        let x = tx + rx * side - dx * back;
+        let y = ty + ry * side - dy * back;
+        if (!this.map.free(Math.floor(x), Math.floor(y))) {
+          const spot = this.map.nearestFree(x, y, 6);
+          x = spot ? spot[0] + 0.5 : fx + 0.5;
+          y = spot ? spot[1] + 0.5 : fy + 0.5;
+        }
+        send(u, x, y);
+      });
+    }
+  }
+
+  /** Répartit l'infanterie dans la tranchée visée. Renvoie les unités en trop. */
+  private garrisonTrench(units: Unit[], fx: number, fy: number, send: (u: Unit, x: number, y: number) => void): Unit[] {
+    const S = this.map.size;
+    const foot = units.filter((u) => u.def.armor === 'infantry');
+    const others = units.filter((u) => u.def.armor !== 'infantry');
+    const queue = [this.map.idx(fx, fy)];
+    const seen = new Set(queue);
+    for (let k = 0; k < queue.length && queue.length < foot.length; k++) {
+      const cx = queue[k] % S;
+      const cy = (queue[k] - cx) / S;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (!this.map.inside(cx + dx, cy + dy)) continue;
+          const j = this.map.idx(cx + dx, cy + dy);
+          if (seen.has(j) || this.map.overlay[j] !== OVERLAY_TRENCH) continue;
+          seen.add(j);
+          queue.push(j);
+        }
+      }
+    }
+    const free = new Set(foot);
+    const slots = queue.length >= foot.length ? 1 : 2;
+    for (let s = 0; s < slots; s++) {
+      for (const cell of queue) {
+        if (free.size === 0) break;
+        const cx = (cell % S) + 0.5;
+        const cy = Math.floor(cell / S) + 0.5;
+        let best: Unit | null = null;
+        let bestD = Infinity;
+        for (const u of free) {
+          const d = (u.x - cx) * (u.x - cx) + (u.y - cy) * (u.y - cy);
+          if (d < bestD) {
+            bestD = d;
+            best = u;
+          }
+        }
+        if (!best) break;
+        free.delete(best);
+        const off = slots === 1 ? 0 : s === 0 ? -0.24 : 0.24;
+        send(best, cx + off, cy + off);
+      }
+    }
+    return [...free, ...others];
+  }
+
+  private cmdBuild(p: Player, cmd: Extract<Command, { t: 'build' }>): void {
+    const def = BUILDINGS[cmd.kind];
+    const workers = this.ownUnits(p.id, cmd.units).filter((u) => u.kind === 'worker');
+    if (!def || workers.length === 0 || !Array.isArray(cmd.tiles)) return;
+    if (def.requires && !this.hasBuilding(p.id, def.requires)) {
+      this.notice(p.id, 'needBuilding', undefined, undefined, def.requires);
+      return;
+    }
+    const sites: Building[] = [];
+    for (const [tx, ty] of cmd.tiles.slice(0, def.line ? 60 : 1)) {
+      if (!Number.isInteger(tx) || !Number.isInteger(ty) || !canPlace(this, p.id, cmd.kind, tx, ty)) {
+        if (!def.line) this.notice(p.id, 'badPlace');
+        continue;
+      }
+      const lack = this.canAfford(p, def.cost);
+      if (lack) {
+        this.notice(p.id, lack);
+        break;
+      }
+      this.pay(p, def.cost, 1);
+      sites.push(this.addBuilding(p.id, cmd.kind, tx, ty));
+    }
+    if (sites.length === 0) return;
+    workers.forEach((u, i) => {
+      if (!cmd.queue) this.clearOrders(u);
+      const from = Math.floor((i * sites.length) / workers.length);
+      for (let k = 0; k < sites.length; k++) {
+        this.giveOrder(u, { k: 'build', building: sites[(from + k) % sites.length].id }, true);
+      }
+    });
+  }
+
+  private cmdTrain(p: Player, id: EntityId, kind: UnitKind): void {
+    const b = this.getBuilding(id);
+    const def = UNITS[kind];
+    if (!b || !def || b.owner !== p.id || !b.done || !b.def.trains.includes(kind)) return;
+    if (b.queue.length >= MAX_QUEUE) return this.notice(p.id, 'queueFull');
+    if (p.pop + def.pop > MAX_POP) return this.notice(p.id, 'popCap');
+    const lack = this.canAfford(p, def.cost);
+    if (lack) return this.notice(p.id, lack);
+    this.pay(p, def.cost, 1);
+    p.pop += def.pop;
+    b.queue.push({ kind, t: 0 });
+  }
+
+  // ------------------------------------------------------------------ simulation
+
+  step(commands: PlayerCommand[] = []): void {
+    if (this.over) return;
+    this.tick++;
+    this.events = [];
+    this.fields.beginTick(this.tick);
+    for (const b of this.brains) for (const cmd of b.think(this)) this.exec({ player: b.player, cmd });
+    for (const c of commands) this.exec(c);
+    if (this.pathsDirty && this.tick % 40 === 0) {
+      this.pathsDirty = false;
+      this.map.version++;
+    }
+    this.updateEconomy();
+    this.grid.rebuild(this.units);
+    landShells(this);
+    for (const b of this.buildings) b.builders = 0;
+    // Sens de parcours alterné : aucun joueur ne tire systématiquement en premier.
+    const n = this.units.length;
+    for (let i = 0; i < n; i++) {
+      const u = this.units[this.tick % 2 === 0 ? i : n - 1 - i];
+      if (u.hp > 0) updateUnit(this, u);
+    }
+    for (const b of this.solid) if (b.done && b.hp > 0 && b.def.weapon) updatePillbox(this, b);
+    moveUnits(this);
+    if (this.tick % 20 === 0 && !this.config.stress) this.checkDefeat();
+    this.removeDead();
+    if (this.tick % 5 === 0) updateVisibility(this);
+  }
+
+  private updateEconomy(): void {
+    for (const p of this.players) if (this.tick % MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
+    for (const b of this.solid) {
+      if (!b.done || b.hp <= 0) continue;
+      const p = this.players[b.owner];
+      if (b.kind === 'derrick') {
+        if ((this.tick + b.id) % OIL_TICKS === 0) p.oil++;
+      } else if (b.kind === 'hq') {
+        if ((this.tick + b.id) % HQ_STEEL_TICKS === 0) p.steel++;
+      } else if (b.kind === 'hospital') {
+        if ((this.tick + b.id) % HOSPITAL_MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
+        if ((this.tick + b.id) % HOSPITAL_HEAL_TICKS === 0) {
+          this.grid.query(this.units, b.cx, b.cy, HOSPITAL_RADIUS, (u) => {
+            if (u.owner === b.owner && u.def.armor === 'infantry' && u.hp > 0 && u.hp < u.def.hp) {
+              u.hp = Math.min(u.def.hp, u.hp + 1);
+            }
+          });
+        }
+      }
+      const q = b.queue[0];
+      if (q && ++q.t >= UNITS[q.kind].buildTime) {
+        b.queue.shift();
+        this.players[b.owner].pop -= UNITS[q.kind].pop;
+        this.deliver(b, q.kind);
+      }
+    }
+  }
+
+  /** Fait sortir une unité formée et l'envoie au point de ralliement. */
+  private deliver(b: Building, kind: UnitKind): void {
+    const c = this.config.size / 2;
+    const toX = b.rally?.x ?? c;
+    const toY = b.rally?.y ?? c;
+    let best: [number, number] = [b.tx, b.ty + b.def.h];
+    let bestD = Infinity;
+    for (let y = b.ty - 1; y <= b.ty + b.def.h; y++) {
+      for (let x = b.tx - 1; x <= b.tx + b.def.w; x++) {
+        if (!this.map.free(x, y)) continue;
+        const d = (x + 0.5 - toX) ** 2 + (y + 0.5 - toY) ** 2;
+        if (d < bestD) {
+          bestD = d;
+          best = [x, y];
+        }
+      }
+    }
+    const u = this.spawn(b.owner, kind, best[0] + 0.5, best[1] + 0.5);
+    this.players[b.owner].stats.trained++;
+    this.emit({ t: 'trained', id: u.id, kind, owner: b.owner });
+    if (b.rally) {
+      const node = kind === 'worker' && b.rally.node ? this.getNode(b.rally.node) : null;
+      if (node) {
+        const n = nearestNode(this, node.x, node.y, 4, true) ?? node;
+        this.giveOrder(u, { k: 'harvest', node: n.id });
+      } else {
+        this.giveOrder(u, {
+          k: 'move',
+          x: b.rally.x,
+          y: b.rally.y,
+          fx: Math.floor(b.rally.x),
+          fy: Math.floor(b.rally.y),
+          attack: false,
+        });
+      }
+    }
+  }
+
+  onBuilt(b: Building): void {
+    this.players[b.owner].stats.built++;
+    if (b.def.passable) this.setOverlay(b);
+    else this.notice(b.owner, 'built', b.cx, b.cy, b.kind);
+  }
+
+  takeSteel(node: SteelNode): void {
+    node.amount--;
+    this.dirtyNodes.add(node.id);
+    if (node.amount <= 0) {
+      this.map.occupied[this.map.idx(node.x, node.y)] = 0;
+      this.map.version++;
+    }
+  }
+
+  damageBuilding(b: Building, amount: number, by: PlayerId): void {
+    if (b.hp <= 0) return;
+    b.hp -= amount;
+    if (!b.def.passable) this.noteAttack(b.owner, b.cx, b.cy, true);
+    if (b.hp <= 0 && !b.def.passable) this.players[by].stats.kills++;
+  }
+
+  private removeDead(): void {
+    let deadUnits = false;
+    for (const u of this.units) {
+      if (u.hp > 0) continue;
+      deadUnits = true;
+      this.clearOrders(u);
+      this.entities.delete(u.id);
+      const p = this.players[u.owner];
+      p.pop -= u.def.pop;
+      p.stats.losses++;
+      this.emit({ t: 'death', id: u.id, kind: u.kind, x: u.x, y: u.y, dx: u.dx, dy: u.dy, owner: u.owner });
+    }
+    if (deadUnits) {
+      const before = this.units.length;
+      const dead = this.config.stress ? this.units.filter((u) => u.hp <= 0) : [];
+      this.units = this.units.filter((u) => u.hp > 0);
+      if (this.config.stress) for (const u of dead) this.spawnStressUnit(u.owner);
+      if (this.units.length !== before) this.grid.rebuild(this.units);
+    }
+    let deadBuildings = false;
+    for (const b of this.buildings) {
+      if (b.hp > 0) continue;
+      deadBuildings = true;
+      this.entities.delete(b.id);
+      const p = this.players[b.owner];
+      for (const q of b.queue) p.pop -= UNITS[q.kind].pop;
+      if (b.def.passable) {
+        const i = this.map.idx(b.tx, b.ty);
+        this.map.overlay[i] = OVERLAY_NONE;
+        this.map.overlayId[i] = 0;
+        this.pathsDirty = true;
+      } else {
+        for (let y = b.ty; y < b.ty + b.def.h; y++) {
+          for (let x = b.tx; x < b.tx + b.def.w; x++) this.map.occupied[this.map.idx(x, y)] = 0;
+        }
+        this.map.version++;
+      }
+      this.emit({ t: 'collapse', kind: b.kind, x: b.cx, y: b.cy, owner: b.owner });
+    }
+    if (deadBuildings) {
+      this.buildings = this.buildings.filter((b) => b.hp > 0);
+      this.solid = this.solid.filter((b) => b.hp > 0);
+    }
+  }
+
+  /** Un camp est vaincu quand il n'a plus ni QG, ni caserne, ni arsenal. */
+  private checkDefeat(): void {
+    for (const p of this.players) {
+      const alive = this.solid.some((b) => b.owner === p.id && b.hp > 0 && b.def.trains.length > 0);
+      if (!alive) this.defeat(p);
+    }
+    this.checkVictory();
+  }
+
+  private defeat(p: Player): void {
+    if (p.defeated) return;
+    p.defeated = true;
+    for (const u of this.units) if (u.owner === p.id) u.hp = 0;
+    for (const b of this.buildings) if (b.owner === p.id) b.hp = 0;
+    this.emit({ t: 'defeat', player: p.id });
+    this.checkVictory();
+  }
+
+  private checkVictory(): void {
+    if (this.over) return;
+    const alive = this.players.filter((p) => !p.defeated);
+    if (alive.some((a) => alive.some((b) => this.isEnemy(a.id, b.id)))) return;
+    this.over = true;
+    this.winners = alive.map((p) => p.id);
+    this.emit({ t: 'gameover', winners: this.winners });
+  }
+
+  /** Empreinte de l'état : sert à détecter une désynchronisation. */
+  hash(): number {
+    let h = 0x811c9dc5;
+    const f = new Float64Array(1);
+    const u32 = new Uint32Array(f.buffer);
+    const mix = (v: number): void => {
+      f[0] = v;
+      h = Math.imul(h ^ u32[0], 0x01000193);
+      h = Math.imul(h ^ u32[1], 0x01000193);
+    };
+    mix(this.tick);
+    mix(this.rng.state);
+    for (const p of this.players) {
+      mix(p.steel);
+      mix(p.oil);
+      mix(p.men);
+      mix(p.pop);
+    }
+    for (const u of this.units) {
+      mix(u.id);
+      mix(u.x);
+      mix(u.y);
+      mix(u.hp);
+      mix(u.cooldown);
+      mix(u.orders.length);
+    }
+    for (const b of this.buildings) {
+      mix(b.id);
+      mix(b.hp);
+      mix(b.progress);
+    }
+    return h >>> 0;
+  }
+}
+
+const RANK: Record<UnitKind, number> = { tank: 0, cavalry: 1, rifle: 2, mg: 3, worker: 4, gun: 5 };

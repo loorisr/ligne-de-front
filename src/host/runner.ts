@@ -1,0 +1,72 @@
+import { TPS } from '../sim/data';
+import { takeSnapshot, type Snapshot } from '../sim/snapshot';
+import type { Command, GameConfig, PlayerCommand, PlayerId } from '../sim/types';
+import { World } from '../sim/world';
+
+/**
+ * Délai entre l'émission d'un ordre et son exécution. Nul besoin en solo, mais
+ * c'est ce qui laissera au réseau le temps de livrer les ordres à tous.
+ */
+export const COMMAND_DELAY = 2;
+
+export type ToHost =
+  | { type: 'start'; config: GameConfig; viewer: PlayerId }
+  | { type: 'cmd'; cmd: Command }
+  | { type: 'speed'; value: number }
+  | { type: 'pause'; value: boolean };
+
+/** Fait avancer la partie au bon rythme et publie une photographie par tic. */
+export class Runner {
+  private world: World;
+  private schedule = new Map<number, PlayerCommand[]>();
+  private speed = 1;
+  private paused = false;
+  private last = -1;
+  private debt = 0;
+
+  constructor(
+    config: GameConfig,
+    private viewer: PlayerId,
+    private publish: (s: Snapshot) => void,
+  ) {
+    this.world = new World(config);
+    this.publish(takeSnapshot(this.world, viewer, true));
+  }
+
+  receive(m: ToHost): void {
+    if (m.type === 'cmd') {
+      if (this.viewer < 0) return;
+      const at = this.world.tick + COMMAND_DELAY;
+      const list = this.schedule.get(at) ?? [];
+      list.push({ player: this.viewer, cmd: m.cmd });
+      this.schedule.set(at, list);
+    } else if (m.type === 'speed') {
+      this.speed = m.value;
+    } else if (m.type === 'pause') {
+      this.paused = m.value;
+    }
+  }
+
+  advance(now: number): void {
+    const dt = this.last < 0 ? 0 : now - this.last;
+    this.last = now;
+    if (this.paused || this.world.over) {
+      this.debt = 0;
+      return;
+    }
+    const step = 1000 / TPS / this.speed;
+    // Après une longue interruption, on reprend sans rattraper le retard.
+    this.debt = Math.min(this.debt + dt, step * 5);
+    while (this.debt >= step && !this.world.over) {
+      this.debt -= step;
+      const t0 = performance.now();
+      const tick = this.world.tick + 1;
+      const cmds = this.schedule.get(tick) ?? [];
+      this.schedule.delete(tick);
+      this.world.step(cmds);
+      const snap = takeSnapshot(this.world, this.viewer, false);
+      snap.cost = performance.now() - t0;
+      this.publish(snap);
+    }
+  }
+}
