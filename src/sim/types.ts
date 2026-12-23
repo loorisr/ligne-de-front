@@ -69,6 +69,10 @@ export type Command =
   | { t: 'cancelAdvance'; building: EntityId }
   | { t: 'rally'; building: EntityId; x: number; y: number; node?: EntityId }
   | { t: 'demolish'; building: EntityId }
+  /** Supprime ses propres unités. */
+  | { t: 'disband'; units: EntityId[] }
+  /** Déclenche le pouvoir d'un bâtiment (satellite, missile de croisière). */
+  | { t: 'power'; building: EntityId; x: number; y: number }
   | { t: 'diplo'; to: PlayerId; act: DiploAct }
   | { t: 'gift'; to: PlayerId; steel: number; oil: number }
   | { t: 'signal'; kind: SignalKind; x: number; y: number }
@@ -91,6 +95,8 @@ export type NoticeCode =
   | 'noStand'
   | 'noBase'
   | 'jammed'
+  | 'noFuel'
+  | 'notReady'
   | 'underAttack'
   | 'baseUnderAttack'
   | 'built'
@@ -110,11 +116,13 @@ export type SimEvent =
       /** 1 : tiré d'un avion, 2 : sur un avion, 3 : les deux. */
       air: number;
     }
-  | { t: 'shell'; x: number; y: number; tx: number; ty: number; ticks: number; heavy: boolean; rocket: boolean; owner: PlayerId }
+  | { t: 'shell'; from: EntityId; x: number; y: number; tx: number; ty: number; ticks: number; heavy: boolean; rocket: boolean; owner: PlayerId }
   | { t: 'bomb'; x: number; y: number; tx: number; ty: number; ticks: number; owner: PlayerId }
   /** `air` : 1 tiré d'un avion, 2 sur un avion ou un drone, 3 les deux. */
   | { t: 'missile'; from: EntityId; kind: UnitKind | BuildingKind; target: EntityId; x: number; y: number; tx: number; ty: number; ticks: number; owner: PlayerId; air: number }
-  | { t: 'launch'; from: EntityId; x: number; y: number; owner: PlayerId }
+  | { t: 'launch'; from: EntityId; kind: UnitKind; x: number; y: number; owner: PlayerId }
+  /** Un satellite photographie la zone. */
+  | { t: 'scan'; x: number; y: number; r: number; owner: PlayerId }
   /** Une protection active vient de détruire un projectile. */
   | { t: 'intercept'; by: EntityId; x: number; y: number }
   /** `air` : l'explosion a lieu en plein ciel. */

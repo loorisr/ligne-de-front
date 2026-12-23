@@ -34,6 +34,10 @@ export class FlowFields {
     private capacity = 96,
   ) {}
 
+  clear(): void {
+    this.cache.clear();
+  }
+
   beginTick(tick: number): void {
     this.tick = tick;
     this.budget = this.maxPerTick;

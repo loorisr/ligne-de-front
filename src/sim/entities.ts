@@ -5,7 +5,9 @@ export type Order =
   | { k: 'move'; x: number; y: number; fx: number; fy: number; attack: boolean }
   | { k: 'attack'; target: EntityId }
   | { k: 'harvest'; node: EntityId }
-  | { k: 'build'; building: EntityId };
+  | { k: 'build'; building: EntityId }
+  /** Missile de croisière : un point, sans se laisser distraire. */
+  | { k: 'strike'; x: number; y: number };
 
 export class Unit {
   readonly isUnit = true;
@@ -57,6 +59,8 @@ export class Unit {
   fuel = 0;
   /** Tics restants avant d'être prêt à redécoller. */
   rearm = 0;
+  /** Au sol, le plein attend que du pétrole arrive. */
+  dry = false;
   /** À court de munitions ou de carburant : rentre sans discuter. */
   homing = false;
   /** Tics de ligne droite après un passage sur la cible. */
@@ -71,6 +75,10 @@ export class Unit {
   fiber = false;
   /** Tics avant que la protection active soit de nouveau prête. */
   aps = 0;
+  /** Coups déjà partis dans la salve en cours. */
+  shots = 0;
+  /** Camps qui ont repéré cet appareil furtif, un bit par camp. */
+  spotted = 0;
 
   constructor(
     readonly id: EntityId,
@@ -95,6 +103,11 @@ export class Unit {
     this.def = UNITS[kind];
     this.hp = Math.max(1, Math.round(health * this.def.hp));
     this.setup = this.def.weapon?.setup ?? 0;
+    this.shots = 0;
+    if (this.def.flight) {
+      this.ammo = this.def.flight.ammo;
+      this.fuel = Math.min(this.fuel, this.def.flight.fuel);
+    }
   }
 }
 
@@ -119,6 +132,10 @@ export class Building {
   research = 0;
   /** Ouvriers au travail pendant ce tic. */
   builders = 0;
+  /** Tics avant que le pouvoir du bâtiment soit prêt. */
+  charge = 0;
+  /** Camps qui ont repéré ce champ de mines, un bit par camp. */
+  spotted = 0;
 
   constructor(
     readonly id: EntityId,

@@ -179,21 +179,41 @@ input:focus-visible {
 #unselect {
   display: none;
 }
+#sel-tools {
+  grid-area: 1 / 2;
+  justify-self: end;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+#sel-tools button {
+  min-width: 84px;
+  height: 32px;
+  padding: 0 10px;
+  background: var(--blue-deep);
+  color: #fff;
+  font: 600 16px/1 var(--head);
+  pointer-events: auto;
+}
+#sel-tools button:hover {
+  background: var(--blue-edge);
+}
+#dismiss {
+  margin-top: auto;
+}
+#sel-tools #dismiss.sure {
+  background: var(--red);
+}
 @media (pointer: coarse) {
+  #sel-tools button {
+    height: 42px;
+  }
   #unselect:not([hidden]) {
     display: block;
-    grid-area: 1 / 2;
-    justify-self: end;
-    align-self: start;
-    min-width: 58px;
-    height: 40px;
-    padding: 0 10px;
-    background: var(--blue-deep);
-    color: #fff;
-    font: 600 16px/1 var(--head);
   }
-  #info h2 {
-    padding-right: 62px;
+  #info {
+    padding-right: 92px !important;
   }
   .cmd kbd,
   .key {
@@ -232,6 +252,9 @@ input:focus-visible {
   inset: 0 auto 0 0;
   background: #7fb04b;
 }
+.gauge i.fuel {
+  background: #e3c069;
+}
 .gauge i.low {
   background: #e0a03a;
 }
@@ -244,6 +267,9 @@ input:focus-visible {
   gap: 2px 18px;
   margin-top: 7px;
   font: 600 16px/1.3 var(--head);
+}
+.facts .dry {
+  color: var(--red);
 }
 .facts span b {
   font-weight: 700;
@@ -316,6 +342,13 @@ input:focus-visible {
   top: 0;
   font: 700 22px/1.1 var(--head);
 }
+.troop s {
+  position: absolute;
+  left: 0;
+  bottom: 8px;
+  height: 4px;
+  background: #e3c069;
+}
 .troop i {
   position: absolute;
   left: 0;
@@ -372,6 +405,10 @@ input:focus-visible {
 .cmd.on {
   background: var(--ink);
   color: var(--paper);
+}
+.cmd.sure {
+  background: var(--red);
+  color: #fff;
 }
 .cmd.short {
   background: var(--paper-dim);
@@ -731,6 +768,10 @@ input:focus-visible {
   display: flex;
   gap: 4px;
 }
+.span .seg button {
+  flex: 1 1 auto;
+  padding: 0 4px;
+}
 .seg button {
   flex: 1;
   min-height: 44px;
@@ -850,6 +891,77 @@ input:focus-visible {
 .card th:first-child,
 .card td:first-child {
   text-align: left;
+}
+
+.alt:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.alt.last {
+  display: grid;
+  gap: 3px;
+  min-height: 58px;
+  margin: 0 0 16px;
+  padding: 8px 14px;
+  text-align: left;
+}
+.alt.last b {
+  font: 700 21px/1.1 var(--head);
+}
+.alt.last small {
+  font: 600 16px/1.2 var(--head);
+}
+.alt.file {
+  position: relative;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.alt.file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.alt.file:focus-within {
+  outline: 3px solid #fff6dd;
+}
+#saves {
+  display: grid;
+  gap: 6px;
+}
+#saves article {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  padding: 9px 12px 10px;
+  background: var(--paper);
+}
+#saves p {
+  flex: 1 1 200px;
+  margin: 0;
+}
+#saves b {
+  display: block;
+  font: 700 20px/1.15 var(--head);
+}
+#saves small {
+  font-size: 14px;
+}
+#saves .acts {
+  margin: 0;
+}
+#saves .acts button {
+  min-height: 44px;
+}
+.note {
+  min-height: 1.35em;
+  margin: 8px 0 0;
+  font-weight: 700;
+}
+.note.bad {
+  color: #7c150f;
 }
 
 @media (max-width: 980px) {

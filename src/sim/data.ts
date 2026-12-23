@@ -18,8 +18,8 @@ export const AGES: { id: AgeId; name: string; years: string }[] = [
   { id: 5, name: 'Guerre des drones', years: "aujourd'hui" },
 ];
 
-/** Âges jouables, dans l'ordre. La Guerre froide et la Guerre de précision viendront s'y insérer. */
-export const AGE_PATH: AgeId[] = [1, 2, 5];
+/** Âges jouables, dans l'ordre. */
+export const AGE_PATH: AgeId[] = [1, 2, 3, 4, 5];
 export const MAX_AGE: AgeId = AGE_PATH[AGE_PATH.length - 1];
 
 /** Âge jouable suivant, ou null au dernier. */
@@ -39,9 +39,10 @@ export type MoveClass = 'foot' | 'wheel' | 'track' | 'air';
 export type Armor = 'infantry' | 'cavalry' | 'gun' | 'vehicle' | 'light' | 'aircraft' | 'drone' | 'building';
 /**
  * auto : canon automatique de petit calibre ; rocket : charge creuse antichar ;
+ * salvo : roquettes explosives, peu précises, tirées en rafale ;
  * missile : engin guidé ; drone : charge portée par un drone, qui frappe par le dessus.
  */
-export type DamageType = 'bullet' | 'shell' | 'cannon' | 'rocket' | 'bomb' | 'auto' | 'missile' | 'drone';
+export type DamageType = 'bullet' | 'shell' | 'cannon' | 'rocket' | 'salvo' | 'bomb' | 'auto' | 'missile' | 'drone';
 
 export interface Weapon {
   type: DamageType;
@@ -67,6 +68,8 @@ export interface Weapon {
   launch?: UnitKind;
   /** Surveille le ciel : change aussitôt de cible quand un drone approche. */
   alert?: boolean;
+  /** Tire par salves : nombre de coups, puis tics de rechargement. */
+  burst?: { n: number; pause: number };
 }
 
 /** Un avion vole tant qu'il a du carburant, puis rentre se réarmer à son aérodrome. */
@@ -78,8 +81,24 @@ export interface Flight {
   fuel: number;
   /** Tics au sol pour refaire le plein complet. */
   rearm: number;
-  /** Drone kamikaze : explose sur sa cible et ne revient pas. */
+  /** Pétrole pour un plein complet, 0 pour un appareil à batterie. */
+  tank: number;
+  /** Drone kamikaze ou missile : explose sur sa cible et ne revient pas. */
   oneWay?: boolean;
+  /** Hélicoptère : s'arrête en l'air pour tirer. */
+  hover?: boolean;
+}
+
+/** Pouvoir d'un bâtiment, déclenché sur un point de la carte. */
+export interface Power {
+  /** scan : un satellite découvre la zone ; strike : un missile de croisière part. */
+  kind: 'scan' | 'strike';
+  cooldown: number;
+  cost: Cost;
+  /** Rayon découvert par le satellite. */
+  radius: number;
+  /** Tics pendant lesquels la zone reste visible. */
+  time: number;
 }
 
 export type UnitKind =
@@ -99,6 +118,22 @@ export type UnitKind =
   | 'flak'
   | 'fighter'
   | 'bomber'
+  | 'assault'
+  | 'gpmg'
+  | 'rpg'
+  | 'manpads'
+  | 'apc'
+  | 'tank60'
+  | 'rockets'
+  | 'heli'
+  | 'mig'
+  | 'striker'
+  | 'ranger'
+  | 'sniper'
+  | 'tank90'
+  | 'gunship'
+  | 'stealth'
+  | 'cruise'
   | 'trooper'
   | 'support'
   | 'atgm'
@@ -127,6 +162,10 @@ export type BuildingKind =
   | 'airfield'
   | 'radar'
   | 'flaktower'
+  | 'heliport'
+  | 'mines'
+  | 'satellite'
+  | 'silo'
   | 'dronepad'
   | 'jamtower'
   | 'sam';
@@ -166,6 +205,8 @@ export interface UnitDef {
   escort?: boolean;
   /** Lancé par une autre unité, ne reçoit pas d'ordres. */
   auto?: boolean;
+  /** Furtif : ne se repère que de près, ou de plus loin par un radar. */
+  stealth?: boolean;
 }
 
 export interface BuildingDef {
@@ -189,6 +230,9 @@ export interface BuildingDef {
   stands?: [number, number][];
   /** Rayon de brouillage. */
   jam?: number;
+  /** Invisible pour l'ennemi, sauf si un de ses sapeurs s'approche. */
+  hidden?: boolean;
+  power?: Power;
 }
 
 const perSec = (casesParSeconde: number): number => casesParSeconde / TPS;
@@ -349,7 +393,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     desc: "Fusil semi-automatique. Tient le terrain et protège les chars de l'infanterie.",
     age: 2,
     until: 2,
-    upgrade: 'trooper',
+    upgrade: 'assault',
     hp: 70,
     speed: perSec(1.8),
     radius: 0.3,
@@ -368,7 +412,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     desc: "Cloue l'infanterie au sol et se met en batterie deux fois plus vite. Gêne aussi les avions.",
     age: 2,
     until: 2,
-    upgrade: 'support',
+    upgrade: 'gpmg',
     hp: 85,
     speed: perSec(1.55),
     radius: 0.38,
@@ -395,7 +439,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     desc: "Perce les blindages, surtout depuis une tranchée. Presque inutile contre l'infanterie.",
     age: 2,
     until: 2,
-    upgrade: 'atgm',
+    upgrade: 'rpg',
     hp: 65,
     speed: perSec(1.65),
     radius: 0.3,
@@ -528,7 +572,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(24),
     pop: 2,
     weapon: weapon({ type: 'auto', damage: 9, reload: sec(0.25), range: 5, hits: 'all' }),
-    flight: { turn: 0.085, ammo: 40, fuel: sec(70), rearm: sec(12) },
+    flight: { turn: 0.085, ammo: 40, fuel: sec(70), rearm: sec(12), tank: 8 },
   },
   bomber: {
     kind: 'bomber',
@@ -547,7 +591,323 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(30),
     pop: 3,
     weapon: weapon({ type: 'bomb', damage: 170, reload: 6, range: 1.4, splash: 1.9 }),
-    flight: { turn: 0.06, ammo: 2, fuel: sec(80), rearm: sec(18) },
+    flight: { turn: 0.06, ammo: 2, fuel: sec(80), rearm: sec(18), tank: 10 },
+  },
+
+  // ---------------------------------------------------------------- 1947-1989
+  assault: {
+    kind: 'assault',
+    name: "Fantassin d'assaut",
+    plural: "Fantassins d'assaut",
+    desc: "Fusil d'assaut à tir rapide. Le gros des troupes de la Guerre froide.",
+    age: 3,
+    until: 3,
+    upgrade: 'ranger',
+    hp: 75,
+    speed: perSec(1.85),
+    radius: 0.3,
+    sight: 9,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 54, oil: 0, men: 1 },
+    buildTime: sec(9),
+    pop: 1,
+    weapon: weapon({ type: 'bullet', damage: 9, reload: sec(0.85), range: 5.8 }),
+  },
+  gpmg: {
+    kind: 'gpmg',
+    name: 'Mitrailleuse polyvalente',
+    plural: 'Mitrailleuses polyvalentes',
+    desc: "Cloue l'infanterie au sol et gêne les hélicoptères qui passent trop près.",
+    age: 3,
+    until: 4,
+    upgrade: 'support',
+    hp: 92,
+    speed: perSec(1.6),
+    radius: 0.38,
+    sight: 9,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 102, oil: 0, men: 2 },
+    buildTime: sec(15),
+    pop: 2,
+    weapon: weapon({ type: 'bullet', damage: 5, reload: sec(0.2), range: 7.2, setup: sec(0.65), suppress: true, hits: 'all' }),
+  },
+  rpg: {
+    kind: 'rpg',
+    name: 'Tireur antichar',
+    plural: 'Tireurs antichars',
+    desc: 'Roquette bon marché qui perce les chars de près. À poster dans une tranchée ou une ruine.',
+    age: 3,
+    until: 3,
+    upgrade: 'atgm',
+    hp: 70,
+    speed: perSec(1.7),
+    radius: 0.3,
+    sight: 8,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 90, oil: 5, men: 1 },
+    buildTime: sec(13),
+    pop: 1,
+    weapon: weapon({ type: 'rocket', damage: 74, reload: sec(3.8), range: 6, splash: 0.5, projectileSpeed: 0.7 }),
+  },
+  manpads: {
+    kind: 'manpads',
+    name: 'Tireur sol-air',
+    plural: 'Tireurs sol-air',
+    desc: "Missile à l'épaule contre les hélicoptères et les avions. Sans défense contre les troupes au sol.",
+    age: 3,
+    hp: 70,
+    speed: perSec(1.75),
+    radius: 0.3,
+    sight: 11,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 95, oil: 5, men: 1 },
+    buildTime: sec(13),
+    pop: 1,
+    weapon: weapon({ type: 'missile', damage: 80, reload: sec(5), range: 9.5, projectileSpeed: 1, splash: 0.4, setup: sec(0.5), hits: 'air', guided: true }),
+    escort: true,
+  },
+  apc: {
+    kind: 'apc',
+    name: 'Blindé léger',
+    plural: 'Blindés légers',
+    desc: "Rapide, armé d'un canon automatique. Balaie l'infanterie, craint les roquettes.",
+    age: 3,
+    until: 3,
+    hp: 320,
+    speed: perSec(2.8),
+    radius: 0.58,
+    sight: 10,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 145, oil: 40, men: 2 },
+    buildTime: sec(21),
+    pop: 3,
+    weapon: weapon({ type: 'auto', damage: 13, reload: sec(0.45), range: 6 }),
+    turret: true,
+  },
+  tank60: {
+    kind: 'tank60',
+    name: 'Char principal',
+    plural: 'Chars principaux',
+    desc: 'Un seul modèle remplace les chars moyens et lourds : mobile, bien armé, fabriqué en série.',
+    age: 3,
+    until: 3,
+    hp: 820,
+    speed: perSec(2.05),
+    radius: 0.68,
+    sight: 8,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 235, oil: 105, men: 2 },
+    buildTime: sec(34),
+    pop: 4,
+    weapon: weapon({ type: 'cannon', damage: 58, reload: sec(2.3), range: 7, splash: 0.8, projectileSpeed: 1.4 }),
+    turret: true,
+  },
+  rockets: {
+    kind: 'rockets',
+    name: 'Lance-roquettes multiple',
+    plural: 'Lance-roquettes multiples',
+    desc: "Douze roquettes d'un coup sur une zone, puis un long rechargement. Dévastateur contre un groupe, imprécis contre une cible seule.",
+    age: 3,
+    until: 4,
+    hp: 190,
+    speed: perSec(2.2),
+    radius: 0.62,
+    sight: 7,
+    armor: 'light',
+    move: 'wheel',
+    cost: { steel: 215, oil: 60, men: 2 },
+    buildTime: sec(30),
+    pop: 4,
+    weapon: weapon({
+      type: 'salvo',
+      damage: 36,
+      reload: 4,
+      range: 17,
+      minRange: 5,
+      splash: 1.5,
+      projectileSpeed: 0.62,
+      spread: 0.1,
+      setup: sec(1.6),
+      burst: { n: 12, pause: sec(13) },
+    }),
+  },
+  heli: {
+    kind: 'heli',
+    name: 'Hélicoptère armé',
+    plural: 'Hélicoptères armés',
+    desc: "Survole les obstacles et s'arrête en l'air pour tirer ses roquettes. Craint les canons antiaériens et les missiles sol-air.",
+    age: 3,
+    until: 3,
+    upgrade: 'gunship',
+    hp: 230,
+    speed: perSec(4.2),
+    radius: 0.7,
+    sight: 11,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 195, oil: 80, men: 2 },
+    buildTime: sec(28),
+    pop: 3,
+    weapon: weapon({ type: 'salvo', damage: 27, reload: sec(0.5), range: 6.2, splash: 1, projectileSpeed: 0.8, spread: 0.05 }),
+    flight: { turn: 0.09, ammo: 16, fuel: sec(90), rearm: sec(14), tank: 12, hover: true },
+  },
+  mig: {
+    kind: 'mig',
+    name: 'Chasseur à réaction',
+    plural: 'Chasseurs à réaction',
+    desc: "Quatre missiles contre tout ce qui vole, hélicoptères compris. Décolle seul si un appareil ennemi approche.",
+    age: 3,
+    until: 3,
+    hp: 160,
+    speed: perSec(7.6),
+    radius: 0.65,
+    sight: 11,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 185, oil: 95, men: 1 },
+    buildTime: sec(28),
+    pop: 2,
+    weapon: weapon({ type: 'missile', damage: 80, reload: sec(1.2), range: 7, splash: 0.4, projectileSpeed: 0.95, hits: 'air', guided: true }),
+    flight: { turn: 0.082, ammo: 4, fuel: sec(60), rearm: sec(14), tank: 14 },
+  },
+  striker: {
+    kind: 'striker',
+    name: "Avion d'attaque",
+    plural: "Avions d'attaque",
+    desc: "Trois bombes incendiaires en un seul passage, contre un groupe, un canon ou un bâtiment, puis retour à la base.",
+    age: 3,
+    until: 3,
+    hp: 200,
+    speed: perSec(6),
+    radius: 0.7,
+    sight: 10,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 215, oil: 115, men: 1 },
+    buildTime: sec(32),
+    pop: 3,
+    weapon: weapon({ type: 'bomb', damage: 125, reload: 5, range: 1.5, splash: 2.4 }),
+    flight: { turn: 0.065, ammo: 3, fuel: sec(75), rearm: sec(18), tank: 15 },
+  },
+
+  // ---------------------------------------------------------------- 1990-2010
+  ranger: {
+    kind: 'ranger',
+    name: 'Fantassin équipé',
+    plural: 'Fantassins équipés',
+    desc: 'Gilet pare-balles et lunette de tir. Voit et tire plus loin que ses aînés.',
+    age: 4,
+    until: 4,
+    upgrade: 'trooper',
+    hp: 80,
+    speed: perSec(1.85),
+    radius: 0.3,
+    sight: 10,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 57, oil: 0, men: 1 },
+    buildTime: sec(9),
+    pop: 1,
+    weapon: weapon({ type: 'bullet', damage: 9, reload: sec(0.8), range: 6 }),
+  },
+  sniper: {
+    kind: 'sniper',
+    name: "Tireur d'élite",
+    plural: "Tireurs d'élite",
+    desc: "Abat un fantassin d'une balle, de très loin. Lent à recharger, inutile contre un blindage.",
+    age: 4,
+    hp: 60,
+    speed: perSec(1.65),
+    radius: 0.3,
+    sight: 12,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 135, oil: 0, men: 1 },
+    buildTime: sec(18),
+    pop: 2,
+    weapon: weapon({ type: 'bullet', damage: 88, reload: sec(4.2), range: 11, setup: sec(1) }),
+  },
+  tank90: {
+    kind: 'tank90',
+    name: 'Char composite',
+    plural: 'Chars composites',
+    desc: "Blindage composite et vision thermique : il repère et touche l'ennemi avant d'être vu.",
+    age: 4,
+    until: 4,
+    hp: 1080,
+    speed: perSec(2.15),
+    radius: 0.72,
+    sight: 10,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 265, oil: 115, men: 2 },
+    buildTime: sec(36),
+    pop: 5,
+    weapon: weapon({ type: 'cannon', damage: 78, reload: sec(2.5), range: 8, splash: 0.8, projectileSpeed: 1.7 }),
+    turret: true,
+  },
+  gunship: {
+    kind: 'gunship',
+    name: "Hélicoptère d'attaque",
+    plural: "Hélicoptères d'attaque",
+    desc: 'Huit missiles antichars tirés de loin, en vol stationnaire. La terreur des colonnes blindées sans défense aérienne.',
+    age: 4,
+    hp: 310,
+    speed: perSec(4.6),
+    radius: 0.7,
+    sight: 12,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 270, oil: 120, men: 2 },
+    buildTime: sec(34),
+    pop: 3,
+    weapon: weapon({ type: 'missile', damage: 95, reload: sec(2.3), range: 8, splash: 0.8, projectileSpeed: 0.6, guided: true }),
+    flight: { turn: 0.095, ammo: 8, fuel: sec(100), rearm: sec(16), tank: 14, hover: true },
+  },
+  stealth: {
+    kind: 'stealth',
+    name: 'Avion furtif',
+    plural: 'Avions furtifs',
+    desc: "Deux bombes guidées de forte puissance. La défense ne le voit que de très près, sauf si un radar couvre la zone.",
+    age: 4,
+    hp: 170,
+    speed: perSec(6.4),
+    radius: 0.75,
+    sight: 10,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 340, oil: 170, men: 1 },
+    buildTime: sec(42),
+    pop: 4,
+    weapon: weapon({ type: 'missile', damage: 260, reload: sec(1), range: 5, splash: 1.8, projectileSpeed: 0.5, guided: true }),
+    flight: { turn: 0.065, ammo: 2, fuel: sec(80), rearm: sec(22), tank: 20 },
+    stealth: true,
+  },
+  cruise: {
+    kind: 'cruise',
+    name: 'Missile de croisière',
+    plural: 'Missiles de croisière',
+    desc: "Vole bas jusqu'au point désigné. Peut être abattu, et un brouilleur le fait dévier.",
+    age: 4,
+    hp: 60,
+    speed: perSec(8),
+    radius: 0.4,
+    sight: 4,
+    armor: 'drone',
+    move: 'air',
+    cost: { steel: 0, oil: 0, men: 0 },
+    buildTime: sec(1),
+    pop: 0,
+    weapon: weapon({ type: 'bomb', damage: 400, reload: 1, range: 0.5, splash: 2.6 }),
+    flight: { turn: 0.1, ammo: 1, fuel: sec(60), rearm: sec(1), tank: 0, oneWay: true },
+    gps: true,
+    auto: true,
   },
 
   // ---------------------------------------------------------------- aujourd'hui
@@ -599,7 +959,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     name: 'Équipe antichar',
     plural: 'Équipes antichars',
     desc: 'Missile guidé de longue portée. Les chars modernes en interceptent un de temps en temps : tirer à plusieurs.',
-    age: 5,
+    age: 4,
     hp: 75,
     speed: perSec(1.65),
     radius: 0.32,
@@ -662,7 +1022,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     name: 'Véhicule de combat',
     plural: 'Véhicules de combat',
     desc: "Canon automatique rapide contre l'infanterie, les robots et les drones. Accompagne les chars.",
-    age: 5,
+    age: 4,
     hp: 430,
     speed: perSec(2.9),
     radius: 0.6,
@@ -699,7 +1059,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     name: 'Canon automoteur',
     plural: 'Canons automoteurs',
     desc: "Obus de précision à très longue portée, puis repart aussitôt. Un drone d'observation doit voir l'objectif.",
-    age: 5,
+    age: 4,
     hp: 230,
     speed: perSec(2.2),
     radius: 0.62,
@@ -726,7 +1086,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     name: 'Antiaérien mobile',
     plural: 'Antiaériens mobiles',
     desc: "Radar et canons jumelés sur chenilles. Nettoie le ciel de tout ce qui vole, ne tire pas au sol.",
-    age: 5,
+    age: 3,
     hp: 400,
     speed: perSec(2.3),
     radius: 0.6,
@@ -764,7 +1124,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     name: 'Avion de combat',
     plural: 'Avions de combat',
     desc: "Quatre missiles guidés, contre les avions comme contre les blindés. Décolle seul si un avion ennemi approche.",
-    age: 5,
+    age: 4,
     hp: 210,
     speed: perSec(8.2),
     radius: 0.7,
@@ -775,7 +1135,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(34),
     pop: 3,
     weapon: weapon({ type: 'missile', damage: 95, reload: sec(1.1), range: 8, splash: 0.7, projectileSpeed: 0.9, hits: 'all', guided: true }),
-    flight: { turn: 0.08, ammo: 4, fuel: sec(60), rearm: sec(16) },
+    flight: { turn: 0.08, ammo: 4, fuel: sec(60), rearm: sec(16), tank: 18 },
   },
   male: {
     kind: 'male',
@@ -793,7 +1153,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(30),
     pop: 3,
     weapon: weapon({ type: 'missile', damage: 115, reload: sec(1.6), range: 7.5, splash: 0.8, projectileSpeed: 0.6, guided: true }),
-    flight: { turn: 0.055, ammo: 4, fuel: sec(130), rearm: sec(18) },
+    flight: { turn: 0.055, ammo: 4, fuel: sec(130), rearm: sec(18), tank: 8 },
   },
   recon: {
     kind: 'recon',
@@ -811,7 +1171,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(11),
     pop: 1,
     weapon: null,
-    flight: { turn: 0.13, ammo: 1, fuel: sec(75), rearm: sec(9) },
+    flight: { turn: 0.13, ammo: 1, fuel: sec(75), rearm: sec(9), tank: 0 },
     radio: true,
   },
   kamikaze: {
@@ -830,7 +1190,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(13),
     pop: 1,
     weapon: weapon({ type: 'drone', damage: 260, reload: 1, range: 0.5, splash: 1.8 }),
-    flight: { turn: 0.07, ammo: 1, fuel: sec(100), rearm: sec(1), oneWay: true },
+    flight: { turn: 0.07, ammo: 1, fuel: sec(100), rearm: sec(1), tank: 0, oneWay: true },
     gps: true,
   },
   fpv: {
@@ -849,7 +1209,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     buildTime: sec(1),
     pop: 0,
     weapon: weapon({ type: 'drone', damage: 75, reload: 1, range: 0.5, splash: 0.9 }),
-    flight: { turn: 0.24, ammo: 1, fuel: sec(8), rearm: sec(1), oneWay: true },
+    flight: { turn: 0.24, ammo: 1, fuel: sec(8), rearm: sec(1), tank: 0, oneWay: true },
     radio: true,
     auto: true,
   },
@@ -919,7 +1279,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 150, oil: 0, men: 0 },
     buildTime: sec(28),
     passable: false,
-    trains: ['rifle', 'mg', 'cavalry', 'soldier', 'lmg', 'bazooka', 'trooper', 'support', 'atgm', 'operator'],
+    trains: ['rifle', 'mg', 'cavalry', 'soldier', 'lmg', 'bazooka', 'assault', 'ranger', 'trooper', 'gpmg', 'support', 'rpg', 'atgm', 'operator', 'manpads', 'sniper'],
     requires: null,
     weapon: null,
     line: false,
@@ -936,7 +1296,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 240, oil: 0, men: 0 },
     buildTime: sec(42),
     passable: false,
-    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'ifv', 'mbt', 'robot', 'spg', 'aav', 'jammer'],
+    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer'],
     requires: 'barracks',
     weapon: null,
     line: false,
@@ -987,7 +1347,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 260, oil: 40, men: 0 },
     buildTime: sec(44),
     passable: false,
-    trains: ['fighter', 'bomber', 'jet', 'male'],
+    trains: ['fighter', 'bomber', 'mig', 'striker', 'jet', 'stealth', 'male'],
     requires: 'arsenal',
     weapon: null,
     line: false,
@@ -1031,6 +1391,83 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     requires: 'barracks',
     weapon: weapon({ type: 'auto', damage: 11, reload: sec(0.25), range: 11, hits: 'all' }),
     line: false,
+  },
+  heliport: {
+    kind: 'heliport',
+    name: 'Héliport',
+    desc: "Fabrique, ravitaille et répare quatre hélicoptères.",
+    age: 3,
+    hp: 850,
+    w: 4,
+    h: 4,
+    sight: 9,
+    cost: { steel: 210, oil: 40, men: 0 },
+    buildTime: sec(34),
+    passable: false,
+    trains: ['heli', 'gunship'],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
+    stands: [
+      [1.05, 1.05],
+      [2.95, 1.05],
+      [1.05, 2.95],
+      [2.95, 2.95],
+    ],
+  },
+  mines: {
+    kind: 'mines',
+    name: 'Champ de mines',
+    desc: "Explose sous le premier ennemi qui passe dessus, blindé ou non. Invisible, sauf pour un sapeur adverse tout proche, qui la désamorce en marchant dessus.",
+    age: 3,
+    hp: 40,
+    w: 1,
+    h: 1,
+    sight: 0,
+    cost: { steel: 12, oil: 0, men: 0 },
+    buildTime: sec(2.5),
+    passable: true,
+    trains: [],
+    requires: null,
+    weapon: null,
+    line: true,
+    hidden: true,
+  },
+  satellite: {
+    kind: 'satellite',
+    name: 'Station satellite',
+    desc: "Un satellite photographie n'importe quel point de la carte : tout ce qui s'y trouve apparaît quelques secondes, avions furtifs et mines compris.",
+    age: 4,
+    hp: 550,
+    w: 3,
+    h: 3,
+    sight: 9,
+    cost: { steel: 250, oil: 70, men: 0 },
+    buildTime: sec(34),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
+    power: { kind: 'scan', cooldown: sec(60), cost: { steel: 0, oil: 15, men: 0 }, radius: 10, time: sec(12) },
+  },
+  silo: {
+    kind: 'silo',
+    name: 'Rampe de missiles',
+    desc: 'Lance un missile de croisière sur un point déjà exploré de la carte, aussi loin soit-il.',
+    age: 4,
+    hp: 700,
+    w: 3,
+    h: 2,
+    sight: 8,
+    cost: { steel: 330, oil: 120, men: 0 },
+    buildTime: sec(42),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
+    power: { kind: 'strike', cooldown: sec(50), cost: { steel: 130, oil: 40, men: 0 }, radius: 0, time: 0 },
   },
   dronepad: {
     kind: 'dronepad',
@@ -1079,7 +1516,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     kind: 'sam',
     name: 'Batterie de missiles',
     desc: "Missiles sol-air de très longue portée. Redoutable contre les avions, gaspillée sur les petits drones.",
-    age: 5,
+    age: 3,
     hp: 650,
     w: 2,
     h: 2,
@@ -1150,7 +1587,9 @@ export interface AgeUp {
 
 export const AGE_UP: Partial<Record<AgeId, AgeUp>> = {
   2: { cost: { steel: 450, oil: 100, men: 0 }, time: sec(45), requires: 'arsenal' },
-  5: { cost: { steel: 800, oil: 250, men: 0 }, time: sec(60), requires: 'airfield' },
+  3: { cost: { steel: 600, oil: 170, men: 0 }, time: sec(45), requires: 'airfield' },
+  4: { cost: { steel: 750, oil: 210, men: 0 }, time: sec(50), requires: 'heliport' },
+  5: { cost: { steel: 900, oil: 250, men: 0 }, time: sec(55), requires: 'satellite' },
 };
 
 /** Multiplicateur de dégâts selon l'arme et la cible. */
@@ -1159,6 +1598,7 @@ export const DAMAGE_TABLE: Record<DamageType, Record<Armor, number>> = {
   shell: { infantry: 1, cavalry: 1, gun: 1, vehicle: 1.5, light: 1.4, aircraft: 0, drone: 0, building: 2 },
   cannon: { infantry: 0.9, cavalry: 0.9, gun: 1.3, vehicle: 1, light: 1.2, aircraft: 0, drone: 0, building: 2.2 },
   rocket: { infantry: 0.25, cavalry: 0.35, gun: 0.8, vehicle: 1.6, light: 1.2, aircraft: 0, drone: 0, building: 1 },
+  salvo: { infantry: 1, cavalry: 1, gun: 1.2, vehicle: 0.8, light: 1.1, aircraft: 0, drone: 0, building: 1.1 },
   bomb: { infantry: 1, cavalry: 1, gun: 1.3, vehicle: 1.5, light: 1.5, aircraft: 0, drone: 0, building: 1.1 },
   auto: { infantry: 0.65, cavalry: 0.75, gun: 0.6, vehicle: 0.22, light: 0.6, aircraft: 1, drone: 1, building: 0.12 },
   missile: { infantry: 0.4, cavalry: 0.4, gun: 1, vehicle: 1.6, light: 1.4, aircraft: 1, drone: 0.35, building: 0.9 },
@@ -1171,6 +1611,7 @@ export const TRENCH_COVER: Record<DamageType, number> = {
   shell: 0.4,
   cannon: 0.55,
   rocket: 0.6,
+  salvo: 0.42,
   bomb: 0.55,
   auto: 0.4,
   missile: 0.6,
@@ -1203,8 +1644,21 @@ export const HOSPITAL_RADIUS = 8;
 export const HOSPITAL_HEAL_TICKS = 8;
 export const START_STEEL = 300;
 export const START_OIL = 0;
-/** Réserves en plus par âge sauté au départ. */
-export const LATE_START: Cost = { steel: 200, oil: 60, men: 0 };
+/** Réserves en plus quand la partie commence à un âge avancé. */
+export const LATE_START: Record<AgeId, { steel: number; oil: number }> = {
+  1: { steel: 0, oil: 0 },
+  2: { steel: 200, oil: 60 },
+  3: { steel: 280, oil: 90 },
+  4: { steel: 340, oil: 110 },
+  5: { steel: 400, oil: 120 },
+};
+/** Distance à laquelle un appareil furtif est repéré, et par un radar ou un satellite d'observation. */
+export const STEALTH_SPOT = 3.5;
+export const STEALTH_RADAR = 11;
+/** Un sapeur devine les mines ennemies à cette distance. */
+export const MINE_SPOT = 3.2;
+export const MINE_DAMAGE = 95;
+export const MINE_SPLASH = 1.1;
 /** Un drone radio brouillé pendant ce temps tombe. Les FPV, tout près du sol, décrochent plus vite. */
 export const JAM_FALL = sec(1.8);
 export const JAM_FALL_FPV = sec(0.6);

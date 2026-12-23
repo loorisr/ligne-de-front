@@ -1,4 +1,6 @@
 import {
+  AGES,
+  AGE_UP,
   BUILDINGS,
   FIBER_RANGE,
   MAX_POP,
@@ -24,6 +26,10 @@ export interface CommandButton {
   /** Raison d'indisponibilité affichée dans l'infobulle. */
   locked?: string;
   active?: boolean;
+  /** Secondes de recharge restantes, affichées sur le bouton. */
+  wait?: number;
+  /** Second clic attendu pour confirmer. */
+  alarm?: boolean;
   run: () => void;
 }
 
@@ -44,6 +50,10 @@ export const ICONS = {
   wings: '<svg viewBox="0 0 24 24"><path d="M11 2h2l1 6 8 5v2l-8-2-.6 5 2.6 2v1.6h-8V20l2.6-2-.6-5-8 2v-2l8-5z" fill="#3f5563"/><circle cx="5" cy="13" r="1.6" fill="#b22d25"/><circle cx="19" cy="13" r="1.6" fill="#b22d25"/></svg>',
   age: '<svg viewBox="0 0 24 24"><path d="M12 2l1.5 2.6 3-.4.8 2.9 2.7 1.2-1 2.8 1.7 2.4-2.4 1.8.1 3-3 .4-1.5 2.6L12 20l-1.9 1.3-1.5-2.6-3-.4.1-3-2.4-1.8L5 11.1 4 8.3l2.7-1.2.8-2.9 3 .4z" fill="#8a6a2c"/><circle cx="12" cy="12" r="5.2" fill="#efe3c4"/><path d="M12 8.2v7M8.8 11.2L12 8l3.2 3.2" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
   drone: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="#3f5563" stroke-width="2"/><path d="M8.5 9h7v6h-7z" fill="#3f5563"/><circle cx="5.5" cy="5.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><circle cx="18.5" cy="5.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><circle cx="5.5" cy="18.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><circle cx="18.5" cy="18.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><path d="M10.5 11h3v2h-3z" fill="#b22d25"/></svg>',
+  next: '<svg viewBox="0 0 24 24"><path d="M14 5l7 7-7 7v-4.5H4v-5h10z" fill="#5f7a8e"/><path d="M4 3h7v3H4zM4 18h7v3H4z" fill="#b22d25"/></svg>',
+  rotor: '<svg viewBox="0 0 24 24"><path d="M2 5h20" stroke="#1b2128" stroke-width="1.8"/><path d="M12 5v3" stroke="#1b2128" stroke-width="2"/><path d="M6 13c0-3 3-5 7-5 4 0 6 3 6 6s-2 4-5 4H9c-2 0-3-2-3-5z" fill="#3f5563"/><path d="M1 10l6 2v3l-6-2z" fill="#3f5563"/><path d="M13 9.500c3 0 4.500 1.500 4.500 4H13z" fill="#efe3c4"/><path d="M7 21h12M9 18v3M15 18v3" stroke="#b22d25" stroke-width="1.8"/></svg>',
+  satellite: '<svg viewBox="0 0 24 24"><path d="M9 9l6 6-3 3-6-6z" fill="#3f5563"/><path d="M3 5l4-3 4 4-4 4zM14 17l4-4 4 4-3 4z" fill="#5f7a8e"/><path d="M13 5a8 8 0 016 6M14 1.500a12 12 0 018.500 8.500" stroke="#b22d25" stroke-width="1.8" fill="none"/></svg>',
+  cruise: '<svg viewBox="0 0 24 24"><path d="M3 18L15 6l5-2-2 5L6 21z" fill="#3f5563"/><path d="M8 9l3 3M12 13l4 4-3 .5-3-3z" stroke="#3f5563" stroke-width="2.4" fill="#5f7a8e"/><path d="M7 8l4 1-2 3z" fill="#5f7a8e"/><path d="M2 22l4-1.500-2.500-2.500z" fill="#b22d25"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7v-4.5h10v-5H10z" fill="#5f7a8e"/></svg>',
   fiber: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6" fill="#5f7a8e"/><circle cx="8" cy="12" r="2.2" fill="#efe3c4"/><path d="M8 6h6c6 0 1 9 8 9" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
   radio: '<svg viewBox="0 0 24 24"><path d="M12 11l4 10H8z" fill="#3f5563"/><circle cx="12" cy="9" r="2" fill="#b22d25"/><path d="M7.5 13a6 6 0 010-8M16.5 13a6 6 0 000-8M4.5 15.5a10 10 0 010-13M19.5 15.5a10 10 0 000-13" stroke="#1b2128" stroke-width="1.7" fill="none"/></svg>',
@@ -64,6 +74,9 @@ export function costText(c: Cost): string {
   return parts.join(', ');
 }
 
+/** « Au quartier général, passe à la Guerre froide (600 acier, 170 pétrole). » */
+const advance = (age: AgeId): string => `Au quartier général, passe à la ${AGES[age - 1].name} (${costText(AGE_UP[age]!.cost)}).`;
+
 const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress) => boolean }[] = [
   { text: 'Clique sur ton quartier général et forme des sapeurs.', done: (h) => h.workers >= 8 },
   { text: 'Choisis des sapeurs et construis une caserne.', done: (h) => h.barracks },
@@ -72,9 +85,13 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: 'Forme au moins 6 combattants à la caserne.', done: (h) => h.army >= 6 },
   { text: 'Creuse une tranchée entre ta base et le centre de la carte et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
-  { text: 'Au quartier général, passe à la Guerre mécanisée (450 acier, 100 pétrole).', done: (h) => h.age >= 2, skip: (h) => h.last < 2 },
+  { text: advance(2), done: (h) => h.age >= 2, skip: (h) => h.last < 2 },
   { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.last < 2 },
-  { text: 'Au quartier général, passe à la Guerre des drones (800 acier, 250 pétrole).', done: (h) => h.age === 5, skip: (h) => h.last < 5 },
+  { text: advance(3), done: (h) => h.age >= 3, skip: (h) => h.last < 3 },
+  { text: 'Bâtis un héliport. Surveille ton pétrole : chaque plein en consomme, et sans pétrole les appareils restent au sol.', done: (h) => h.heliport, skip: (h) => h.last < 3 || h.first > 4 },
+  { text: advance(4), done: (h) => h.age >= 4, skip: (h) => h.last < 4 },
+  { text: "Bâtis une station satellite et photographie la base ennemie.", done: (h) => h.satellite, skip: (h) => h.last < 4 || h.first > 4 },
+  { text: advance(5), done: (h) => h.age === 5, skip: (h) => h.last < 5 },
   { text: "Forme des pilotes de drones à la caserne. Un drone de reconnaissance leur montre l'ennemi de loin.", done: (h) => h.pilots >= 2, skip: (h) => h.last < 5 },
   { text: 'Protège-toi des drones ennemis avec un brouilleur mobile ou une station de brouillage.', done: (h) => h.jammer, skip: (h) => h.last < 5 },
   { text: 'Détruis le QG, les casernes et les arsenaux ennemis.', done: () => false },
@@ -90,9 +107,12 @@ export interface Progress {
   trench: number;
   arsenal: boolean;
   age: AgeId;
-  /** Dernier âge accessible dans cette partie. */
+  /** Premier et dernier âges de cette partie. */
+  first: AgeId;
   last: AgeId;
   airfield: boolean;
+  heliport: boolean;
+  satellite: boolean;
   pilots: number;
   jammer: boolean;
 }
@@ -242,8 +262,12 @@ export class Hud {
     setTimeout(() => t.remove(), ms);
   }
 
-  resetSteps(): void {
-    this.stepsDone.clear();
+  resetSteps(done: number[] = []): void {
+    this.stepsDone = new Set(done);
+  }
+
+  get stepsSoFar(): number[] {
+    return [...this.stepsDone];
   }
 
   steps(p: Progress): void {
@@ -253,15 +277,17 @@ export class Hud {
       if (s.done(p) || s.skip?.(p)) this.stepsDone.add(i);
       if (next < 0 && !this.stepsDone.has(i)) next = i;
     });
+    // Seules les dernières étapes franchies restent affichées, pour ne pas couvrir la carte.
+    const recent = STEPS.map((_, i) => i).filter((i) => i < next && this.stepsDone.has(i) && !STEPS[i].skip?.(p)).slice(-3);
     items.forEach((li, i) => {
-      li.className = STEPS[i].skip?.(p) ? '' : this.stepsDone.has(i) && i < next ? 'done' : i === next ? 'next' : '';
+      li.className = recent.includes(i) ? 'done' : i === next ? 'next' : '';
     });
   }
 
   commands(list: CommandButton[], me: MyState | null): void {
     const short = (c?: Cost): boolean => !!c && !!me && !this.free && (me.steel < c.steel || me.oil < c.oil || me.men < c.men);
     const key = list
-      .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
+      .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${b.wait ?? 0}${b.alarm ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
       .join('|');
     this.buttons = GRID.map((_, i) => list.find((b) => b.slot === i) ?? null);
     if (key === this.commandKey) return;
@@ -276,18 +302,19 @@ export class Hud {
         node.removeAttribute('aria-label');
         return;
       }
-      node.className = `cmd${b.active ? ' on' : ''}${b.locked ? ' locked' : ''}${short(b.cost) ? ' short' : ''}`;
+      node.className = `cmd${b.active ? ' on' : ''}${b.alarm ? ' sure' : ''}${b.locked ? ' locked' : ''}${short(b.cost) ? ' short' : ''}`;
       node.setAttribute('aria-label', b.title);
       node.innerHTML =
         (b.image ? `<img src="${b.image}" alt="">` : (b.icon ?? '')) +
         `<kbd>${esc(keyLabel(GRID[i]))}</kbd>` +
-        (b.cost ? `<em>${b.cost.steel}</em>` : '');
+        (b.wait ? `<em>${b.wait} s</em>` : b.cost ? `<em>${b.cost.steel || b.cost.oil}</em>` : '');
     });
     this.showTip();
   }
 
-  private gauge(frac: number): string {
-    const cls = frac > 0.6 ? '' : frac > 0.3 ? 'low' : 'bad';
+  /** Barre de vie, ou de carburant quand `fuel` est vrai. */
+  private gauge(frac: number, fuel = false): string {
+    const cls = fuel ? (frac > 0.25 ? 'fuel' : 'bad') : frac > 0.6 ? '' : frac > 0.3 ? 'low' : 'bad';
     return `<div class="gauge"><i class="${cls}" style="width:${Math.round(frac * 100)}%"></i></div>`;
   }
 
@@ -317,13 +344,15 @@ export class Hud {
     const pace = !w ? '' : w.reload >= 2 * TPS ? `<span>Recharge <b>${seconds(w.reload)} s</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span>`;
     const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
-      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}</div>` +
+      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${f && mine ? this.gauge(u.fuel, true) : ''}</div>` +
       `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
       `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
       (w
         ? `<span>Dégâts <b>${w.damage}</b></span>` +
           ((f && !mine) || f?.oneWay ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : w.guided ? 'Missiles' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `${pace}<span>Portée <b>${decimal(reach)}</b></span>`)
         : `<span>Vue <b>${d.sight}</b></span>`) +
+      (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
+      (f && mine && f.tank > 0 ? `<span>Plein <b>${f.tank} pétrole</b></span>` : '') +
       (d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : '') +
       (d.aps && mine ? `<span>Protection active <b>${u.ammo >= 1 ? 'prête' : `${Math.ceil(((1 - u.ammo) * d.aps) / TPS)} s`}</b></span>` : '') +
       `</div></div></div>`
@@ -336,7 +365,9 @@ export class Hud {
     const cards = [...by.entries()]
       .map(([k, list]) => {
         const hp = list.reduce((n, u) => n + u.hp, 0) / list.length;
-        return `<button type="button" class="troop" data-kind="${k}" data-tip="${esc(UNITS[k].plural)} : cliquer pour ne garder qu'eux, Maj + clic pour les retirer"><img src="${this.portraits.get(k)}" alt="${esc(UNITS[k].plural)}"><b>${list.length}</b><i style="width:${Math.round(hp * 100)}%"></i></button>`;
+        // Pour les appareils : réservoir le plus bas du groupe.
+        const low = UNITS[k].flight ? list.reduce((n, u) => Math.min(n, u.fuel), 1) : 1;
+        return `<button type="button" class="troop" data-kind="${k}" data-tip="${esc(UNITS[k].plural)} : cliquer pour ne garder qu'eux, Maj + clic pour les retirer"><img src="${this.portraits.get(k)}" alt="${esc(UNITS[k].plural)}"><b>${list.length}</b>${low < 1 ? `<s style="width:${Math.round(low * 100)}%"></s>` : ''}<i style="width:${Math.round(hp * 100)}%"></i></button>`;
       })
       .join('');
     return `<h2>${units.length} unités</h2><div class="troops">${cards}</div>`;
@@ -363,7 +394,7 @@ export class Hud {
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}</div></div></div>`
+      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.power && sel.mine && !site ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
     );
   }
 

@@ -10,8 +10,8 @@ import type { PlayerStats, World } from './world';
 export const SPECTATOR = -1;
 
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
-export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12 } as const;
-export const U_STRIDE = 13;
+export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12, fuel: 13 } as const;
+export const U_STRIDE = 14;
 /** Champs d'un bâtiment. `built` vaut 1 quand il est terminé. */
 export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9 } as const;
 export const B_STRIDE = 10;
@@ -30,7 +30,7 @@ export const F_LANDING = 256;
 export const F_JAMMED = 512;
 export const F_FIBER = 1024;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', "Plus d'aérodrome où se poser", 'Brouillé'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -38,6 +38,8 @@ export interface OwnBuilding {
   /** Avancement du passage à l'âge suivant, 0 si aucun. */
   research: number;
   rally: { x: number; y: number } | null;
+  /** Tics avant que le pouvoir du bâtiment soit prêt. */
+  charge: number;
 }
 
 export interface MyState {
@@ -82,8 +84,10 @@ function orderCode(u: Unit): number {
   const o = u.orders[0];
   if (u.jam > 0) return 11;
   if (u.def.flight) {
+    if (u.landed && u.dry) return 12;
     if (u.landed) return u.rearm > 0 || u.hp < u.def.hp * 0.5 ? 7 : 6;
     if (u.def.flight.oneWay) return u.target || o?.k === 'attack' ? 3 : 8;
+    if (u.homing && u.home && u.ammo > 0) return 13;
     if (u.homing || (!o && !u.target)) return u.home ? 9 : 10;
     return u.target || o?.k === 'attack' ? 3 : 8;
   }
@@ -151,6 +155,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.order] = orderCode(u);
     // Munitions d'un avion, ou charge de la protection active d'un char.
     units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.aps ? 1 - u.aps / u.def.aps : 1;
+    units[o + U.fuel] = u.def.flight ? u.fuel / u.def.flight.fuel : 0;
   });
 
   const known = w.buildings.filter((b) => all || canSee(w, viewer, b));
@@ -185,6 +190,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
         case 'bomb':
         case 'missile':
           return e.owner === viewer || at(e.x, e.y) || at(e.tx, e.ty);
+        case 'scan':
+          return w.isAlly(e.owner, viewer);
         case 'boom':
         case 'launch':
         case 'intercept':
@@ -225,12 +232,13 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     own: all
       ? []
       : w.solid
-          .filter((b) => b.owner === viewer && b.def.trains.length > 0)
+          .filter((b) => b.owner === viewer && (b.def.trains.length > 0 || b.def.power))
           .map((b) => ({
             id: b.id,
             research: b.research > 0 ? b.research / w.nextUp(w.players[b.owner])!.time : 0,
             queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
             rally: b.rally && { x: b.rally.x, y: b.rally.y },
+            charge: b.charge,
           })),
     diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
     over: w.over ? { winners: w.winners } : null,

@@ -187,25 +187,26 @@ export class Effects {
     this.tr.push({ x, y, z, dx: dx / len, dy: dy / len, dz: dz / len, len, t: 0, dur: len / 55 });
   }
 
-  shell(x: number, z: number, tx: number, tz: number, seconds: number, heavy: boolean, rocket = false): void {
-    const d = Math.hypot(tx - x, tz - z);
+  shell(x: number, z: number, tx: number, tz: number, seconds: number, heavy: boolean, rocket = false, up = 0): void {
+    const d = Math.hypot(tx - x, tz - z) || 1;
     this.sh.push({
       x,
-      y: this.heightAt(x, z) + 0.7,
+      y: this.heightAt(x, z) + up + 0.7,
       z,
       tx,
       ty: this.heightAt(tx, tz),
       tz,
       t: 0,
       dur: Math.max(0.05, seconds),
-      arc: heavy ? d * 0.22 : 0.15,
+      // Une roquette de saturation part haut ; un tir tendu, presque droit.
+      arc: heavy ? d * 0.22 : rocket && up === 0 && d > 6.5 ? d * 0.2 : up > 0 ? 0 : 0.15,
       heavy,
       trail: rocket ? 'rocket' : heavy ? 'thin' : 'none',
       bomb: false,
     });
     if (!rocket) return;
     // Souffle arrière du lance-roquettes.
-    const y = this.heightAt(x, z) + 0.75;
+    const y = this.heightAt(x, z) + up + 0.75;
     for (let k = 0; k < 5; k++) {
       const v = 1.2 + k * 0.6;
       this.spawn(x - ((tx - x) / d) * 0.5, y, z - ((tz - z) / d) * 0.5, (-(tx - x) / d) * v, 0.2, (-(tz - z) / d) * v, 0.8, 0.25, 0.9, '#cfc6b4', 0.45);
@@ -224,6 +225,23 @@ export class Effects {
       const v = 1 + k * 0.6;
       this.spawn(x - dx * 0.4, y, z - dz * 0.4, -dx * v + rnd(0.2), 0.2, -dz * v + rnd(0.2), 0.9, 0.25, 0.9, '#d8d0be', 0.4);
     }
+  }
+
+  /** Départ d'un missile de croisière : flamme et gros nuage au pied de la rampe. */
+  liftoff(x: number, z: number): void {
+    const y = this.heightAt(x, z);
+    this.spawn(x, y + 0.8, z, 0, 0, 0, 0.3, 2.4, 1.4, '#ffcf70', 1, 0, true);
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * 6.28;
+      const v = 0.8 + Math.random();
+      this.spawn(x, y + 0.4, z, Math.cos(a) * v, 0.5 + Math.random() * 0.6, Math.sin(a) * v, 1.6 + Math.random(), 0.6, 1.9, k % 3 ? '#ded7c8' : '#b8ae9c', 0.6);
+    }
+  }
+
+  /** Flamme et fine traînée d'un missile en vol. */
+  jet(x: number, y: number, z: number): void {
+    this.spawn(x, y, z, 0, 0, 0, 0.07, 0.4, 0.2, '#ffb04a', 1, 0, true);
+    if (Math.random() < 0.6) this.spawn(x, y, z, rnd(0.08), 0.05, rnd(0.08), 0.9, 0.16, 0.5, '#e6e0d2', 0.45);
   }
 
   /** Protection active : gerbe d'éclats entre le char et le projectile. */

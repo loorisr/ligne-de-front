@@ -1,7 +1,7 @@
-import { JAM_SPEED, SUPPRESS_SPEED } from './data';
+import { JAM_SPEED, MINE_DAMAGE, MINE_SPLASH, SUPPRESS_SPEED } from './data';
 import type { Unit } from './entities';
 import { DIR_X, DIR_Y } from './flowfield';
-import { OVERLAY_TRENCH, OVERLAY_WIRE } from './map';
+import { OVERLAY_MINE, OVERLAY_TRENCH, OVERLAY_WIRE } from './map';
 import type { World } from './world';
 
 const WP_PERIOD = 10;
@@ -139,8 +139,16 @@ export function moveUnits(w: World): void {
     if (!u.moving) continue;
     displace(w, u, u.vx, u.vy);
     if (u.def.weapon) u.setup = u.def.weapon.setup;
+    const i = Math.floor(u.y) * map.size + Math.floor(u.x);
+    if (map.overlay[i] === OVERLAY_MINE) {
+      const mine = w.getBuilding(map.overlayId[i]);
+      if (mine && mine.hp > 0 && w.isEnemy(mine.owner, u.owner)) {
+        mine.hp = 0;
+        // Un sapeur la désamorce au passage.
+        if (u.kind !== 'worker') w.shells.push({ x: mine.cx, y: mine.cy, damage: MINE_DAMAGE, splash: MINE_SPLASH, type: 'bomb', owner: mine.owner, land: w.tick, target: 0 });
+      }
+    }
     if (u.def.move === 'track') {
-      const i = Math.floor(u.y) * map.size + Math.floor(u.x);
       if (map.overlay[i] === OVERLAY_WIRE) {
         const wire = w.getBuilding(map.overlayId[i]);
         if (wire) w.damageBuilding(wire, 12, u.owner);

@@ -4,7 +4,9 @@ import { MAP_SIZES } from '../sim/map';
 import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
 import type { EndReport, Game } from './game';
+import { esc } from './hud';
 import { keyLabel } from './keys';
+import { clearAuto, exportSave, FullError, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, type SaveMeta } from './saves';
 
 const LEVELS: { id: Difficulty; name: string; hint: string }[] = [
   { id: 'easy', name: 'Facile', hint: 'Première attaque après 5 minutes, petites vagues. Idéal pour apprendre.' },
@@ -18,14 +20,35 @@ const year = (age: AgeId, end: boolean): string => {
   return y.includes('-') ? y.split('-')[end ? 1 : 0] : "Aujourd'hui";
 };
 
-const ERA_HINTS: Record<string, string> = {
-  '1-1': 'La Grande Guerre seulement : tranchées, mitrailleuses, premiers chars.',
-  '1-2': 'Commence dans les tranchées, puis passe à la Guerre mécanisée depuis le quartier général.',
-  '1-5': "Des tranchées aux drones, en changeant deux fois d'âge au quartier général.",
-  '2-2': 'Tout de suite les blindés rapides, les lance-roquettes, les avions et le radar.',
-  '2-5': 'Commence avec les blindés et les avions, puis passe à la Guerre des drones.',
-  '5-5': 'Tout de suite les drones, le brouillage, les robots et les missiles guidés.',
+/** Ce qu'offre chaque âge : joué seul, au départ, à l'arrivée. */
+const ERAS: Record<AgeId, { only: string; from: string; to: string }> = {
+  1: { only: 'La Grande Guerre seulement : tranchées, mitrailleuses, premiers chars.', from: 'dans les tranchées', to: '' },
+  2: { only: 'Tout de suite les blindés rapides, les lance-roquettes, les avions et le radar.', from: 'avec les blindés et les avions à hélice', to: 'aux blindés et aux avions' },
+  3: { only: 'La Guerre froide seulement : hélicoptères, avions à réaction, missiles sol-air et champs de mines.', from: 'avec les hélicoptères et les missiles sol-air', to: 'aux hélicoptères et aux avions à réaction' },
+  4: { only: 'La Guerre de précision seulement : satellite, missiles de croisière et avion furtif.', from: "avec le satellite et l'avion furtif", to: 'aux missiles de croisière et aux avions furtifs' },
+  5: { only: 'Tout de suite les drones, le brouillage, les robots et les missiles guidés.', from: '', to: "aux drones d'aujourd'hui" },
 };
+const eraHint = (from: AgeId, to: AgeId): string =>
+  from === to
+    ? ERAS[from].only
+    : `Commence ${ERAS[from].from} et va jusqu'${ERAS[to].to}, en changeant ${to - from === 1 ? 'une fois' : `${to - from} fois`} d'âge au quartier général.`;
+
+const clock = (tick: number): string => {
+  const s = Math.floor(tick / TPS);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const saveTitle = (m: SaveMeta): string => `${AGES.find((a) => a.id === m.age)?.name ?? 'Partie'}, ${clock(m.tick)}`;
+const saveDetail = (m: SaveMeta): string =>
+  [
+    new Date(m.date).toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }),
+    m.camps > 2 ? `${Number(m.camps)} camps` : '',
+    (LEVELS.find((l) => l.id === m.level)?.name ?? '').toLowerCase(),
+    m.sandbox ? 'mode test' : '',
+    m.watch ? 'observation' : '',
+    m.auto ? 'enregistrée automatiquement' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
 
 type Pact = 'free' | 'teams' | 'war';
 
@@ -85,6 +108,14 @@ export class Screens {
   constructor(private game: Game) {
     game.onPause = () => this.pause();
     game.onEnd = (r) => this.end(r);
+    game.onAutoSave = () => void this.autosave();
+    game.onQuickSave = () => {
+      if (game.canSave)
+        this.store(true).then(
+          () => game.hud.toast('Partie sauvegardée'),
+          (e) => game.hud.toast(this.why(e), true, 6000),
+        );
+    };
   }
 
   private show(html: string, veil: boolean): void {
@@ -98,6 +129,115 @@ export class Screens {
       this.game.audio.play('click');
       fn();
     });
+  }
+
+  /** Enregistre la partie en cours à la demande du joueur. */
+  private async store(quick: boolean): Promise<void> {
+    writeSave(await this.game.save(), quick);
+  }
+
+  private why(e: unknown): string {
+    return e instanceof FullError
+      ? "Sauvegarde impossible : ce navigateur refuse d'enregistrer ou n'a plus de place. Supprime une ancienne sauvegarde."
+      : 'Sauvegarde impossible : le moteur ne répond pas.';
+  }
+
+  private autoFailed = false;
+
+  private async autosave(): Promise<void> {
+    if (this.game.kind !== 'play' || !this.game.canSave) return;
+    try {
+      writeAuto(await this.game.save());
+    } catch (e) {
+      // Prévenir une seule fois : la partie continue.
+      if (!this.autoFailed && e instanceof FullError) this.game.hud.toast(this.why(e), true, 6000);
+      this.autoFailed = true;
+    }
+  }
+
+  /** Quitte la partie en cours après l'avoir enregistrée. */
+  private leave(then: () => void): void {
+    void this.autosave().then(then);
+  }
+
+  /** Reprend une sauvegarde. Faux si elle est illisible. */
+  private restore(id: string): boolean {
+    try {
+      const file = parseSave(rawSave(id));
+      const config = file.host.world.config;
+      this.current = { config, kind: file.kind };
+      this.close();
+      this.game.start(config, file.kind, file);
+      this.game.hud.toast(`Partie reprise à ${clock(file.host.world.tick)}`);
+      return true;
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+  }
+
+  /** Liste des sauvegardes. */
+  private saves(back: () => void, note = '', bad = false): void {
+    const list = listSaves();
+    this.show(
+      `<div class="card mid" role="dialog" aria-label="Charger une partie">
+        <h1>Sauvegardes</h1>
+        <p class="lead">${list.length ? 'Elles restent dans ce navigateur. Exporte-les pour les garder ailleurs ou les ouvrir sur un autre appareil.' : 'Aucune sauvegarde pour le moment. Ta partie en cours est enregistrée toute seule toutes les 90 secondes.'}</p>
+        <div id="saves">${list
+          .map(
+            (m) => `<article data-id="${esc(m.id)}"><p><b>${esc(saveTitle(m))}</b><small>${esc(saveDetail(m))}</small></p>
+              <div class="acts"><button type="button" class="yes" data-act="load">Charger</button><button type="button" data-act="export">Exporter</button><button type="button" data-act="remove">Supprimer</button></div></article>`,
+          )
+          .join('')}</div>
+        <p class="note${bad ? ' bad' : ''}" id="save-note" role="status">${esc(note)}</p>
+        <label class="alt file"><input type="file" id="import" accept=".json,application/json">Importer un fichier</label>
+        <button type="button" class="go" id="back">Retour</button>
+      </div>`,
+      true,
+    );
+    const say = (text: string, wrong = false): void => {
+      const n = document.getElementById('save-note');
+      if (!n) return;
+      n.textContent = text;
+      n.className = wrong ? 'note bad' : 'note';
+    };
+    document.getElementById('saves')!.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+      const id = b?.closest<HTMLElement>('article')?.dataset.id;
+      if (!b || !id) return;
+      this.game.audio.unlock();
+      this.game.audio.play('click');
+      if (b.dataset.act === 'load') {
+        this.leave(() => {
+          if (!this.restore(id)) say('Sauvegarde illisible : elle est abîmée ou vient d’une autre version du jeu.', true);
+        });
+      } else if (b.dataset.act === 'export') {
+        void exportSave(id).then((ok) => say(ok ? 'Fichier enregistré.' : "Le fichier n'a pas été enregistré.", !ok));
+      } else if (b.classList.contains('no')) {
+        removeSave(id);
+        this.saves(back, 'Sauvegarde supprimée.');
+      } else {
+        b.classList.add('no');
+        b.textContent = 'Confirmer ?';
+        setTimeout(() => {
+          b.classList.remove('no');
+          b.textContent = 'Supprimer';
+        }, 3500);
+      }
+    });
+    const input = document.getElementById('import') as HTMLInputElement;
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        importSave(await file.text());
+        this.saves(back, 'Sauvegarde importée.');
+      } catch (e) {
+        say(e instanceof FullError ? this.why(e) : "Ce fichier n'est pas une sauvegarde du jeu, ou il est abîmé.", true);
+        input.value = '';
+      }
+    });
+    this.on('back', back);
   }
 
   close(): void {
@@ -132,10 +272,12 @@ export class Screens {
   menu(): void {
     if (this.game.kind !== 'demo') this.demo();
     this.current = null;
+    const last = listSaves().find((m) => m.auto);
     this.show(
       `<main class="card side">
         <h1>Ligne de front</h1>
         <p class="lead">Des tranchées de 1914 aux drones d'aujourd'hui. Bâtis ta base, modernise ton armée, perce le front.</p>
+        ${last ? `<button type="button" class="alt last" id="last"><b>Reprendre ta partie</b><small>${esc(saveTitle(last))}</small></button>` : ''}
         <fieldset class="field"><legend>Époque</legend>
           <div class="span">
             <b>De</b><div class="seg" id="from" role="group" aria-label="Époque de départ">${AGE_PATH.map((a) => `<button type="button" data-v="${a}">${year(a, false)}</button>`).join('')}</div>
@@ -165,10 +307,13 @@ export class Screens {
         <label class="check"><input type="checkbox" id="sandbox"${this.prefs.sandbox ? ' checked' : ''}><span><b>Mode test</b><small>Ressources illimitées et construction immédiate, pour toi seul.</small></span></label>
         <button type="button" class="go" id="play">Commencer</button>
         <div class="pair">
+          <button type="button" class="alt" id="load">Sauvegardes</button>
           <button type="button" class="alt" id="help">Commandes</button>
-          <button type="button" class="alt" id="watch">Observer les IA</button>
         </div>
-        <button type="button" class="alt" id="stress">Test à 1 000 unités</button>
+        <div class="pair">
+          <button type="button" class="alt" id="watch">Observer les IA</button>
+          <button type="button" class="alt" id="stress">Test à 1 000 unités</button>
+        </div>
       </main>`,
       false,
     );
@@ -221,6 +366,11 @@ export class Screens {
       }),
     );
     this.on('help', () => this.help(() => this.menu()));
+    this.on('load', () => this.saves(() => this.menu()));
+    if (last)
+      this.on('last', () => {
+        if (!this.restore(last.id)) this.saves(() => this.menu(), 'Cette sauvegarde est illisible.', true);
+      });
   }
 
   /** Partie choisie au menu, avec ou sans le joueur. */
@@ -248,7 +398,7 @@ export class Screens {
     }
     document.getElementById('pact-field')!.hidden = camps < 3;
     document.getElementById('pact-hint')!.textContent = PACTS.find((p) => p.id === pact)!.hint(camps);
-    document.getElementById('era-hint')!.textContent = ERA_HINTS[`${from}-${to}`];
+    document.getElementById('era-hint')!.textContent = eraHint(from, to);
     document.getElementById('level-hint')!.textContent = LEVELS.find((l) => l.id === this.prefs.level)!.hint;
   }
 
@@ -272,6 +422,10 @@ export class Screens {
         <h1>Pause</h1>
         <p class="lead">Carte n° ${this.current?.config.seed ?? ''}. ${play && this.current?.config.sandbox ? 'Mode test, ressources illimitées.' : 'La partie est arrêtée.'}</p>
         <button type="button" class="go" id="resume">Reprendre</button>
+        <div class="pair">
+          <button type="button" class="alt" id="save">Sauvegarder</button>
+          <button type="button" class="alt" id="load">Charger</button>
+        </div>
         <button type="button" class="alt" id="help">Commandes</button>
         ${play ? '<button type="button" class="alt" id="giveup">Capituler</button>' : ''}
         <button type="button" class="alt" id="restart">Recommencer cette carte</button>
@@ -280,19 +434,31 @@ export class Screens {
       true,
     );
     this.on('resume', () => this.resume());
-    this.on('help', () =>
-      this.help(() => {
-        this.close();
-        this.pause();
-      }),
-    );
+    const again = (): void => {
+      this.close();
+      this.pause();
+    };
+    this.on('help', () => this.help(again));
+    this.on('load', () => this.saves(again));
+    const save = document.getElementById('save') as HTMLButtonElement;
+    save.disabled = !this.game.canSave;
+    this.on('save', () => {
+      save.disabled = true;
+      this.store(false).then(
+        () => (save.textContent = 'Partie sauvegardée'),
+        (e) => {
+          save.textContent = 'Échec de la sauvegarde';
+          document.querySelector('#screen .lead')!.textContent = this.why(e);
+        },
+      );
+    });
     if (play)
       this.on('giveup', () => {
         this.resume();
         this.game.surrender();
       });
-    this.on('restart', () => this.launch(this.current!.kind, this.current!.config));
-    this.on('quit', () => this.menu());
+    this.on('restart', () => this.leave(() => this.launch(this.current!.kind, this.current!.config)));
+    this.on('quit', () => this.leave(() => this.menu()));
   }
 
   private resume(): void {
@@ -316,7 +482,11 @@ export class Screens {
           <dt>N</dt><dd>À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.</dd>
           <dt>Tab, G, B, H</dt><dd>Sapeur inactif suivant, toute l'armée, toute l'aviation, quartier général.</dd>
           <dt>Au doigt</dt><dd>Toucher une unité la choisit, deux touches rapides prennent toutes celles du même modèle. Toucher la carte donne l'ordre. Glisser déplace la vue, pincer zoome.</dd>
-          <dt>Avions</dt><dd>Clic droit sur une cible pour la frapper, ailleurs pour patrouiller. Ils rentrent seuls se réarmer à leur aérodrome, quatre par aérodrome.</dd>
+          <dt>Avions et hélicoptères</dt><dd>Clic droit sur une cible pour la frapper, ailleurs pour patrouiller. Ils rentrent seuls se réarmer et faire le plein, quatre appareils par base.</dd>
+          <dt>Carburant</dt><dd>Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. S'il n'y en a plus, l'appareil attend au sol.</dd>
+          <dt>Satellite, missiles</dt><dd>Choisis la station ou la rampe, puis le point visé sur la carte ou la mini-carte.</dd>
+          <dt>Suppr</dt><dd>Supprimer les unités choisies ou démolir un bâtiment. Une seconde pression confirme.</dd>
+          <dt>Ctrl + S</dt><dd>Sauvegarde rapide. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.</dd>
           <dt>Drones</dt><dd>Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent.</dd>
           <dt>Brouillage</dt><dd>Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent.</dd>
           <dt>Espace</dt><dd>Aller à la dernière alerte.</dd>
@@ -330,6 +500,7 @@ export class Screens {
   }
 
   private end(r: EndReport): void {
+    clearAuto(this.game.id);
     const m = Math.floor(r.tick / TPS / 60);
     const s = String(Math.floor(r.tick / TPS) % 60).padStart(2, '0');
     const title = r.won === null ? 'Fin des combats' : r.won ? 'Victoire' : 'Défaite';
@@ -345,9 +516,9 @@ export class Screens {
             : `Notre dernier bastion est tombé après ${m} min ${s}.`;
     this.show(
       `<div class="card mid" role="dialog" aria-label="${title}">
-        <h1>${title}</h1><p class="lead">${lead}</p>
+        <h1>${title}</h1><p class="lead">${esc(lead)}</p>
         <table><thead><tr><th>Camp</th><th>Formées</th><th>Perdues</th><th>Détruits</th><th>Bâtis</th><th>Acier</th></tr></thead>
-        <tbody>${r.rows.map((x) => `<tr><td>${x.name}</td><td>${x.trained}</td><td>${x.losses}</td><td>${x.kills}</td><td>${x.built}</td><td>${x.steel}</td></tr>`).join('')}</tbody></table>
+        <tbody>${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.trained}</td><td>${x.losses}</td><td>${x.kills}</td><td>${x.built}</td><td>${x.steel}</td></tr>`).join('')}</tbody></table>
         ${r.early ? '<button type="button" class="go" id="stay">Observer la suite</button>' : ''}
         <button type="button" class="${r.early ? 'alt' : 'go'}" id="again">Rejouer cette carte</button>
         <button type="button" class="alt" id="quit">Menu principal</button>

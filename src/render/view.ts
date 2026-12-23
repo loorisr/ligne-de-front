@@ -46,12 +46,13 @@ import type { Relation, GameConfig } from '../sim/types';
 import { Effects } from './effects';
 import { InstancedModel } from './instanced';
 import { makeFogTexture, modelMaterial, shared } from './materials';
-import { buildingGeometry, N_E, N_N, N_S, N_W, scaffoldGeometry, trenchGeometry, unitGeometry, wireGeometry } from './models';
+import { buildingGeometry, mineGeometry, N_E, N_N, N_S, N_W, scaffoldGeometry, trenchGeometry, unitGeometry, wireGeometry, type SolidKind } from './models';
 import { col, TEAM_COLORS } from './palette';
 import { Terrain } from './terrain';
 
-type SolidKind = Exclude<BuildingKind, 'trench' | 'wire'>;
-const SOLID_KINDS = BUILDING_KINDS.filter((k): k is SolidKind => k !== 'trench' && k !== 'wire');
+/** Tranchées, barbelés et mines se dessinent case par case. */
+const isLine = (k: BuildingKind): k is Exclude<BuildingKind, SolidKind> => BUILDINGS[k].line;
+const SOLID_KINDS = BUILDING_KINDS.filter((k): k is SolidKind => !isLine(k));
 
 export interface UnitView {
   id: number;
@@ -83,6 +84,8 @@ export interface UnitView {
   bank: number;
   pitch: number;
   ammo: number;
+  /** Part du réservoir ou de l'autonomie qui reste, de 0 à 1. */
+  fuel: number;
   seen: number;
 }
 
@@ -122,7 +125,7 @@ interface Corpse {
 const CRUISE = 3.6;
 const APPROACH = 1.1;
 /** Les drones volent plus bas ; en approche, un drone kamikaze plonge sur sa cible. */
-const LEVEL: Partial<Record<UnitKind, number>> = { fpv: 1.25, recon: 3, kamikaze: 2.7, male: 4.2 };
+const LEVEL: Partial<Record<UnitKind, number>> = { fpv: 1.25, recon: 3, kamikaze: 2.7, male: 4.2, heli: 2.3, gunship: 2.3, stealth: 4.2, cruise: 1.7 };
 const DIVE = 0.25;
 const cruiseOf = (kind: UnitKind): number => LEVEL[kind] ?? CRUISE;
 
@@ -147,8 +150,10 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   soldier: 1.05, lmg: 0.95, bazooka: 1.1, car: 1.15, medium: 1.25, heavy: 1.5, howitzer: 1.25, flak: 1.35, fighter: 0.95, bomber: 1.1,
   trooper: 1.05, support: 1.05, atgm: 1, operator: 1.35, robot: 1.1, ifv: 1.25, mbt: 1.35, spg: 1.45, aav: 1.5, jammer: 1.8,
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
+  assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
+  ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -157,6 +162,9 @@ const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
     [1.3, 2, -0.35],
   ],
 };
+
+/** Bâtiment ennemi aperçu puis perdu de vue, tel qu'on le connaît. */
+export type Remembered = [id: number, kind: BuildingKind, owner: number, tx: number, ty: number, hp: number, built: number];
 
 export class WorldView {
   readonly renderer: WebGLRenderer;
@@ -168,6 +176,8 @@ export class WorldView {
   vis: Uint8Array | null = null;
   selected = new Set<number>();
   hovered = 0;
+  /** Zone visée par un satellite ou un missile, sous le curseur. */
+  aim: { x: number; y: number; r: number; css: string } | null = null;
   viewer = 0;
   /** Relation de chaque camp avec le joueur ; null pour un spectateur. */
   relations: Relation[] | null = null;
@@ -184,6 +194,10 @@ export class WorldView {
   private buildingModels!: Record<SolidKind, InstancedModel>;
   private trenches!: InstancedModel[];
   private wires!: InstancedModel;
+  private mines!: InstancedModel;
+  /** Zones photographiées par satellite : fin exprimée en tics. */
+  private scans: { x: number; y: number; r: number; until: number }[] = [];
+  private tick = 0;
   private scaffold!: InstancedModel;
   private bars!: InstancedMesh;
   private rings!: InstancedMesh;
@@ -253,6 +267,7 @@ export class WorldView {
     this.pings = [];
     this.vis = null;
     this.relations = null;
+    this.scans = [];
     this.ghost = null;
     this.ghostKind = null;
     this.tileList = [];
@@ -277,6 +292,7 @@ export class WorldView {
     ) as Record<SolidKind, InstancedModel>;
     this.trenches = Array.from({ length: 16 }, (_, m) => model(`t:${m}`, () => trenchGeometry(m), 16, true, true));
     this.wires = model('wire', wireGeometry, 32);
+    this.mines = model('mines', mineGeometry, 32, false, true);
     this.scaffold = model('scaffold', scaffoldGeometry, 8);
     this.effects = new Effects(
       this.material,
@@ -325,6 +341,21 @@ export class WorldView {
     this.target = viewer < 0 ? { x: config.size / 2, y: config.size / 2 } : { x: s.x + 3, y: s.y + 3 };
   }
 
+  /** Bâtiments ennemis hors de vue, pour la sauvegarde. */
+  get remembered(): Remembered[] {
+    const round = (n: number): number => Math.round(n * 1000) / 1000;
+    return [...this.buildings.values()].filter((b) => !b.live).map((b) => [b.id, b.kind, b.owner, b.tx, b.ty, round(b.hp), round(b.built)]);
+  }
+
+  /** À appeler avant la première photographie de la partie rechargée. */
+  remember(list: Remembered[]): void {
+    for (const [id, kind, owner, tx, ty, hp, built] of list) {
+      if (!BUILDINGS[kind]) continue;
+      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, live: false, seen: 0, turret: 0, kick: 0 });
+    }
+    this.trenchDirty = true;
+  }
+
   /** Le joueur éliminé découvre toute la carte. */
   spectate(): void {
     this.viewer = -1;
@@ -337,6 +368,7 @@ export class WorldView {
 
   apply(s: Snapshot, now: number): void {
     this.snapNo++;
+    this.tick = s.tick;
     if (this.snapAt > 0) this.interval = this.interval * 0.9 + Math.min(120, now - this.snapAt) * 0.1;
     this.snapAt = now;
     this.frames.cost = this.frames.cost * 0.95 + s.cost * 0.05;
@@ -358,7 +390,7 @@ export class WorldView {
           hp: 1, flags: 0, order: 0,
           rx: x, ry: y, yx: d[o + U.dx], yy: d[o + U.dy],
           phase: (id * 1.7) % 6.28, amp: 0, kick: 0, turret: 0, sink: 0,
-          alt: d[o + U.flags] & F_FLYING ? (d[o + U.kind] === FPV ? 0.5 : cruiseOf(UNIT_KINDS[d[o + U.kind]])) : 0, bank: 0, pitch: 0, ammo: 1, seen: 0,
+          alt: d[o + U.flags] & F_FLYING ? (d[o + U.kind] === FPV ? 0.5 : cruiseOf(UNIT_KINDS[d[o + U.kind]])) : 0, bank: 0, pitch: 0, ammo: 1, fuel: 1, seen: 0,
         };
         this.units.set(id, v);
       } else {
@@ -377,6 +409,7 @@ export class WorldView {
       v.flags = d[o + U.flags];
       v.order = d[o + U.order];
       v.ammo = d[o + U.ammo];
+      v.fuel = d[o + U.fuel];
       v.seen = this.snapNo;
     }
     this.lost.clear();
@@ -442,7 +475,7 @@ export class WorldView {
         case 'shot': {
           const d = Math.hypot(e.tx - e.x, e.ty - e.y) || 1;
           const weapon = weaponOf(e.kind)!;
-          const big = weapon.type === 'cannon' || weapon.type === 'shell' || weapon.type === 'rocket';
+          const big = weapon.type === 'cannon' || weapon.type === 'shell' || weapon.type === 'rocket' || weapon.type === 'salvo';
           const u = this.units.get(e.from);
           const up = e.air & 1 ? (u?.alt ?? CRUISE) : 0;
           const tup = e.air & 2 ? this.altitudeAt(e.tx, e.ty) : 0;
@@ -455,7 +488,7 @@ export class WorldView {
           break;
         }
         case 'shell':
-          this.effects.shell(e.x, e.y, e.tx, e.ty, (e.ticks * this.interval) / 1000, e.heavy, e.rocket);
+          this.effects.shell(e.x, e.y, e.tx, e.ty, (e.ticks * this.interval) / 1000, e.heavy, e.rocket, this.units.get(e.from)?.alt ?? 0);
           break;
         case 'bomb':
           this.effects.bomb(e.x, e.y, CRUISE * 0.8, e.tx, e.ty, (e.ticks * this.interval) / 1000);
@@ -472,9 +505,13 @@ export class WorldView {
         case 'launch': {
           const u = this.units.get(e.from);
           if (u) u.kick = 1;
-          this.effects.dust(e.x, e.y);
+          if (e.kind === 'cruise') this.effects.liftoff(e.x, e.y);
+          else this.effects.dust(e.x, e.y);
           break;
         }
+        case 'scan':
+          this.scans.push({ x: e.x, y: e.y, r: e.r, until: s.tick + BUILDINGS.satellite.power!.time });
+          break;
         case 'intercept': {
           const u = this.units.get(e.by);
           const x = u ? (u.x + e.x) / 2 : e.x;
@@ -681,7 +718,7 @@ export class WorldView {
       if (this.ghost) this.world?.remove(this.ghost);
       this.ghost = null;
       this.ghostKind = kind;
-      if (kind && kind !== 'trench' && kind !== 'wire') {
+      if (kind && !isLine(kind)) {
         const mat = new MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6 });
         this.ghost = new Mesh(this.geo(`b:${kind}`, () => buildingGeometry(kind)), mat);
         this.world?.add(this.ghost);
@@ -861,14 +898,14 @@ export class WorldView {
     const flying = (u.flags & F_FLYING) !== 0;
     const high = cruiseOf(u.kind);
     const dive = def.flight!.oneWay === true;
-    const quad = u.kind === 'fpv' || u.kind === 'recon';
+    const quad = u.kind === 'fpv' || u.kind === 'recon' || def.flight!.hover === true;
     const goal = !flying ? 0 : (u.flags & F_LANDING) !== 0 ? (dive ? DIVE : Math.min(APPROACH, high)) : high;
     const before = u.alt;
     u.alt += (goal - u.alt) * Math.min(1, dt * (goal === high ? 1.5 : dive && flying ? 4 : 2.6));
     if (!flying && u.alt < 0.02) u.alt = 0;
     u.kick = Math.max(0, u.kick - dt * (u.kind === 'bomber' ? 1.2 : 7));
     // Écart entre le cap voulu et le cap affiché : l'avion s'incline dans le virage.
-    const veer = flying ? cx * u.dy - cz * u.dx : 0;
+    const veer = flying ? (cx * u.dy - cz * u.dx) * (def.flight!.hover ? 0.4 : 1) : 0;
     u.bank += (Math.max(-0.9, Math.min(0.9, veer * 5)) - u.bank) * Math.min(1, dt * 5);
     const climb = dt > 0 ? (u.alt - before) / dt : 0;
     // Un quadricoptère pique du nez pour avancer.
@@ -883,10 +920,16 @@ export class WorldView {
     if (lostLink && Math.random() < dt * 20) this.effects.jammed(x, y + 0.3, z);
     const wobble = lostLink ? Math.sin(shared.uTime.value * 23 + u.id) * 0.4 : 0;
     this.unitModels[u.kind].push(x, y, z, cx, cz, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, 0, 0, 0, u.pitch, u.bank + wobble);
+    if (u.kind === 'cruise') this.effects.jet(x - cx * 0.5, y + 0.16, z - cz * 0.5);
     if (flying && u.hp < 0.5 && Math.random() < dt * 22) this.effects.smoke(x - cx * 0.6, y + 0.4, z - cz * 0.6, true, 0.6);
     const chosen = this.selected.has(u.id);
     if (chosen || this.hovered === u.id) this.ring(x, z, def.radius + 0.25, this.tone(u.owner), chosen ? 1 : 0.6, y + 0.02);
     if (!def.auto && (chosen || this.hovered === u.id || u.hp < 0.999)) this.bar(x, y + HEAD_HEIGHT[u.kind], z, 0.55 + def.radius * 0.7, u.hp, u.owner);
+    // Jauge de carburant de ses propres appareils, au-dessus de la vie.
+    if (chosen && u.owner === this.viewer) {
+      const h = 0.2 * Math.max(1, this.zoom / 32);
+      this.bar(x, y + HEAD_HEIGHT[u.kind] + h, z, 0.55 + def.radius * 0.7, u.fuel, u.owner, u.fuel > 0.25 ? '#f0c65a' : '#e5642f');
+    }
   }
 
   private drawBuildings(dt: number): void {
@@ -897,7 +940,9 @@ export class WorldView {
       const chosen = this.selected.has(b.id);
       const cx = b.tx + def.w / 2;
       const cy = b.ty + def.h / 2;
-      if (b.kind === 'trench' || b.kind === 'wire') {
+      if (isLine(b.kind)) {
+        // Mine ennemie repérée : la case à éviter saute aux yeux.
+        if (b.kind === 'mines' && this.viewer >= 0 && b.owner !== this.viewer && (this.relations?.[b.owner] ?? 'enemy') === 'enemy') this.tile(b.tx, b.ty, '#e5402f');
         if (chosen) this.ring(cx, cy, 0.6, '#f6efda', 1);
         if (b.built < 1 && b.live) this.tile(b.tx, b.ty, '#e8d9b0');
         continue;
@@ -950,10 +995,16 @@ export class WorldView {
     for (const b of this.buildings.values()) if (b.kind === 'trench' && b.built >= 1) dug.add(this.map.idx(b.tx, b.ty));
     for (const t of this.trenches) t.begin();
     this.wires.begin();
+    this.mines.begin();
     for (const b of this.buildings.values()) {
-      if (b.built < 1 || (b.kind !== 'trench' && b.kind !== 'wire')) continue;
+      if (b.built < 1 || !isLine(b.kind)) continue;
       const y = this.terrain.heightAt(b.tx + 0.5, b.ty + 0.5);
       const c = this.teamRgb[b.owner];
+      if (b.kind === 'mines') {
+        const a = (b.id * 2.4) % 6.28;
+        this.mines.push(b.tx + 0.5, y, b.ty + 0.5, Math.cos(a), Math.sin(a), 1, 1, 1, c.r, c.g, c.b, 1);
+        continue;
+      }
       if (b.kind === 'wire') {
         this.wires.push(b.tx + 0.5, y, b.ty + 0.5, 1, 0, 1, 1, 1, c.r, c.g, c.b, 1);
         continue;
@@ -968,6 +1019,7 @@ export class WorldView {
     }
     for (const t of this.trenches) t.end();
     this.wires.end();
+    this.mines.end();
   }
 
   private drawMarks(dt: number): void {
@@ -1018,6 +1070,9 @@ export class WorldView {
       const def = BUILDINGS[b.kind];
       if (def.jam && b.built >= 1) show(b.id, b.owner, b.tx + def.w / 2, b.ty + def.h / 2, def.jam);
     }
+    if (this.aim) this.zone(this.aim.x, this.aim.y, this.aim.r, this.aim.css);
+    this.scans = this.scans.filter((s) => s.until > this.tick);
+    for (const s of this.scans) this.zone(s.x, s.y, s.r, '#d9f2c4');
     if (placing && this.ghost?.visible) this.zone(this.ghost.position.x, this.ghost.position.z, BUILDINGS[this.ghostKind!].jam!, '#8fd8ff');
   }
 
@@ -1061,7 +1116,7 @@ export class WorldView {
   }
 
   /** Barre de vie, ou d'avancement d'un chantier quand owner vaut -1. */
-  private bar(x: number, y: number, z: number, w: number, frac: number, owner: number): void {
+  private bar(x: number, y: number, z: number, w: number, frac: number, owner: number, tint?: string): void {
     if (this.dirty.bars + 2 > 1600) return;
     const h = 0.11 * Math.max(1, this.zoom / 32);
     const e = this.camera.matrixWorld.elements;
@@ -1090,7 +1145,7 @@ export class WorldView {
     const f = Math.min(1, Math.max(0, frac));
     quad(0, w + 0.06, h + 0.06, col('#1a1712'));
     const foreign = owner !== this.viewer && this.viewer >= 0;
-    const css = owner < 0 ? '#e8d9b0' : foreign ? this.tone(owner) : f > 0.6 ? '#8cc152' : f > 0.3 ? '#e0a83a' : '#d8432f';
+    const css = tint ?? (owner < 0 ? '#e8d9b0' : foreign ? this.tone(owner) : f > 0.6 ? '#8cc152' : f > 0.3 ? '#e0a83a' : '#d8432f');
     if (f > 0) quad(-(w * (1 - f)) / 2, w * f, h, col(css));
   }
 
@@ -1105,6 +1160,8 @@ export class WorldView {
         ? this.geo('t:5', () => trenchGeometry(N_E | N_W))
         : kind === 'wire'
           ? this.geo('wire', wireGeometry)
+          : kind === 'mines'
+          ? this.geo('mines', mineGeometry)
           : this.geo(`b:${kind}`, () => buildingGeometry(kind as SolidKind));
     const scene = new Scene();
     const fog = shared.uFog.value;
@@ -1115,7 +1172,8 @@ export class WorldView {
     const t = col(TEAM_COLORS[color % TEAM_COLORS.length].css);
     const a = isUnit ? 0.5 : 0;
     model.begin();
-    if (kind === 'trench' || kind === 'wire') {
+    const line = !isUnit && isLine(kind as BuildingKind);
+    if (line) {
       for (const x of [-1, 0, 1]) model.push(x, 0, 0, 1, 0, 1, 1, 1, t.r, t.g, t.b, 1);
     } else {
       model.push(0, 0, 0, Math.cos(a), Math.sin(a), 1, 1, 1, t.r, t.g, t.b, 1, 0, 0, 0, 0);
@@ -1126,7 +1184,7 @@ export class WorldView {
     scene.add(sun, new HemisphereLight('#dfeaf2', '#8a7a5c', 2.2));
     geometry.computeBoundingBox();
     const box = geometry.boundingBox!;
-    const wide = kind === 'trench' || kind === 'wire' ? 1.35 : Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * (isUnit ? 0.62 : 0.7);
+    const wide = line ? 1.35 : Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * (isUnit ? 0.62 : 0.7);
     const tall = Math.max(0, box.min.y) + box.max.y;
     const half = Math.max(wide, tall * 0.62) * 1.06;
     const cam = new OrthographicCamera(-half, half, half, -half, 0.1, 50);

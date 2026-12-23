@@ -88,12 +88,8 @@ function parked(w: World, u: Unit): void {
     u.hp = 0;
     return;
   }
-  const f = u.def.flight!;
   if (u.rearm > 0) {
-    if (--u.rearm === 0) {
-      u.ammo = f.ammo;
-      u.fuel = f.fuel;
-    }
+    if (--u.rearm === 0 && !refuel(w, u)) u.rearm = 1;
     return;
   }
   if (u.hp < u.def.hp) {
@@ -115,6 +111,25 @@ function parked(w: World, u: Unit): void {
   }
 }
 
+/** Fait le plein et réarme. Faux si le pétrole manque : l'appareil attend au sol. */
+function refuel(w: World, u: Unit): boolean {
+  const f = u.def.flight!;
+  const p = w.players[u.owner];
+  const need = Math.ceil(f.tank * (1 - u.fuel / f.fuel));
+  if (need > 0 && !p.free) {
+    if (p.oil < need) {
+      if (!u.dry) w.noteDry(u);
+      u.dry = true;
+      return false;
+    }
+    p.oil -= need;
+  }
+  u.dry = false;
+  u.ammo = f.ammo;
+  u.fuel = f.fuel;
+  return true;
+}
+
 /** Avion ennemi en vol, visible et proche de l'aérodrome. */
 function nearestRaider(w: World, u: Unit, b: Building): Unit | null {
   let best: Unit | null = null;
@@ -133,9 +148,46 @@ function strikeable(w: World, u: Unit, e: Entity | null): e is Entity {
   return !e.isUnit || canSee(w, u.owner, e);
 }
 
+/** Hélicoptère : vole droit au but et ralentit pour s'arrêter en l'air. */
+function hoverTo(u: Unit, x: number, y: number, stop: number): void {
+  const dx = x - u.x;
+  const dy = y - u.y;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  turnTo(u, x, y, u.def.flight!.turn);
+  if (d <= stop) {
+    u.vx = u.vy = 0;
+    u.ax = u.dx;
+    u.ay = u.dy;
+    return;
+  }
+  // Mal orienté ou presque arrivé, il avance au pas.
+  const facing = (u.dx * dx + u.dy * dy) / d;
+  advance(u, Math.max(0.2, Math.min(1, facing, (d - stop) * 0.6 + 0.15)));
+}
+
+/** Tir en vol stationnaire, chacun à sa place pour ne pas se gêner. */
+function hoverStrike(w: World, u: Unit, e: Entity): void {
+  const wp = u.def.weapon!;
+  const tx = e.isUnit ? e.x : e.cx;
+  const ty = e.isUnit ? e.y : e.cy;
+  const dx = tx - u.x;
+  const dy = ty - u.y;
+  const d = Math.sqrt(dx * dx + dy * dy) || 1;
+  const gap = distToEntity(u, e);
+  if (gap > wp.range * 0.88) {
+    const side = d > wp.range ? (u.stand - 1.5) * 1.5 + ((u.id % 3) - 1) * 0.5 : 0;
+    hoverTo(u, tx - (dy / d) * side, ty + (dx / d) * side, 0);
+  } else hoverTo(u, tx, ty, Infinity);
+  if (u.cooldown > 0 || u.ammo <= 0 || gap > wp.range || u.dx * dx + u.dy * dy < d * 0.9) return;
+  fire(w, u.owner, u.x, u.y, wp, e, u.kind, u.id);
+  u.cooldown = wp.reload;
+  u.ammo--;
+}
+
 /** Passe d'attaque : viser, tirer ou larguer, dépasser, revenir. */
 function strike(w: World, u: Unit, e: Entity): void {
   const f = u.def.flight!;
+  if (f.hover) return hoverStrike(w, u, e);
   const wp = u.def.weapon!;
   const prey = e.isUnit && e.def.flight ? e : null;
   const tx = prey ? prey.x + prey.vx * 5 : e.isUnit ? e.x : e.cx;
@@ -184,6 +236,7 @@ function flyHome(w: World, u: Unit, b: Building): void {
     u.rearm = Math.max(sec(2), Math.round(f.rearm * used));
     return;
   }
+  if (f.hover) return hoverTo(u, x, y, 0.3);
   // Virages serrés et vitesse réduite à l'approche, sinon il tournerait autour de la piste.
   turnTo(u, x, y, f.turn * (d < 2 ? 10 : d < 6 ? 3 : 1));
   advance(u, d < 6 ? 0.65 : 1);
@@ -230,6 +283,7 @@ export function updatePlane(w: World, u: Unit): void {
   }
   if (b) return flyHome(w, u, b);
   // Plus aucune piste : tourner en rond jusqu'à la panne sèche ou un nouvel aérodrome.
+  if (f.hover) return hoverTo(u, u.x, u.y, 1);
   turnTo(u, u.x - u.dy, u.y + u.dx, f.turn * 0.6);
   advance(u);
 }
@@ -246,6 +300,17 @@ function updateKamikaze(w: World, u: Unit): void {
     return;
   }
   const o = u.orders[0];
+  if (o?.k === 'strike') {
+    const d = Math.sqrt((o.x - u.x) ** 2 + (o.y - u.y) ** 2);
+    if (d < u.def.speed) {
+      const drift = u.def.gps && w.jammed(u) ? JAM_DRIFT : 0;
+      detonate(w, u, o.x + w.rng.range(-drift, drift), o.y + w.rng.range(-drift, drift));
+      return;
+    }
+    turnTo(u, o.x, o.y, f.turn * (d < 4 ? 4 : 1));
+    advance(u);
+    return;
+  }
   let e: Entity | null = o?.k === 'attack' ? w.getEntity(o.target) : u.target ? w.getEntity(u.target) : null;
   if (!strikeable(w, u, e)) {
     e = null;
@@ -287,6 +352,11 @@ function patrol(w: World, u: Unit, x: number, y: number): void {
   u.target = e ? e.id : 0;
   if (e) return strike(w, u, e);
   if (away < 2.5 && u.orders.length > 1) nextOrder(w, u);
+  if (f.hover) {
+    // Chacun sa place autour du point surveillé.
+    const spread = (u.stand % 2 === 0 ? -1 : 1) * 0.9;
+    return hoverTo(u, x + spread + ((u.id % 3) - 1) * 0.7, y + (u.stand < 2 ? -0.9 : 0.9), 0.35);
+  }
   // Cercle autour du point : viser à côté plutôt que dessus.
   if (away > 5) turnTo(u, x, y, f.turn);
   else turnTo(u, u.x - u.dy, u.y + u.dx, f.turn * 0.55);

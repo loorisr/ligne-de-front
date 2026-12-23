@@ -32,8 +32,10 @@ describe('mode test', () => {
     build('arsenal');
     w.step([as(0, { t: 'advance', building: hq.id })]);
     expect(w.players[0].age).toBe(2);
-    build('airfield');
-    w.step([as(0, { t: 'advance', building: hq.id })]);
+    for (const kind of ['airfield', 'heliport', 'satellite'] as const) {
+      build(kind);
+      w.step([as(0, { t: 'advance', building: hq.id })]);
+    }
     expect(w.players[0].age).toBe(5);
     const arsenal = w.solid.find((b) => b.kind === 'arsenal' && b.owner === 0)!;
     for (let i = 0; i < 5; i++) w.step([as(0, { t: 'train', building: arsenal.id, kind: 'mbt' })]);

@@ -101,7 +101,7 @@ export class Minimap {
     const css = config.players.map((p) => TEAM_COLORS[p.color % TEAM_COLORS.length].css);
     for (const b of view.buildings.values()) {
       const def = BUILDINGS[b.kind];
-      g.fillStyle = b.kind === 'wire' ? '#5c564a' : css[b.owner];
+      g.fillStyle = b.kind === 'wire' ? '#5c564a' : b.kind === 'mines' ? '#8a3a26' : css[b.owner];
       const grow = def.passable ? 0 : 0.5;
       g.fillRect(b.tx - grow, b.ty - grow, def.w + grow * 2, def.h + grow * 2);
     }

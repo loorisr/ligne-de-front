@@ -40,23 +40,23 @@ function droneRaid(guards: UnitKind[], fiber = false): { hits: number; launched:
 }
 
 describe('âge moderne', () => {
-  it("suit la Guerre mécanisée et rééquipe l'infanterie", () => {
-    expect(AGE_PATH).toEqual([1, 2, 5]);
-    expect(nextAge(2)).toBe(5);
+  it("suit la Guerre de précision et rééquipe l'infanterie", () => {
+    expect(AGE_PATH).toEqual([1, 2, 3, 4, 5]);
+    expect(nextAge(4)).toBe(5);
     expect(nextAge(5)).toBeNull();
-    const w = arena(7, [2, 5]);
+    const w = arena(7, [4, 5]);
     rich(w);
     const hq = w.solid.find((b) => b.owner === 0 && b.kind === 'hq')!;
-    const troops = (['soldier', 'lmg', 'bazooka', 'medium'] as const).map((k, i) => put(w, 0, k, 40 + i, 40));
+    const troops = (['ranger', 'gpmg', 'atgm', 'tank90'] as const).map((k, i) => put(w, 0, k, 40 + i, 40));
     w.step([as(0, { t: 'advance', building: hq.id })]);
     expect(hq.research).toBe(0);
-    built(w, 0, 'airfield', 30, 30);
+    built(w, 0, 'satellite', 30, 30);
     const pop = w.players[0].pop;
     w.step([as(0, { t: 'advance', building: hq.id })]);
     expect(hq.research).toBeGreaterThan(0);
     run(w, AGE_UP[5]!.time + 2);
     expect(w.players[0].age).toBe(5);
-    expect(troops.map((u) => u.kind)).toEqual(['trooper', 'support', 'atgm', 'medium']);
+    expect(troops.map((u) => u.kind)).toEqual(['trooper', 'support', 'atgm', 'tank90']);
     expect(w.players[0].pop).toBe(pop);
   });
 
@@ -70,9 +70,9 @@ describe('âge moderne', () => {
   it('une partie peut commencer directement avec les drones', () => {
     const w = newWorld(3, [null, null], [5, 5]);
     expect(w.units.filter((u) => u.owner === 0 && u.kind === 'trooper').length).toBe(3);
-    expect(trainable('barracks', 5)).toEqual(['trooper', 'support', 'atgm', 'operator']);
+    expect(trainable('barracks', 5)).toEqual(['trooper', 'support', 'atgm', 'operator', 'manpads', 'sniper']);
     expect(trainable('dronepad', 5)).toEqual(['recon', 'kamikaze']);
-    expect(trainable('airfield', 5)).toEqual(['jet', 'male']);
+    expect(trainable('airfield', 5)).toEqual(['jet', 'stealth', 'male']);
   });
 
   it('les anciennes parties ne donnent pas accès aux drones', () => {

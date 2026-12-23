@@ -1,5 +1,4 @@
 import {
-  AGE_PATH,
   AGE_UP,
   BUILDINGS,
   HOSPITAL_HEAL_TICKS,
@@ -31,7 +30,7 @@ import { canHit, landShells, updatePillbox, type Shell } from './combat';
 import { Diplomacy } from './diplomacy';
 import { Building, Unit, type Entity, type Order } from './entities';
 import { FlowFields } from './flowfield';
-import { generateMap, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, type GameMap, type SteelNode } from './map';
+import { generateMap, OVERLAY_MINE, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, type GameMap, type SteelNode } from './map';
 import { Grid, moveUnits, resetPath } from './movement';
 import { canPlace, nearestNode, updateUnit } from './orders';
 import { Rng } from './rng';
@@ -78,6 +77,15 @@ export interface Player {
   free: boolean;
 }
 
+/** Zone découverte par un satellite, jusqu'au tic indiqué. */
+export interface Scan {
+  owner: PlayerId;
+  x: number;
+  y: number;
+  r: number;
+  until: number;
+}
+
 /**
  * État complet d'une partie. `step` avance d'un tic à partir des ordres reçus :
  * mêmes graine et mêmes ordres donnent toujours la même partie.
@@ -94,6 +102,7 @@ export class World {
   /** Bâtiments hors tranchées et barbelés. */
   solid: Building[] = [];
   shells: Shell[] = [];
+  scans: Scan[] = [];
   events: SimEvent[] = [];
   readonly grid: Grid;
   readonly fields: FlowFields;
@@ -106,13 +115,18 @@ export class World {
   /** Brouilleurs en service, tous camps confondus. */
   readonly jammers: { owner: PlayerId; x: number; y: number; r: number }[] = [];
 
+  /** Lus aussi par la sauvegarde. */
+  nextId: number;
+  readonly brains: AiBrain[] = [];
   private entities = new Map<EntityId, Entity>();
   private nodes = new Map<EntityId, SteelNode>();
-  private nextId: number;
-  private brains: AiBrain[] = [];
   private pathsDirty = false;
 
-  constructor(readonly config: GameConfig) {
+  /** `bare` : sans bases ni unités, pour y replacer celles d'une sauvegarde. */
+  constructor(
+    readonly config: GameConfig,
+    bare = false,
+  ) {
     this.map = generateMap(config.seed, config.size, config.players.length);
     this.rng = new Rng(config.seed);
     this.grid = new Grid(config.size);
@@ -125,8 +139,8 @@ export class World {
       id,
       setup,
       age,
-      steel: START_STEEL + AGE_PATH.indexOf(age) * LATE_START.steel,
-      oil: START_OIL + AGE_PATH.indexOf(age) * LATE_START.oil,
+      steel: START_STEEL + LATE_START[age].steel,
+      oil: START_OIL + LATE_START[age].oil,
       men: MEN_START,
       pop: 0,
       defeated: false,
@@ -139,6 +153,7 @@ export class World {
     }));
     for (const p of this.players) if (p.free) p.steel = p.oil = 99999;
     this.diplomacy = new Diplomacy(this);
+    if (bare) return;
     if (config.stress) this.setupStress(config.stress);
     else this.setupBases();
     this.grid.rebuild(this.units);
@@ -164,7 +179,7 @@ export class World {
       for (let i = 0; i < 3; i++) {
         const near = 2 + i * 0.8;
         const far = 3 - i * 0.8;
-        this.spawn(p.id, p.age === 1 ? 'rifle' : p.age === 2 ? 'soldier' : 'trooper', bx + tx * (tx === ty ? near : far), by + ty * (tx === ty ? far : near));
+        this.spawn(p.id, FOOT[p.age], bx + tx * (tx === ty ? near : far), by + ty * (tx === ty ? far : near));
       }
       if (p.setup.ai) this.brains.push(new AiBrain(p.id, p.setup.ai, this.config));
     }
@@ -182,12 +197,7 @@ export class World {
   /** `ahead` : fraction du chemin déjà parcourue vers l'adversaire. */
   private spawnStressUnit(owner: PlayerId, ahead = 0): void {
     const { age } = this.players[owner];
-    const mix: UnitKind[] =
-      age === 1
-        ? ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank']
-        : age === 2
-          ? ['soldier', 'soldier', 'soldier', 'lmg', 'bazooka', 'car', 'howitzer', 'medium']
-          : ['trooper', 'trooper', 'support', 'atgm', 'operator', 'operator', 'robot', 'robot', 'ifv', 'mbt', 'spg', 'aav'];
+    const mix = STRESS_MIX[age];
     const kind = mix[this.rng.int(mix.length)];
     const s = this.map.starts[owner];
     const e = this.map.starts[(owner + 1) % this.players.length];
@@ -209,8 +219,7 @@ export class World {
     const d = Math.sqrt(dx * dx + dy * dy) || 1;
     u.dx = u.ax = dx / d;
     u.dy = u.ay = dy / d;
-    this.units.push(u);
-    this.entities.set(u.id, u);
+    this.adopt(u);
     this.players[owner].pop += u.def.pop;
     return u;
   }
@@ -222,23 +231,41 @@ export class World {
       b.hp = b.def.hp;
       b.progress = b.def.buildTime;
     }
-    this.buildings.push(b);
-    this.entities.set(b.id, b);
-    if (b.def.passable) {
-      this.map.overlayId[this.map.idx(tx, ty)] = b.id;
-      if (done) this.setOverlay(b);
-    } else {
-      this.solid.push(b);
-      for (let y = ty; y < ty + b.def.h; y++) {
-        for (let x = tx; x < tx + b.def.w; x++) this.map.occupied[this.map.idx(x, y)] = b.id;
-      }
-      this.map.version++;
-    }
+    this.adopt(b);
     return b;
   }
 
+  /** Inscrit une unité ou un bâtiment déjà construit dans les registres et sur la carte. */
+  adopt(e: Entity): void {
+    this.entities.set(e.id, e);
+    if (e.isUnit) {
+      this.units.push(e);
+      return;
+    }
+    this.buildings.push(e);
+    if (e.def.passable) {
+      this.map.overlayId[this.map.idx(e.tx, e.ty)] = e.id;
+      if (e.done) this.setOverlay(e);
+    } else {
+      this.solid.push(e);
+      for (let y = e.ty; y < e.ty + e.def.h; y++) {
+        for (let x = e.tx; x < e.tx + e.def.w; x++) this.map.occupied[this.map.idx(x, y)] = e.id;
+      }
+      this.map.version++;
+    }
+  }
+
+  /** Remet à neuf tout ce qui se recalcule. Voir saveWorld. */
+  settle(): void {
+    this.pathsDirty = false;
+    this.map.version++;
+    this.fields.clear();
+    this.grid.rebuild(this.units);
+    if (this.maxAge > 2) this.updateJammers();
+  }
+
   private setOverlay(b: Building): void {
-    this.map.overlay[this.map.idx(b.tx, b.ty)] = b.kind === 'trench' ? OVERLAY_TRENCH : OVERLAY_WIRE;
+    this.map.overlay[this.map.idx(b.tx, b.ty)] = b.kind === 'trench' ? OVERLAY_TRENCH : b.kind === 'mines' ? OVERLAY_MINE : OVERLAY_WIRE;
     this.pathsDirty = true;
   }
 
@@ -447,6 +474,12 @@ export class World {
         b.hp = 0;
         break;
       }
+      case 'disband':
+        for (const u of this.ownUnits(player, cmd.units)) u.hp = 0;
+        break;
+      case 'power':
+        this.cmdPower(p, cmd);
+        break;
       case 'diplo':
       case 'gift':
       case 'signal':
@@ -625,6 +658,35 @@ export class World {
     b.research = p.free ? up.time : 1;
   }
 
+  /** Satellite ou missile de croisière, sur un point déjà exploré. */
+  private cmdPower(p: Player, cmd: Extract<Command, { t: 'power' }>): void {
+    const b = this.getBuilding(cmd.building);
+    const pw = b?.def.power;
+    if (!b || !pw || b.owner !== p.id || !b.done || !Number.isFinite(cmd.x) || !Number.isFinite(cmd.y)) return;
+    if (b.charge > 0) return this.notice(p.id, 'notReady');
+    const S = this.map.size;
+    const x = Math.min(Math.max(cmd.x, 0.5), S - 0.5);
+    const y = Math.min(Math.max(cmd.y, 0.5), S - 0.5);
+    if (pw.kind === 'strike' && p.vis[this.map.idx(Math.floor(x), Math.floor(y))] === 0) return this.notice(p.id, 'badPlace');
+    const lack = this.canAfford(p, pw.cost);
+    if (lack) return this.notice(p.id, lack);
+    this.pay(p, pw.cost, 1);
+    b.charge = p.free ? sec(1) : pw.cooldown;
+    if (pw.kind === 'scan') {
+      this.scans.push({ owner: p.id, x, y, r: pw.radius, until: this.tick + pw.time });
+      this.emit({ t: 'scan', x, y, r: pw.radius, owner: p.id });
+      return;
+    }
+    const u = this.spawn(p.id, 'cruise', b.cx, b.cy);
+    const dx = x - u.x;
+    const dy = y - u.y;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    u.dx = u.ax = dx / d;
+    u.dy = u.ay = dy / d;
+    u.orders.push({ k: 'strike', x, y });
+    this.emit({ t: 'launch', from: b.id, kind: 'cruise', x: b.cx, y: b.cy, owner: p.id });
+  }
+
   /** Conditions du prochain âge, même s'il est au-delà de la limite de la partie. */
   nextUp(p: Player): AgeUp | null {
     const next = nextAge(p.age);
@@ -671,6 +733,7 @@ export class World {
     this.grid.rebuild(this.units);
     if (this.maxAge > 2) this.updateJammers();
     landShells(this);
+    if (this.scans.length > 0) this.scans = this.scans.filter((s) => s.until > this.tick);
     for (const b of this.buildings) b.builders = 0;
     // Sens de parcours alterné : aucun joueur ne tire systématiquement en premier.
     const n = this.units.length;
@@ -708,11 +771,20 @@ export class World {
     this.notice(u.owner, 'jammed', u.x, u.y);
   }
 
+  /** Prévient que des appareils restent cloués au sol, faute de pétrole. */
+  noteDry(u: Unit): void {
+    const p = this.players[u.owner];
+    if (this.tick - (p.lastNotice.noFuel ?? -9999) < sec(30)) return;
+    p.lastNotice.noFuel = this.tick;
+    this.notice(u.owner, 'noFuel', u.x, u.y);
+  }
+
   private updateEconomy(): void {
     for (const p of this.players) if (this.tick % MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
     for (const b of this.solid) {
       if (!b.done || b.hp <= 0) continue;
       const p = this.players[b.owner];
+      if (b.charge > 0) b.charge--;
       if (b.kind === 'derrick') {
         if ((this.tick + b.id) % OIL_TICKS[p.age] === 0) p.oil++;
       } else if (b.kind === 'hq') {
@@ -799,6 +871,8 @@ export class World {
 
   onBuilt(b: Building): void {
     this.players[b.owner].stats.built++;
+    // Un pouvoir neuf se prépare d'abord.
+    if (b.def.power && !this.players[b.owner].free) b.charge = b.def.power.cooldown >> 1;
     if (b.def.passable) this.setOverlay(b);
     else this.notice(b.owner, 'built', b.cx, b.cy, b.kind);
   }
@@ -928,6 +1002,7 @@ export class World {
       mix(b.id);
       mix(b.hp);
       mix(b.progress);
+      if (b.def.power) mix(b.charge);
     }
     return h >>> 0;
   }
@@ -936,7 +1011,35 @@ export class World {
 /** Bâtiments à détruire pour vaincre un camp. */
 const BASTIONS: BuildingKind[] = ['hq', 'barracks', 'arsenal'];
 
+/** Fantassin de base de chaque âge. */
+const FOOT: Record<AgeId, UnitKind> = { 1: 'rifle', 2: 'soldier', 3: 'assault', 4: 'ranger', 5: 'trooper' };
+
+/** Composition des armées du test de charge. */
+const STRESS_MIX: Record<AgeId, UnitKind[]> = {
+  1: ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank'],
+  2: ['soldier', 'soldier', 'soldier', 'lmg', 'bazooka', 'car', 'howitzer', 'medium'],
+  3: ['assault', 'assault', 'assault', 'gpmg', 'rpg', 'apc', 'tank60', 'tank60', 'rockets', 'aav'],
+  4: ['ranger', 'ranger', 'gpmg', 'atgm', 'sniper', 'ifv', 'tank90', 'tank90', 'spg', 'rockets'],
+  5: ['trooper', 'trooper', 'support', 'atgm', 'operator', 'operator', 'robot', 'robot', 'ifv', 'mbt', 'spg', 'aav'],
+};
+
 const RANK: Record<UnitKind, number> = {
+  tank60: 0,
+  tank90: 0,
+  apc: 1,
+  assault: 2,
+  ranger: 2,
+  gpmg: 3,
+  rpg: 3,
+  manpads: 4,
+  sniper: 5,
+  rockets: 5,
+  heli: 6,
+  gunship: 6,
+  mig: 6,
+  striker: 6,
+  stealth: 6,
+  cruise: 6,
   heavy: 0,
   tank: 0,
   medium: 0,

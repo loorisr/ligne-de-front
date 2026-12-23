@@ -1,7 +1,7 @@
 /** Tous les sons sont synthétisés : aucun fichier à charger. */
-type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
+type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'salvo' | 'cruise' | 'rotor' | 'scan' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
 
-const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
+const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, salvo: 0.06, rotor: 0.2, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -106,6 +106,24 @@ export class Audio {
       case 'missile':
         this.burst(700 * r, 0.8, 0.75, 0.5 * vol, pan, 'bandpass', 3400);
         this.burst(260 * r, 0.6, 0.25, 0.45 * vol, pan, 'lowpass', 80);
+        break;
+      case 'salvo':
+        // Départs en rafale : sifflement qui monte, sans détonation.
+        this.burst(620 * r, 1.1, 0.42, 0.42 * vol, pan, 'bandpass', 3000);
+        this.burst(210 * r, 0.6, 0.12, 0.25 * vol, pan, 'lowpass', 80);
+        break;
+      case 'cruise':
+        this.burst(180 * r, 0.5, 1.3, 0.85 * vol, pan, 'lowpass', 900);
+        this.burst(900 * r, 0.8, 1.5, 0.3 * vol, pan, 'bandpass', 2600);
+        this.tone(60, 34, 1, 0.4 * vol, 'sine', 0, pan);
+        break;
+      case 'rotor':
+        // Battement des pales, deux coups par appel.
+        for (const at of [0, 0.105]) this.tone(74 * r, 48, 0.075, 0.24 * vol, 'triangle', at, pan);
+        this.burst(420 * r, 0.7, 0.2, 0.07 * vol, pan, 'bandpass', 300);
+        break;
+      case 'scan':
+        [1180, 1480, 1180].forEach((f, i) => this.tone(f, f, 0.09, 0.1, 'sine', i * 0.13));
         break;
       case 'drone':
         // Quatre moteurs légèrement désaccordés.

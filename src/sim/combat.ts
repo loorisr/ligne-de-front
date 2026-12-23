@@ -100,7 +100,7 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
       ty += w.rng.range(-s, s);
     }
     w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: 0 });
-    w.emit({ t: 'shell', x: sx, y: sy, tx, ty, ticks, heavy: wp.type === 'shell', rocket: wp.type === 'rocket', owner });
+    w.emit({ t: 'shell', from: id, x: sx, y: sy, tx, ty, ticks, heavy: wp.type === 'shell', rocket: wp.type === 'rocket' || wp.type === 'salvo', owner });
     w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner, air });
     return;
   }
@@ -122,7 +122,7 @@ function launch(w: World, kind: UnitKind, x: number, y: number, dx: number, dy: 
   u.dy = u.ay = dy;
   u.fiber = pilot.fiber;
   u.orders.push({ k: 'attack', target: e.id });
-  w.emit({ t: 'launch', from: by, x, y, owner: pilot.owner });
+  w.emit({ t: 'launch', from: by, kind, x, y, owner: pilot.owner });
 }
 
 /** Explosion immédiate d'un drone kamikaze. */
@@ -225,6 +225,10 @@ export function engage(w: World, u: Unit, e: Entity, chase: boolean): boolean {
     } else if (u.cooldown <= 0) {
       fire(w, u.owner, u.x, u.y, wp, e, u.kind, u.id);
       u.cooldown = wp.reload;
+      if (wp.burst && ++u.shots >= wp.burst.n) {
+        u.shots = 0;
+        u.cooldown = wp.burst.pause;
+      }
     }
     return true;
   }

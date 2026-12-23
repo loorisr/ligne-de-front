@@ -1,4 +1,5 @@
 import { TPS } from '../sim/data';
+import { loadWorld, saveWorld, type WorldSave } from '../sim/save';
 import { SPECTATOR, takeSnapshot, type Snapshot } from '../sim/snapshot';
 import type { Command, GameConfig, PlayerCommand, PlayerId } from '../sim/types';
 import { World } from '../sim/world';
@@ -9,8 +10,17 @@ import { World } from '../sim/world';
  */
 export const COMMAND_DELAY = 2;
 
+/** Partie enregistrée : l'état du moteur et les ordres donnés mais pas encore exécutés. */
+export interface HostSave {
+  world: WorldSave;
+  pending: [tick: number, commands: PlayerCommand[]][];
+}
+
+export type FromHost = { type: 'snap'; snap: Snapshot } | { type: 'save'; id: number; save: HostSave };
+
 export type ToHost =
-  | { type: 'start'; config: GameConfig; viewer: PlayerId }
+  | { type: 'start'; config: GameConfig; viewer: PlayerId; from?: HostSave }
+  | { type: 'save'; id: number }
   | { type: 'cmd'; cmd: Command }
   | { type: 'speed'; value: number }
   | { type: 'pause'; value: boolean }
@@ -31,10 +41,16 @@ export class Runner {
   constructor(
     config: GameConfig,
     private viewer: PlayerId,
-    private publish: (s: Snapshot) => void,
+    private reply: (m: FromHost) => void,
+    from?: HostSave,
   ) {
-    this.world = new World(config);
+    this.world = from ? loadWorld(from.world) : new World(config);
+    for (const [tick, cmds] of from?.pending ?? []) this.schedule.set(tick, cmds);
     this.publish(takeSnapshot(this.world, viewer, true));
+  }
+
+  private publish(snap: Snapshot): void {
+    this.reply({ type: 'snap', snap });
   }
 
   receive(m: ToHost): void {
@@ -44,6 +60,8 @@ export class Runner {
       const list = this.schedule.get(at) ?? [];
       list.push({ player: this.viewer, cmd: m.cmd });
       this.schedule.set(at, list);
+    } else if (m.type === 'save') {
+      this.reply({ type: 'save', id: m.id, save: { world: saveWorld(this.world), pending: [...this.schedule] } });
     } else if (m.type === 'speed') {
       this.speed = m.value;
     } else if (m.type === 'pause') {

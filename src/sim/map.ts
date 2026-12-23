@@ -10,6 +10,7 @@ export const RUIN = 4;
 export const OVERLAY_NONE = 0;
 export const OVERLAY_TRENCH = 1;
 export const OVERLAY_WIRE = 2;
+export const OVERLAY_MINE = 3;
 
 export interface SteelNode {
   id: number;

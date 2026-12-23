@@ -4,7 +4,7 @@ import type { BuildingView, UnitView } from '../render/view';
 import type { Game } from './game';
 import { GRID, learnKey } from './keys';
 
-export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | null;
+export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | null;
 
 const EDGE = 7;
 
@@ -54,6 +54,8 @@ export class Input {
       if (this.mode?.t === 'signal' && e.type === 'pointerdown') {
         if (e.button !== 2) game.signalAt(p.x, p.y);
         this.setMode(null);
+      } else if (this.mode?.t === 'power' && e.type === 'pointerdown') {
+        if (e.button === 2 || game.usePower(this.mode.building, this.mode.kind, p.x, p.y)) this.setMode(null);
       } else if (e.button === 2 || (this.mode?.t === 'attack' && e.type === 'pointerdown')) {
         game.orderMove(p.x, p.y, this.mode?.t === 'attack', e.shiftKey);
         this.setMode(null);
@@ -71,6 +73,15 @@ export class Input {
     mini.addEventListener('pointerup', () => (steering = false));
   }
 
+  /** Groupes de Ctrl + chiffre, pour la sauvegarde. */
+  get squads(): [string, number[]][] {
+    return [...this.groups];
+  }
+
+  set squads(list: [string, number[]][]) {
+    this.groups = new Map(list);
+  }
+
   reset(): void {
     this.groups.clear();
     this.cancelDrag();
@@ -81,12 +92,17 @@ export class Input {
     this.mode = m;
     this.lineFrom = null;
     this.game.view.canvas.classList.toggle('aim', m !== null);
+    this.game.view.aim = null;
     if (!m) this.game.view.setGhost(null, []);
     this.game.hud.mode(
       m === null
         ? null
         : m.t === 'signal'
           ? 'Cible pour tes alliés : clique sur la carte ou la mini-carte (clic droit pour annuler)'
+          : m.t === 'power'
+          ? m.kind === 'satellite'
+            ? 'Satellite : clique sur la zone à photographier, sur la carte ou la mini-carte (clic droit pour annuler)'
+            : 'Missile de croisière : clique sur la cible, sur la carte ou la mini-carte (clic droit pour annuler)'
           : m.t === 'attack'
           ? this.game.airOnly()
             ? 'Clique sur la cible à frapper, ou sur un point à surveiller (clic droit pour annuler)'
@@ -154,6 +170,11 @@ export class Input {
       const p = this.game.view.pick(px, py);
       if (p) this.game.signalAt(p.x, p.y);
       this.setMode(null);
+      return;
+    }
+    if (m.t === 'power') {
+      const p = this.game.view.pick(px, py);
+      if (p && this.game.usePower(m.building, m.kind, p.x, p.y)) this.setMode(null);
       return;
     }
     if (BUILDINGS[m.kind].line) {
@@ -345,6 +366,11 @@ export class Input {
       }
       return;
     }
+    if (e.code === 'KeyS' && (e.ctrlKey || e.metaKey) && !e.altKey) {
+      e.preventDefault();
+      if (!e.repeat) game.onQuickSave();
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
     const slot = GRID.indexOf(e.code);
     if (slot >= 0) {
@@ -382,7 +408,8 @@ export class Input {
         game.togglePerf();
         break;
       case 'Delete':
-        game.demolish();
+      case 'Backspace':
+        game.dismiss();
         break;
       case 'KeyP':
       case 'Pause':
@@ -420,6 +447,11 @@ export class Input {
         const n = tiles.filter((t) => t.ok).length;
         this.game.hud.mode(`${BUILDINGS[this.mode.kind].name} : ${n} case${n > 1 ? 's' : ''}, ${n * BUILDINGS[this.mode.kind].cost.steel} acier`);
       }
+    }
+    if (this.mode?.t === 'power') {
+      const p = this.mouse.overView && this.mouse.inside ? view.pick(this.mouse.x, this.mouse.y) : null;
+      const scan = this.mode.kind === 'satellite';
+      view.aim = p && { ...p, r: scan ? BUILDINGS.satellite.power!.radius : UNITS.cruise.weapon!.splash, css: scan ? '#d9f2c4' : '#ff6a55' };
     }
     if (this.mouse.overView && this.mouse.inside && !this.drag?.box && !this.pan) {
       view.hovered = this.game.hitAt(this.mouse.x, this.mouse.y)?.id ?? 0;
