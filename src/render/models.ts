@@ -1,0 +1,504 @@
+import type { BufferGeometry } from 'three';
+import type { BuildingKind, UnitKind } from '../sim/data';
+import { ModelBuilder, PART } from './builder';
+
+// Teintes tirées des uniformes et du matériel de 1914-1918.
+const COAT = '#ffffff';
+const LEATHER = '#5b4028';
+const BOOT = '#33261a';
+const SKIN = '#d8a57f';
+const STEEL = '#4c5358';
+const DARK = '#2e3235';
+const WOOD = '#8a6440';
+const PLANK = '#a5804f';
+const STONE = '#c9bb9a';
+const BRICK = '#9a5a41';
+const SLATE = '#59636c';
+const SAND = '#c3ad7c';
+const CONCRETE = '#a7a496';
+const CANVAS = '#d9cfb2';
+
+function soldier(b: ModelBuilder, x: number, z: number, opts: { rifle?: boolean; hat?: 'helmet' | 'cap'; crouch?: number; scale?: number } = {}): void {
+  const c = opts.crouch ?? 0;
+  const leg = 0.3 - c * 0.14;
+  b.box(0.12, leg, 0.12, x, 0, z - 0.09, BOOT, { part: PART.legA, pivot: [x, leg, z - 0.09] });
+  b.box(0.12, leg, 0.12, x, 0, z + 0.09, BOOT, { part: PART.legB, pivot: [x, leg, z + 0.09] });
+  b.box(0.23, 0.16, 0.32, x, leg - 0.05, z, COAT, { team: 0.85 });
+  b.box(0.2, 0.26, 0.29, x + c * 0.05, leg + 0.09, z, COAT, { team: 0.95, rz: -c * 0.35 });
+  b.box(0.215, 0.045, 0.305, x, leg + 0.08, z, LEATHER);
+  const hy = leg + 0.36 - c * 0.03;
+  const hx = x + c * 0.1;
+  b.box(0.14, 0.14, 0.14, hx + 0.01, hy, z, SKIN);
+  if (opts.hat === 'cap') {
+    b.cyl(0.1, 0.1, 0.09, 7, hx, hy + 0.11, z, COAT, { team: 0.9 });
+    b.box(0.09, 0.02, 0.14, hx + 0.11, hy + 0.11, z, DARK);
+  } else {
+    b.cyl(0.15, 0.16, 0.03, 8, hx, hy + 0.09, z, STEEL, { team: 0.55 });
+    b.cyl(0.07, 0.12, 0.09, 8, hx, hy + 0.11, z, STEEL, { team: 0.55 });
+    b.box(0.18, 0.05, 0.03, hx, hy + 0.17, z, STEEL, { team: 0.45 });
+  }
+  b.box(0.12, 0.2, 0.22, x - 0.17, leg + 0.1, z, LEATHER);
+  if (opts.rifle) {
+    b.box(0.26, 0.08, 0.08, x + 0.12, leg + 0.2, z - 0.14, COAT, { team: 0.9, rz: 0.15 });
+    b.box(0.2, 0.08, 0.08, x + 0.14, leg + 0.18, z + 0.13, COAT, { team: 0.9, rz: 0.1, ry: 0.4 });
+    b.box(0.46, 0.045, 0.04, x + 0.24, leg + 0.24, z - 0.05, WOOD, { rz: 0.08 });
+    b.box(0.3, 0.025, 0.025, x + 0.58, leg + 0.29, z - 0.05, DARK, { rz: 0.08 });
+  }
+}
+
+function sandbags(b: ModelBuilder, x: number, z: number, n: number, alongX: boolean, rows = 2): void {
+  for (let r = 0; r < rows; r++) {
+    for (let i = 0; i < n - (r % 2); i++) {
+      const off = (i - (n - 1 - (r % 2)) / 2) * 0.26;
+      const w = 0.25;
+      if (alongX) b.box(w, 0.12, 0.16, x + off, r * 0.11, z, SAND);
+      else b.box(0.16, 0.12, w, x, r * 0.11, z + off, SAND);
+    }
+  }
+}
+
+const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
+  worker(b) {
+    soldier(b, 0, 0, { hat: 'cap' });
+    const pivot: [number, number, number] = [0.05, 0.55, -0.16];
+    b.box(0.26, 0.07, 0.07, 0.14, 0.5, -0.16, COAT, { team: 0.7, part: PART.tool, pivot });
+    b.box(0.5, 0.04, 0.04, 0.4, 0.52, -0.16, WOOD, { part: PART.tool, pivot });
+    b.box(0.06, 0.34, 0.05, 0.62, 0.37, -0.16, STEEL, { part: PART.tool, pivot });
+    b.box(0.2, 0.18, 0.3, -0.24, 0.42, 0, '#8c4f2f', { part: PART.cargo, pivot: [-0.2, 0.42, 0] });
+  },
+  rifle(b) {
+    soldier(b, 0, 0, { rifle: true });
+  },
+  mg(b) {
+    soldier(b, -0.28, 0.02, { crouch: 1 });
+    soldier(b, -0.1, 0.34, { crouch: 1 });
+    b.box(0.05, 0.3, 0.05, 0.2, 0, -0.02, DARK, { rz: 0.35 });
+    b.box(0.05, 0.3, 0.05, 0.34, 0, 0.14, DARK, { rx: 0.35, rz: -0.25 });
+    b.box(0.05, 0.3, 0.05, 0.34, 0, -0.18, DARK, { rx: -0.35, rz: -0.25 });
+    b.box(0.3, 0.11, 0.1, 0.24, 0.29, -0.02, '#6a5a38', { part: PART.recoil });
+    b.tube(0.05, 0.3, 7, 0.5, 0.35, -0.02, STEEL, { part: PART.recoil });
+    b.tube(0.022, 0.2, 5, 0.72, 0.35, -0.02, DARK, { part: PART.recoil });
+    b.box(0.14, 0.1, 0.12, 0.22, 0.24, 0.13, '#59683b');
+  },
+  cavalry(b) {
+    const H = '#6d4526';
+    const M = '#3c2717';
+    for (const [x, z, p] of [
+      [0.32, -0.12, PART.legA],
+      [0.32, 0.12, PART.legB],
+      [-0.32, -0.12, PART.legB],
+      [-0.32, 0.12, PART.legA],
+    ] as const) {
+      b.box(0.09, 0.4, 0.09, x, 0, z, M, { part: p, pivot: [x, 0.42, z] });
+    }
+    b.box(0.86, 0.32, 0.32, 0, 0.38, 0, H);
+    b.box(0.24, 0.46, 0.18, 0.46, 0.52, 0, H, { rz: -0.55 });
+    b.box(0.34, 0.16, 0.15, 0.68, 0.86, 0, H, { rz: -0.35 });
+    b.box(0.08, 0.4, 0.06, 0.4, 0.66, 0, M, { rz: -0.55 });
+    b.box(0.08, 0.36, 0.1, -0.48, 0.3, 0, M, { rz: 0.25 });
+    b.box(0.4, 0.05, 0.36, -0.04, 0.69, 0, COAT, { team: 1 });
+    // Cavalier
+    b.box(0.14, 0.26, 0.09, 0.04, 0.5, -0.2, BOOT);
+    b.box(0.14, 0.26, 0.09, 0.04, 0.5, 0.2, BOOT);
+    b.box(0.2, 0.32, 0.28, -0.04, 0.72, 0, COAT, { team: 0.95 });
+    b.box(0.14, 0.14, 0.14, -0.02, 1.04, 0, SKIN);
+    b.cyl(0.14, 0.15, 0.03, 8, -0.03, 1.13, 0, STEEL, { team: 0.55 });
+    b.cyl(0.06, 0.12, 0.09, 8, -0.03, 1.15, 0, STEEL, { team: 0.55 });
+    // Lance et fanion
+    b.cyl(0.018, 0.018, 1.5, 5, 0.12, 0.35, -0.27, WOOD, { rz: -0.12 });
+    b.box(0.26, 0.15, 0.02, 0.05, 1.6, -0.27, COAT, { team: 1, part: PART.flag, pivot: [0.2, 1.67, -0.27] });
+  },
+  gun(b) {
+    const G = '#7c8a86';
+    b.wheel(0.3, 0.07, 10, 0, 0.3, -0.34, WOOD);
+    b.wheel(0.3, 0.07, 10, 0, 0.3, 0.34, WOOD);
+    b.wheel(0.09, 0.1, 6, 0, 0.3, -0.34, DARK);
+    b.wheel(0.09, 0.1, 6, 0, 0.3, 0.34, DARK);
+    b.tube(0.035, 0.7, 5, 0, 0.3, 0, DARK, { ry: Math.PI / 2 });
+    b.box(0.05, 0.46, 0.62, 0.12, 0.22, 0, G, { team: 0.55, rz: 0.12 });
+    b.box(0.9, 0.09, 0.14, -0.5, 0.12, 0, G, { rz: 0.24 });
+    b.box(0.16, 0.14, 0.24, -0.96, 0, 0, DARK);
+    b.box(0.4, 0.12, 0.14, 0, 0.37, 0, G, { rz: 0.16 });
+    b.tube(0.055, 0.95, 8, 0.42, 0.52, 0, STEEL, { rz: 0.16, part: PART.recoil });
+    b.tube(0.075, 0.12, 8, 0.86, 0.59, 0, DARK, { rz: 0.16, part: PART.recoil });
+    soldier(b, -0.42, -0.42, { crouch: 0.6 });
+    soldier(b, -0.5, 0.42, { crouch: 0.6 });
+  },
+  tank(b) {
+    const G = '#77734b';
+    const O = '#a08447';
+    for (const z of [-0.42, 0.42]) {
+      b.prism(
+        [
+          [-0.72, 0.1],
+          [-0.55, 0],
+          [0.6, 0],
+          [0.86, 0.22],
+          [0.86, 0.42],
+          [0.7, 0.54],
+          [-0.6, 0.4],
+          [-0.74, 0.28],
+        ],
+        0.17,
+        0,
+        0,
+        z,
+        DARK,
+      );
+      b.box(1.1, 0.12, 0.19, 0.06, 0.18, z, G, { rz: 0.05 });
+      b.wheel(0.17, 0.2, 9, 0.66, 0.32, z, '#5a5138');
+      b.wheel(0.12, 0.2, 9, -0.58, 0.2, z, '#5a5138');
+    }
+    b.box(1.02, 0.3, 0.62, -0.02, 0.2, 0, G);
+    b.prism(
+      [
+        [0.35, 0.2],
+        [0.78, 0.24],
+        [0.78, 0.36],
+        [0.35, 0.72],
+      ],
+      0.56,
+      0,
+      0,
+      0,
+      O,
+    );
+    b.box(0.6, 0.24, 0.6, 0.08, 0.48, 0, G);
+    b.box(0.46, 0.2, 0.52, -0.42, 0.42, 0, O, { rz: 0.18 });
+    b.box(0.3, 0.05, 0.4, -0.92, 0.12, 0, DARK, { rz: 0.35 });
+    const pivot: [number, number, number] = [0.1, 0.72, 0];
+    b.cyl(0.23, 0.27, 0.26, 8, 0.1, 0.72, 0, G, { part: PART.turret, pivot, team: 0.75 });
+    b.cyl(0.1, 0.14, 0.1, 7, 0.06, 0.98, 0, O, { part: PART.turret, pivot });
+    b.tube(0.045, 0.34, 7, 0.46, 0.85, 0, DARK, { part: PART.barrel, pivot });
+    b.tube(0.03, 0.2, 7, 0.66, 0.85, 0, STEEL, { part: PART.barrel, pivot });
+  },
+};
+
+const buildingBuilders: Record<Exclude<BuildingKind, 'trench' | 'wire'>, (b: ModelBuilder) => void> = {
+  hq(b) {
+    b.box(3.7, 0.7, 3.7, 0, -0.62, 0, '#8d8063');
+    // Mairie réquisitionnée : corps central, deux ailes, beffroi.
+    b.box(2.5, 1.2, 1.3, 0.1, 0.08, -0.7, STONE);
+    b.gable(2.7, 0.75, 1.55, 0.1, 1.28, -0.7, SLATE, { team: 0.3 });
+    b.box(1.0, 1.0, 1.9, -1.1, 0.08, 0.55, STONE);
+    b.gable(2.1, 0.6, 1.2, -1.1, 1.08, 0.55, SLATE, { team: 0.3, ry: Math.PI / 2 });
+    b.box(0.95, 2.1, 0.95, 0.95, 0.08, -0.6, '#d5c8a8');
+    b.box(1.05, 0.1, 1.05, 0.95, 2.18, -0.6, '#a99a78');
+    b.cone(0.78, 0.95, 4, 0.95, 2.28, -0.6, SLATE, { team: 0.3, ry: Math.PI / 4 });
+    b.wheel(0.24, 0.04, 12, 0.95, 1.75, -0.11, '#efe8d4');
+    b.box(0.03, 0.17, 0.05, 0.95, 1.75, -0.09, DARK);
+    for (const x of [-0.7, -0.2, 0.3]) {
+      b.box(0.2, 0.34, 0.05, x, 0.62, -0.04, '#3f4b52');
+      b.box(0.28, 0.05, 0.07, x, 0.98, -0.04, '#e6dcc2');
+    }
+    b.box(0.32, 0.55, 0.06, -0.2, 0.08, -0.03, '#4d3522');
+    for (const z of [0.1, 0.6, 1.1]) b.box(0.05, 0.32, 0.2, -0.58, 0.55, z, '#3f4b52');
+    b.box(0.22, 0.6, 0.22, -0.75, 1.5, -0.95, BRICK);
+    b.box(0.22, 0.5, 0.22, -1.3, 1.3, 1.1, BRICK);
+    // Cour : sacs de sable, caisses, tente d'état-major.
+    sandbags(b, 0.7, 1.72, 7, true, 3);
+    sandbags(b, 1.72, 0.95, 6, false, 3);
+    b.cone(0.62, 0.75, 6, 0.65, 0.08, 0.85, CANVAS, { team: 0.55 });
+    b.box(0.3, 0.26, 0.3, 1.35, 0.08, 0.4, PLANK);
+    b.box(0.26, 0.24, 0.26, 1.4, 0.34, 0.42, WOOD);
+    b.flag(0.95, 3.1, -0.6, 1.25, 0.95);
+  },
+  depot(b) {
+    b.box(1.85, 0.6, 1.85, 0, -0.54, 0, '#85755a');
+    for (const [x, z] of [
+      [-0.8, -0.8],
+      [0.8, -0.8],
+      [-0.8, 0.15],
+      [0.8, 0.15],
+    ])
+      b.box(0.1, 1.0, 0.1, x, 0.05, z, WOOD);
+    b.box(1.95, 0.07, 1.25, 0, 1.03, -0.33, '#8b9296', { rx: 0.16, team: 0.45 });
+    // Rails et poutrelles d'acier.
+    for (let i = 0; i < 4; i++) b.box(1.3, 0.09, 0.1, -0.05, 0.06 + Math.floor(i / 3) * 0.1, -0.62 + (i % 3) * 0.17, '#7f8a92');
+    b.box(0.34, 0.32, 0.34, 0.55, 0.05, 0.62, PLANK);
+    b.box(0.28, 0.26, 0.28, 0.2, 0.05, 0.7, WOOD);
+    b.box(0.28, 0.24, 0.28, 0.52, 0.37, 0.6, WOOD);
+    // Wagonnet
+    b.box(0.5, 0.24, 0.34, -0.5, 0.16, 0.62, STEEL);
+    b.box(0.4, 0.1, 0.26, -0.5, 0.38, 0.62, '#8c4f2f');
+    for (const x of [-0.65, -0.35]) for (const z of [0.46, 0.78]) b.wheel(0.08, 0.05, 7, x, 0.13, z, DARK);
+  },
+  derrick(b) {
+    b.box(1.85, 0.6, 1.85, 0, -0.54, 0, '#4b4033');
+    const legs: [number, number][] = [
+      [-0.62, -0.62],
+      [0.3, -0.62],
+      [-0.62, 0.3],
+      [0.3, 0.3],
+    ];
+    for (const [x, z] of legs) b.box(0.08, 2.15, 0.08, x * 0.55 - 0.07, 0.05, z * 0.55 - 0.07, WOOD, { rz: (x + 0.16) * 0.22, rx: -(z + 0.16) * 0.22 });
+    for (const [h, s] of [
+      [0.35, 0.86],
+      [0.85, 0.68],
+      [1.35, 0.5],
+      [1.85, 0.32],
+    ]) {
+      for (const k of [-1, 1]) {
+        b.box(s, 0.05, 0.05, -0.16, h, -0.16 + (k * s) / 2, PLANK);
+        b.box(0.05, 0.05, s, -0.16 + (k * s) / 2, h, -0.16, PLANK);
+      }
+    }
+    b.box(0.42, 0.1, 0.42, -0.16, 2.12, -0.16, WOOD, { team: 0.7 });
+    // Balancier de pompe
+    b.box(0.09, 0.62, 0.09, 0.55, 0.05, 0.42, DARK);
+    const pivot: [number, number, number] = [0.55, 0.7, 0.42];
+    b.box(0.95, 0.1, 0.1, 0.5, 0.65, 0.42, STEEL, { part: PART.beam, pivot });
+    b.box(0.13, 0.3, 0.16, 0.06, 0.55, 0.42, STEEL, { part: PART.beam, pivot });
+    b.cyl(0.24, 0.24, 0.5, 9, -0.55, 0.05, 0.62, '#6b7378', { team: 0.5 });
+    b.cyl(0.17, 0.17, 0.36, 8, -0.1, 0.05, 0.72, BRICK);
+  },
+  barracks(b) {
+    b.box(2.8, 0.7, 2.8, 0, -0.62, 0, '#857a58');
+    b.box(2.4, 0.75, 1.1, 0, 0.08, -0.7, PLANK);
+    b.gable(2.6, 0.6, 1.4, 0, 0.83, -0.7, '#6d6a5c', { team: 0.5 });
+    for (const x of [-0.85, -0.3, 0.75]) b.box(0.26, 0.24, 0.05, x, 0.4, -0.14, '#3b454b');
+    b.box(0.3, 0.52, 0.06, 0.22, 0.08, -0.13, '#4a3320');
+    b.cyl(0.07, 0.07, 0.5, 6, -0.9, 1.0, -0.95, DARK);
+    for (const [x, z] of [
+      [-0.75, 0.65],
+      [0.25, 0.8],
+    ]) {
+      b.cyl(0.42, 0.46, 0.2, 8, x, 0.08, z, CANVAS);
+      b.cone(0.52, 0.62, 8, x, 0.28, z, CANVAS, { team: 0.65 });
+    }
+    // Râtelier d'armes
+    b.box(0.6, 0.05, 0.05, 0.98, 0.42, 0.35, WOOD);
+    for (let i = 0; i < 4; i++) b.box(0.04, 0.5, 0.04, 0.76 + i * 0.15, 0.08, 0.38, i % 2 ? DARK : WOOD, { rx: -0.15 });
+    sandbags(b, 0.9, 1.25, 4, true, 2);
+    b.flag(1.2, 0.08, 1.05, 1.9, 0.65);
+  },
+  arsenal(b) {
+    b.box(3.75, 0.7, 2.75, 0, -0.62, 0, '#77705f');
+    b.box(2.7, 1.05, 1.9, -0.4, 0.08, -0.3, BRICK);
+    // Toiture en dents de scie
+    for (let i = 0; i < 3; i++) {
+      b.prism(
+        [
+          [-0.45, 0],
+          [0.45, 0],
+          [0.45, 0.55],
+        ],
+        1.96,
+        -1.3 + i * 0.9,
+        1.13,
+        -0.3,
+        SLATE,
+        { team: 0.4 },
+      );
+      b.box(0.02, 0.36, 1.6, -0.84 + i * 0.9, 1.2, -0.3, '#b9cdd2');
+    }
+    b.box(0.9, 0.78, 0.06, -0.75, 0.08, 0.67, '#4b4f50');
+    b.box(0.04, 0.78, 0.08, -0.75, 0.08, 0.68, DARK);
+    for (const x of [0.15, 0.6]) b.box(0.3, 0.3, 0.05, x, 0.5, 0.67, '#394349');
+    b.cyl(0.13, 0.2, 2.2, 8, 1.3, 0.08, -0.85, '#87503b');
+    b.cyl(0.16, 0.16, 0.1, 8, 1.3, 2.28, -0.85, DARK);
+    b.cyl(0.11, 0.17, 1.8, 8, 1.3, 0.08, -0.35, '#87503b');
+    // Potence et obus
+    b.box(0.1, 1.3, 0.1, 1.45, 0.08, 0.5, STEEL);
+    b.box(0.1, 0.1, 0.9, 1.45, 1.3, 0.75, STEEL);
+    b.box(0.03, 0.4, 0.03, 1.45, 0.9, 1.1, DARK);
+    for (let i = 0; i < 5; i++) b.cyl(0.02, 0.07, 0.3, 6, 0.25 + i * 0.17, 0.08, 1.05, '#b79a4d');
+    b.box(0.5, 0.3, 0.36, 1.45, 0.08, 1.1, PLANK);
+    b.flag(-1.72, 0.08, 1.1, 2, 0.6);
+  },
+  hospital(b) {
+    b.box(2.8, 0.6, 1.85, 0, -0.54, 0, '#8d8767');
+    b.box(1.5, 0.45, 1.15, -0.45, 0.06, -0.1, '#e6e1d0');
+    b.gable(1.6, 0.55, 1.3, -0.45, 0.5, -0.1, '#efeadb');
+    b.box(0.95, 0.38, 0.85, 0.85, 0.06, -0.3, '#e6e1d0', { ry: Math.PI / 2 });
+    b.gable(1.05, 0.45, 0.95, 0.85, 0.43, -0.3, '#efeadb', { ry: Math.PI / 2 });
+    // Croix verte sur les pans du toit
+    for (const s of [1, -1]) {
+      b.box(0.44, 0.03, 0.14, -0.45, 0.78, -0.1 + s * 0.34, '#3f8a5a', { rx: s * 0.7 });
+      b.box(0.14, 0.035, 0.44, -0.45, 0.78, -0.1 + s * 0.34, '#3f8a5a', { rx: s * 0.7 });
+    }
+    b.box(0.3, 0.36, 0.04, -0.45, 0.06, 0.49, '#b9b29b');
+    // Brancards
+    for (const x of [0.35, 0.8]) {
+      b.box(0.24, 0.05, 0.6, x, 0.16, 0.62, CANVAS);
+      b.box(0.03, 0.04, 0.76, x - 0.12, 0.15, 0.62, WOOD);
+      b.box(0.03, 0.04, 0.76, x + 0.12, 0.15, 0.62, WOOD);
+    }
+    b.box(0.3, 0.24, 0.3, -1.15, 0.06, 0.72, PLANK);
+    b.flag(1.25, 0.06, 0.75, 1.5, 0.5);
+  },
+  pillbox(b) {
+    b.cyl(0.98, 1.05, 0.75, 6, 0, -0.55, 0, '#8b8878');
+    b.cyl(0.82, 0.95, 0.5, 6, 0, 0.16, 0, CONCRETE);
+    b.cyl(0.9, 0.9, 0.14, 6, 0, 0.66, 0, '#b8b5a7', { team: 0.35 });
+    b.cyl(0.55, 0.85, 0.12, 6, 0, 0.8, 0, CONCRETE);
+    const pivot: [number, number, number] = [0, 0.5, 0];
+    b.box(0.3, 0.13, 0.5, 0.78, 0.42, 0, DARK, { part: PART.turret, pivot });
+    b.tube(0.045, 0.5, 6, 1.05, 0.49, 0, STEEL, { part: PART.turret, pivot });
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2 + 0.3;
+      b.box(0.28, 0.14, 0.18, Math.cos(a) * 0.98, 0.02, Math.sin(a) * 0.98, SAND, { ry: -a + Math.PI / 2 });
+    }
+  },
+};
+
+export function unitGeometry(kind: UnitKind): BufferGeometry {
+  const b = new ModelBuilder();
+  unitBuilders[kind](b);
+  return b.build();
+}
+
+export function buildingGeometry(kind: Exclude<BuildingKind, 'trench' | 'wire'>): BufferGeometry {
+  const b = new ModelBuilder();
+  buildingBuilders[kind](b);
+  return b.build();
+}
+
+/** Bits des voisins d'une tranchée : est, sud, ouest, nord. */
+export const N_E = 1;
+export const N_S = 2;
+export const N_W = 4;
+export const N_N = 8;
+
+/** Case de tranchée : fond de caillebotis et talus sur les côtés sans voisine. */
+export function trenchGeometry(mask: number): BufferGeometry {
+  const b = new ModelBuilder();
+  const earth = '#6f583c';
+  const lip = '#80694a';
+  b.box(1.02, 0.3, 1.02, 0, -0.27, 0, '#3f3122');
+  for (let i = 0; i < 4; i++) {
+    if (mask & (N_E | N_W) || mask === 0) b.box(0.18, 0.03, 0.6, -0.375 + i * 0.25, 0.03, 0, i % 2 ? '#7d6243' : '#6c5438');
+    else b.box(0.6, 0.03, 0.18, 0, 0.03, -0.375 + i * 0.25, i % 2 ? '#7d6243' : '#6c5438');
+  }
+  const side = (x: number, z: number, alongX: boolean): void => {
+    if (alongX) {
+      b.box(1.02, 0.34, 0.24, x, -0.05, z, earth, { rx: z > 0 ? 0.25 : -0.25 });
+      for (let i = 0; i < 3; i++) b.box(0.31, 0.12, 0.19, -0.34 + i * 0.34, 0.26, z * 0.95, i % 2 ? SAND : '#b39c6c');
+    } else {
+      b.box(0.24, 0.34, 1.02, x, -0.05, z, earth, { rz: x > 0 ? -0.25 : 0.25 });
+      for (let i = 0; i < 3; i++) b.box(0.19, 0.12, 0.31, x * 0.95, 0.26, -0.34 + i * 0.34, i % 2 ? SAND : '#b39c6c');
+    }
+  };
+  if (!(mask & N_E)) side(0.46, 0, false);
+  if (!(mask & N_W)) side(-0.46, 0, false);
+  if (!(mask & N_S)) side(0, 0.46, true);
+  if (!(mask & N_N)) side(0, -0.46, true);
+  for (const [x, z] of [
+    [0.45, 0.45],
+    [-0.45, 0.45],
+    [0.45, -0.45],
+    [-0.45, -0.45],
+  ])
+    b.box(0.16, 0.36, 0.16, x, -0.05, z, lip);
+  return b.build();
+}
+
+export function wireGeometry(): BufferGeometry {
+  const b = new ModelBuilder();
+  const W = '#8b8f8e';
+  for (const [x, z] of [
+    [-0.32, -0.3],
+    [0.3, 0.28],
+    [0.32, -0.34],
+    [-0.3, 0.32],
+  ]) {
+    b.box(0.05, 0.5, 0.05, x, -0.02, z, '#5d472e', { rx: z * 0.5, rz: x * 0.5 });
+  }
+  for (const [y, a] of [
+    [0.16, 0.8],
+    [0.28, -0.75],
+    [0.36, 0.05],
+    [0.22, 1.6],
+    [0.12, -0.2],
+  ])
+    b.box(1.12, 0.022, 0.022, 0, y, 0, W, { ry: a, rz: a * 0.12 });
+  for (let i = 0; i < 7; i++) {
+    const t = i / 7;
+    b.box(0.36, 0.02, 0.02, -0.45 + t * 0.95, 0.2, Math.sin(i * 2) * 0.25, W, { rz: i % 2 ? 0.9 : -0.9, ry: i });
+  }
+  return b.build();
+}
+
+export function steelNodeGeometry(): BufferGeometry {
+  const b = new ModelBuilder();
+  b.blob(0.42, -0.12, 0.12, 0.08, '#6b5a50', { ry: 0.4 }, 0.8);
+  b.blob(0.34, 0.2, 0.1, -0.16, '#7a5442', { ry: 1.2 }, 0.9);
+  b.blob(0.24, 0.14, 0.1, 0.28, '#8d4d2e', { ry: 2 }, 0.9);
+  b.blob(0.2, -0.24, 0.32, -0.12, '#a3623a', { ry: 0.9 });
+  b.box(0.16, 0.12, 0.12, 0.16, 0.34, -0.12, '#8f9aa1', { ry: 0.6, rz: 0.4 });
+  b.box(0.12, 0.1, 0.14, -0.08, 0.42, 0.06, '#a4aeb3', { ry: 1.4, rx: 0.5 });
+  return b.build();
+}
+
+export function oilGeometry(): BufferGeometry {
+  const b = new ModelBuilder();
+  b.cyl(0.85, 0.95, 0.1, 9, 0, -0.03, 0, '#3a3128');
+  b.cyl(0.6, 0.6, 0.03, 9, 0.02, 0.06, 0, '#16130f');
+  b.cyl(0.24, 0.24, 0.03, 7, 0.7, 0.03, 0.55, '#1c1813');
+  b.blob(0.16, -0.7, 0.05, 0.4, '#57493a');
+  b.blob(0.12, 0.62, 0.05, -0.6, '#57493a');
+  return b.build();
+}
+
+export type TreeKind = 'pine' | 'oak' | 'dead';
+
+export function treeGeometry(kind: TreeKind): BufferGeometry {
+  const b = new ModelBuilder();
+  if (kind === 'pine') {
+    b.cyl(0.06, 0.09, 0.4, 5, 0, -0.1, 0, '#4d3a27');
+    b.cone(0.5, 0.85, 6, 0, 0.22, 0, '#36512f');
+    b.cone(0.37, 0.75, 6, 0, 0.72, 0, '#41603a', { ry: 0.5 });
+    b.cone(0.22, 0.55, 5, 0, 1.2, 0, '#4d6e42', { ry: 0.2 });
+  } else if (kind === 'oak') {
+    b.cyl(0.07, 0.11, 0.65, 5, 0, -0.1, 0, '#57422c');
+    b.blob(0.5, 0, 0.92, 0, '#5b7038', { ry: 0.3 }, 0.85);
+    b.blob(0.34, 0.26, 0.75, 0.18, '#687c40', { ry: 1.1 }, 0.85);
+    b.blob(0.3, -0.24, 0.78, -0.2, '#506633', { ry: 2 }, 0.85);
+  } else {
+    b.cyl(0.04, 0.1, 1.05, 5, 0, -0.1, 0, '#4b4036', { rz: 0.08 });
+    b.box(0.4, 0.045, 0.045, 0.16, 0.66, 0, '#4b4036', { rz: 0.75 });
+    b.box(0.3, 0.04, 0.04, -0.12, 0.5, 0.03, '#564a3e', { rz: -0.8, ry: 0.6 });
+  }
+  return b.build();
+}
+
+export function ruinGeometry(variant: number): BufferGeometry {
+  const b = new ModelBuilder();
+  const w = ['#a3937a', '#94836a', '#8c6a55'][variant % 3];
+  if (variant === 0) {
+    b.box(1.02, 0.9, 0.3, 0, -0.1, 0, w);
+    b.box(0.4, 0.55, 0.3, -0.3, 0.8, 0, w);
+    b.box(0.3, 0.32, 0.31, 0.2, 0.35, 0, '#3d342b');
+  } else if (variant === 1) {
+    b.box(0.3, 1.25, 1.02, 0, -0.1, 0, w);
+    b.box(0.3, 0.4, 0.35, 0, 1.15, 0.32, w);
+    b.box(0.31, 0.36, 0.28, 0, 0.45, -0.1, '#3d342b');
+  } else {
+    b.box(0.85, 0.4, 0.8, 0, -0.1, 0, w, { ry: 0.3 });
+    b.box(0.3, 0.75, 0.3, -0.25, -0.1, -0.25, w, { ry: 0.6, rz: 0.12 });
+  }
+  b.box(0.3, 0.16, 0.24, 0.32, 0, 0.36, '#7d6d58', { ry: 0.7 });
+  b.box(0.22, 0.12, 0.26, -0.35, 0, 0.38, '#8a5a44', { ry: 1.9 });
+  b.box(0.5, 0.07, 0.08, 0.1, 0.06, -0.4, '#4b3a28', { ry: 0.4, rz: 0.15 });
+  return b.build();
+}
+
+/** Coque d'échafaudage affichée pendant un chantier, pour une case unité. */
+export function scaffoldGeometry(): BufferGeometry {
+  const b = new ModelBuilder();
+  for (const x of [-0.48, 0.48]) for (const z of [-0.48, 0.48]) b.box(0.03, 1, 0.03, x, 0, z, WOOD);
+  for (const y of [0.3, 0.65, 0.98]) {
+    for (const s of [-0.48, 0.48]) {
+      b.box(0.98, 0.025, 0.02, 0, y, s, PLANK);
+      b.box(0.02, 0.025, 0.98, s, y, 0, PLANK);
+    }
+  }
+  b.box(1, 0.03, 1, 0, 0, 0, '#7a6a4d');
+  return b.build();
+}
+
+export function shellGeometry(): BufferGeometry {
+  const b = new ModelBuilder();
+  b.tube(0.06, 0.24, 6, 0, 0, 0, '#3a3d3f');
+  return b.build();
+}

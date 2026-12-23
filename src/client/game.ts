@@ -1,0 +1,703 @@
+import { BUILDINGS, UNITS, type BuildingKind, type UnitKind } from '../sim/data';
+import type { MyState, OwnBuilding, Snapshot } from '../sim/snapshot';
+import type { Command, GameConfig, NoticeCode } from '../sim/types';
+import { startGame, type GameHost } from '../host/host';
+import { WorldView, type BuildingView, type UnitView } from '../render/view';
+import { Audio } from './audio';
+import { Hud, ICONS, type CommandButton, type Progress } from './hud';
+import { Input, isUnit } from './input';
+import { detectLayout } from './keys';
+import { Minimap } from './minimap';
+
+/** play : partie normale, watch : IA contre IA, stress : test de charge, demo : fond du menu. */
+export type Kind = 'play' | 'watch' | 'stress' | 'demo';
+
+export interface EndReport {
+  won: boolean | null;
+  winner: string;
+  surrendered: boolean;
+  tick: number;
+  rows: { name: string; trained: number; losses: number; kills: number; built: number; steel: number }[];
+}
+
+const BUILD_SLOTS: BuildingKind[] = ['depot', 'derrick', 'barracks', 'arsenal', 'hospital', 'pillbox', 'trench', 'wire', 'hq'];
+const SPEEDS = [1, 1.5, 2, 3];
+
+const NOTICES: Record<NoticeCode, string> = {
+  noSteel: "Pas assez d'acier",
+  noOil: 'Pas assez de pétrole',
+  noMen: "Plus assez d'hommes mobilisables",
+  popCap: 'Population maximale atteinte',
+  badPlace: 'Impossible de construire ici',
+  needBuilding: 'Bâtiment requis',
+  queueFull: 'File de formation pleine',
+  underAttack: 'Nos troupes sont attaquées',
+  baseUnderAttack: 'Notre base est attaquée',
+  built: 'Construction terminée',
+  nodeEmpty: 'Gisement épuisé, des sapeurs sont inactifs',
+};
+
+const $ = (id: string): HTMLElement => document.getElementById(id)!;
+
+export class Game {
+  readonly view: WorldView;
+  readonly hud = new Hud();
+  readonly audio = new Audio();
+  readonly minimap: Minimap;
+  readonly input: Input;
+  kind: Kind = 'demo';
+  /** Vrai quand le joueur a la main (ni menu ni pause). */
+  active = false;
+  onPause: () => void = () => {};
+  onEnd: (r: EndReport) => void = () => {};
+
+  private host: GameHost | null = null;
+  private config!: GameConfig;
+  private viewer = -1;
+  private me: MyState | null = null;
+  private own = new Map<number, OwnBuilding>();
+  private tick = 0;
+  private lastAlert: { x: number; y: number } | null = null;
+  private idleCursor = 0;
+  private last = 0;
+  private lastPanel = 0;
+  private speedIndex = 0;
+  private ended = false;
+  private surrendered = false;
+  private normalQuality = 0;
+  private perf = false;
+  private slow = 0;
+  private occupied = new Uint8Array(0);
+  private occupiedAt = -1;
+  private session = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.view = new WorldView(canvas);
+    this.minimap = new Minimap($('minimap') as HTMLCanvasElement, this.view);
+    this.input = new Input(this);
+    this.hud.onQueueCancel = (building, index) => this.send({ t: 'cancelTrain', building, index });
+    this.hud.onNarrow = (kind, remove) => {
+      const keep = this.selectedUnits().filter((u) => (u.kind === kind) !== remove);
+      this.select(keep.map((u) => u.id));
+    };
+    $('idle').addEventListener('click', () => this.nextIdle());
+    $('pause').addEventListener('click', () => this.escape());
+    $('mute').addEventListener('click', () => this.setMuted(!this.audio.muted));
+    $('speed').addEventListener('click', () => {
+      this.speedIndex = (this.speedIndex + 1) % SPEEDS.length;
+      this.applySpeed();
+    });
+    $('advice-close').addEventListener('click', () => ($('advice').hidden = true));
+    window.addEventListener('resize', () => this.fit());
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden && this.active && this.kind === 'play') this.escape();
+    });
+    void detectLayout(() => this.refreshCommands());
+  }
+
+  // ------------------------------------------------------------------ partie
+
+  start(config: GameConfig, kind: Kind): void {
+    this.host?.dispose();
+    // Le test de charge ne doit pas dégrader les parties suivantes.
+    if (this.kind === 'stress') this.view.setQuality(this.normalQuality);
+    if (kind === 'stress') this.normalQuality = this.view.quality;
+    this.slow = 0;
+    const session = ++this.session;
+    this.config = config;
+    this.kind = kind;
+    this.viewer = kind === 'play' ? 0 : -1;
+    this.me = null;
+    this.own.clear();
+    this.tick = 0;
+    this.ended = false;
+    this.surrendered = false;
+    this.lastAlert = null;
+    this.occupiedAt = -1;
+    this.view.load(config, this.viewer);
+    $('hud').hidden = kind === 'demo';
+    this.fit();
+    this.minimap.load();
+    this.input.reset();
+    this.hud.resetSteps();
+    this.makePortraits(config.players[Math.max(0, this.viewer)].color);
+    this.view.zoom = kind === 'play' ? 33 : kind === 'demo' ? 36 : 50;
+    this.speedIndex = 0;
+    this.host = startGame(config, this.viewer, (s) => {
+      if (session === this.session) this.receive(s);
+    });
+    this.applySpeed();
+    $('stocks').style.visibility = kind === 'play' ? '' : 'hidden';
+    $('advice').hidden = kind !== 'play';
+    this.perf = kind === 'stress';
+    $('perf').hidden = !this.perf;
+    this.active = kind !== 'demo';
+    this.refreshCommands();
+  }
+
+  /** Recalcule la taille de l'image et la zone cachée par les panneaux. */
+  private fit(): void {
+    const wide = innerWidth > 900;
+    this.view.insets =
+      this.kind === 'demo'
+        ? { left: wide ? 430 : 0, top: 0, bottom: 0 }
+        : { left: 0, top: $('top').offsetHeight, bottom: $('bottom').offsetHeight };
+    this.view.resize();
+  }
+
+  private makePortraits(color: number): void {
+    for (const k of [...Object.keys(UNITS), ...Object.keys(BUILDINGS)]) {
+      this.hud.portraits.set(k, this.view.portrait(k as UnitKind | BuildingKind, color));
+    }
+  }
+
+  private applySpeed(): void {
+    const v = SPEEDS[this.speedIndex];
+    this.host?.setSpeed(v);
+    $('speed').textContent = `×${String(v).replace('.', ',')}`;
+  }
+
+  setMuted(m: boolean): void {
+    this.audio.setMuted(m);
+    $('mute').textContent = m ? 'Muet' : 'Son';
+  }
+
+  setPaused(p: boolean): void {
+    this.host?.setPaused(p);
+    this.active = !p;
+  }
+
+  escape(): void {
+    if (this.kind !== 'demo' && !this.ended) this.onPause();
+  }
+
+  surrender(): void {
+    this.surrendered = true;
+    this.send({ t: 'surrender' });
+  }
+
+  private send(cmd: Command): void {
+    if (this.viewer >= 0) this.host?.send(cmd);
+  }
+
+  private receive(s: Snapshot): void {
+    this.tick = s.tick;
+    this.view.apply(s, performance.now());
+    if (s.me) this.me = s.me;
+    this.own.clear();
+    for (const b of s.own) this.own.set(b.id, b);
+    if (this.kind === 'demo') return;
+    for (const e of s.events) {
+      switch (e.t) {
+        case 'shot': {
+          const v = e.kind === 'mg' || e.kind === 'pillbox' ? 'mg' : e.kind === 'gun' ? 'gun' : e.kind === 'tank' ? 'cannon' : 'rifle';
+          this.sound(v, e.x, e.y);
+          break;
+        }
+        case 'boom':
+          this.sound(e.heavy ? 'bigboom' : 'boom', e.x, e.y);
+          break;
+        case 'collapse':
+          if (!BUILDINGS[e.kind].passable) this.sound('collapse', e.x, e.y);
+          break;
+        case 'trained':
+          this.audio.play('ready', 0.7);
+          break;
+        case 'notice':
+          this.notice(e.code, e.x, e.y, e.kind);
+          break;
+      }
+    }
+    if (s.over && !this.ended) {
+      this.ended = true;
+      this.active = false;
+      const names = this.config.players.map((p) => p.name);
+      const won = this.viewer < 0 ? null : s.over.winners.includes(this.viewer);
+      if (won !== null) this.audio.play(won ? 'win' : 'lose');
+      const over = s.over;
+      const session = this.session;
+      setTimeout(() => {
+        if (session !== this.session) return;
+        this.onEnd({
+          won,
+          surrendered: this.surrendered,
+          winner: over.winners.map((w) => names[w]).join(', '),
+          tick: s.tick,
+          rows: over.stats.map((x, i) => ({ name: names[i], ...x })),
+        });
+      }, 1600);
+    }
+  }
+
+  private sound(v: Parameters<Audio['play']>[0], x: number, y: number): void {
+    const { target, zoom } = this.view;
+    const dx = x - target.x;
+    const dy = y - target.y;
+    const d = Math.hypot(dx, dy);
+    const vol = Math.max(0, 1 - d / (zoom * 0.9 + 8)) * Math.min(1, 26 / zoom + 0.15);
+    this.audio.play(v, vol, Math.max(-0.8, Math.min(0.8, (dx + dy) / (zoom * 0.8))));
+  }
+
+  private notice(code: NoticeCode, x?: number, y?: number, kind?: BuildingKind): void {
+    let text = NOTICES[code];
+    if (code === 'needBuilding' && kind) text = `Il faut d'abord : ${BUILDINGS[kind].name.toLowerCase()}`;
+    if (code === 'built' && kind) text = `${BUILDINGS[kind].name} : construction terminée`;
+    const alarm = code === 'underAttack' || code === 'baseUnderAttack';
+    const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
+    if (lack) this.hud.flashLack(lack);
+    this.hud.toast(text, alarm || lack !== null || code === 'badPlace');
+    if (x !== undefined && y !== undefined) {
+      this.lastAlert = { x, y };
+      if (alarm) this.minimap.alert(x, y);
+      if (code === 'built') this.minimap.alert(x, y, '#fff6dd');
+    }
+    this.audio.play(alarm ? 'alert' : code === 'built' ? 'ready' : 'deny');
+  }
+
+  // ------------------------------------------------------------------ sélection
+
+  select(ids: number[]): void {
+    this.view.selected = new Set(ids);
+    if (this.input.mode) this.input.setMode(null);
+    this.refreshCommands();
+  }
+
+  ownSelection(): number[] {
+    return [...this.view.selected].filter((id) => this.isMine(id));
+  }
+
+  private isMine(id: number): boolean {
+    const e = this.view.units.get(id) ?? this.view.buildings.get(id);
+    return e !== undefined && e.owner === this.viewer;
+  }
+
+  private selectedUnits(): UnitView[] {
+    const out: UnitView[] = [];
+    for (const id of this.view.selected) {
+      const u = this.view.units.get(id);
+      if (u) out.push(u);
+    }
+    return out;
+  }
+
+  private commandable(): UnitView[] {
+    return this.selectedUnits().filter((u) => u.owner === this.viewer);
+  }
+
+  private selectedBuilding(): BuildingView | null {
+    if (this.view.selected.size !== 1) return null;
+    return this.view.buildings.get(this.view.selected.values().next().value!) ?? null;
+  }
+
+  hitAt(px: number, py: number): UnitView | BuildingView | null {
+    const u = this.view.unitAt(px, py, () => true);
+    if (u) return u;
+    const p = this.view.pick(px, py);
+    return p && this.view.buildingAt(p.x, p.y);
+  }
+
+  selectHit(hit: UnitView | BuildingView | null, add: boolean): void {
+    if (!hit) {
+      if (!add) this.select([]);
+      return;
+    }
+    if (add && isUnit(hit) && hit.owner === this.viewer) {
+      const ids = new Set(this.commandable().map((u) => u.id));
+      if (ids.has(hit.id)) ids.delete(hit.id);
+      else ids.add(hit.id);
+      this.select([...ids]);
+      return;
+    }
+    this.select([hit.id]);
+    this.audio.play('click');
+  }
+
+  selectBox(x0: number, y0: number, x1: number, y1: number, add: boolean): void {
+    let found = this.view.unitsIn(x0, y0, x1, y1, (u) => u.owner === this.viewer);
+    // Un cadre qui contient des combattants laisse les sapeurs à leur travail.
+    if (found.some((u) => u.kind !== 'worker')) found = found.filter((u) => u.kind !== 'worker');
+    const ids = found.map((u) => u.id);
+    this.select(add ? [...new Set([...this.commandable().map((u) => u.id), ...ids])] : ids);
+    if (ids.length > 0) this.audio.play('click');
+  }
+
+  selectSameKind(kind: UnitKind, add: boolean): void {
+    const c = this.view.canvas;
+    const ids = this.view
+      .unitsIn(0, 0, c.clientWidth, c.clientHeight, (u) => u.owner === this.viewer && u.kind === kind)
+      .map((u) => u.id);
+    this.select(add ? [...new Set([...this.commandable().map((u) => u.id), ...ids])] : ids);
+  }
+
+  selectArmy(): void {
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker').map((u) => u.id));
+  }
+
+  private idleWorkers(): UnitView[] {
+    return [...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind === 'worker' && u.order === 0);
+  }
+
+  nextIdle(): void {
+    const list = this.idleWorkers();
+    if (list.length === 0) return;
+    const u = list[this.idleCursor++ % list.length];
+    this.select([u.id]);
+    this.centerOnSelection();
+  }
+
+  centerOnSelection(): void {
+    const us = this.selectedUnits();
+    const b = this.selectedBuilding();
+    if (b) this.view.target = { x: b.tx + 1, y: b.ty + 1 };
+    if (us.length === 0) return;
+    this.view.target = {
+      x: us.reduce((n, u) => n + u.x, 0) / us.length,
+      y: us.reduce((n, u) => n + u.y, 0) / us.length,
+    };
+  }
+
+  gotoAlert(): void {
+    if (this.lastAlert) this.view.target = { ...this.lastAlert };
+  }
+
+  gotoHq(): void {
+    const hq = [...this.view.buildings.values()].find((b) => b.owner === this.viewer && b.kind === 'hq');
+    if (hq) {
+      this.select([hq.id]);
+      this.view.target = { x: hq.tx + 2, y: hq.ty + 2 };
+    }
+  }
+
+  togglePerf(): void {
+    this.perf = !this.perf;
+    $('perf').hidden = !this.perf;
+  }
+
+  // ------------------------------------------------------------------ ordres
+
+  /** Clic droit : l'ordre dépend de ce qui se trouve sous le curseur. */
+  contextOrder(px: number, py: number, queue: boolean): void {
+    const p = this.view.pick(px, py);
+    if (!p || this.viewer < 0) return;
+    const units = this.commandable();
+    const ids = units.map((u) => u.id);
+    const node = this.nodeAt(p.x, p.y);
+    if (ids.length === 0) {
+      const b = this.selectedBuilding();
+      if (b && b.owner === this.viewer && BUILDINGS[b.kind].trains.length > 0) {
+        this.send({ t: 'rally', building: b.id, x: p.x, y: p.y, node: node ?? undefined });
+        this.view.ping(p.x, p.y, '#f3ead2');
+        this.audio.play('order');
+      }
+      return;
+    }
+    const foe = this.view.unitAt(px, py, (u) => u.owner !== this.viewer) ?? this.foeBuilding(p.x, p.y);
+    if (foe) {
+      const x = isUnit(foe) ? foe.x : foe.tx + BUILDINGS[foe.kind].w / 2;
+      const y = isUnit(foe) ? foe.y : foe.ty + BUILDINGS[foe.kind].h / 2;
+      this.send({ t: 'attack', units: ids, target: foe.id, queue });
+      this.view.ping(x, y, '#e5402f');
+      this.audio.play('attack');
+      return;
+    }
+    const workers = units.filter((u) => u.kind === 'worker').map((u) => u.id);
+    if (workers.length > 0) {
+      const others = units.filter((u) => u.kind !== 'worker').map((u) => u.id);
+      let handled = false;
+      const b = this.view.buildingAt(p.x, p.y);
+      const oil = this.view.map.oil.find((o) => p.x >= o.x && p.y >= o.y && p.x < o.x + 2 && p.y < o.y + 2);
+      if (node !== null) {
+        this.send({ t: 'harvest', units: workers, node, queue });
+        handled = true;
+      } else if (b && b.owner === this.viewer && (b.built < 1 || (b.hp < 0.999 && b.kind !== 'trench'))) {
+        this.send({ t: 'assist', units: workers, building: b.id, queue });
+        handled = true;
+      } else if (!b && oil && this.view.isExplored(oil.x, oil.y)) {
+        this.send({ t: 'build', units: workers, kind: 'derrick', tiles: [[oil.x, oil.y]], queue });
+        handled = true;
+      }
+      if (handled) {
+        this.view.ping(p.x, p.y, '#f0c65a');
+        this.audio.play('build');
+        if (others.length > 0) this.send({ t: 'move', units: others, x: p.x, y: p.y, queue });
+        return;
+      }
+    }
+    this.orderMove(p.x, p.y, false, queue);
+  }
+
+  private foeBuilding(x: number, y: number): BuildingView | null {
+    const b = this.view.buildingAt(x, y);
+    return b && b.owner !== this.viewer && !(BUILDINGS[b.kind].passable && b.kind === 'trench') ? b : null;
+  }
+
+  private nodeAt(x: number, y: number): number | null {
+    const cx = Math.floor(x);
+    const cy = Math.floor(y);
+    let best: number | null = null;
+    let bestD = 0.95;
+    for (const n of this.view.map.steel) {
+      if (this.view.nodeAmount(n.id) <= 0 || Math.abs(n.x - cx) > 1 || Math.abs(n.y - cy) > 1) continue;
+      if (!this.view.isExplored(n.x, n.y)) continue;
+      const d = Math.hypot(n.x + 0.5 - x, n.y + 0.5 - y);
+      if (d < bestD) {
+        bestD = d;
+        best = n.id;
+      }
+    }
+    return best;
+  }
+
+  orderMove(x: number, y: number, attack: boolean, queue: boolean): void {
+    const units = this.commandable().map((u) => u.id);
+    if (units.length === 0) return;
+    this.send({ t: 'move', units, x, y, attack, queue });
+    this.view.ping(x, y, attack ? '#e5402f' : '#9fd66e');
+    this.audio.play(attack ? 'attack' : 'order');
+  }
+
+  attackMoveAt(px: number, py: number, queue: boolean): void {
+    const units = this.commandable().map((u) => u.id);
+    const foe = this.view.unitAt(px, py, (u) => u.owner !== this.viewer);
+    const p = this.view.pick(px, py);
+    if (foe) this.send({ t: 'attack', units, target: foe.id, queue });
+    else if (p) return this.orderMove(p.x, p.y, true, queue);
+    this.audio.play('attack');
+  }
+
+  /** Écran tactile : toucher ses troupes les choisit, toucher ailleurs donne l'ordre. */
+  tap(px: number, py: number): void {
+    const hit = this.hitAt(px, py);
+    const mine = hit !== null && hit.owner === this.viewer;
+    const site = mine && !isUnit(hit) && hit.built < 1 && this.commandable().some((u) => u.kind === 'worker');
+    if ((mine && !site) || this.view.selected.size === 0) this.selectHit(hit, false);
+    else this.contextOrder(px, py, false);
+  }
+
+  canPlaceTile(kind: BuildingKind, x: number, y: number): boolean {
+    const { map } = this.view;
+    if (!map.terrainFree(x, y) || !this.view.isExplored(x, y)) return false;
+    if (this.occupiedAt !== this.tick || this.occupied.length !== map.terrain.length) {
+      this.occupiedAt = this.tick;
+      this.occupied = new Uint8Array(map.terrain.length);
+      for (const n of map.steel) if (this.view.nodeAmount(n.id) > 0) this.occupied[map.idx(n.x, n.y)] = 1;
+      for (const o of map.oil) for (let k = 0; k < 4; k++) this.occupied[map.idx(o.x + (k & 1), o.y + (k >> 1))] = 2;
+      for (const b of this.view.buildings.values()) {
+        const d = BUILDINGS[b.kind];
+        for (let yy = b.ty; yy < b.ty + d.h; yy++) for (let xx = b.tx; xx < b.tx + d.w; xx++) this.occupied[map.idx(xx, yy)] = 1;
+      }
+    }
+    const o = this.occupied[map.idx(x, y)];
+    return o === 0 || (o === 2 && kind === 'derrick');
+  }
+
+  placeBuilding(kind: BuildingKind, tiles: { x: number; y: number; ok: boolean }[], queue: boolean): boolean {
+    if (tiles.some((t) => !t.ok)) {
+      this.notice('badPlace');
+      return false;
+    }
+    const units = this.commandable()
+      .filter((u) => u.kind === 'worker')
+      .map((u) => u.id);
+    const def = BUILDINGS[kind];
+    const cells: [number, number][] = def.line
+      ? tiles.map((t) => [t.x, t.y])
+      : [[Math.min(...tiles.map((t) => t.x)), Math.min(...tiles.map((t) => t.y))]];
+    this.send({ t: 'build', units, kind, tiles: cells, queue });
+    this.audio.play('build');
+    return true;
+  }
+
+  demolish(): void {
+    const b = this.selectedBuilding();
+    if (b && b.owner === this.viewer) this.send({ t: 'demolish', building: b.id });
+  }
+
+  // ------------------------------------------------------------------ panneaux
+
+  private has(kind: BuildingKind): boolean {
+    for (const b of this.view.buildings.values()) if (b.owner === this.viewer && b.kind === kind && b.built >= 1) return true;
+    return false;
+  }
+
+  refreshCommands(): void {
+    this.hud.commands(this.active ? this.buildCommands() : [], this.me);
+  }
+
+  private buildCommands(): CommandButton[] {
+    if (this.viewer < 0) return [];
+    const units = this.commandable();
+    const list: CommandButton[] = [];
+    const lack = (c: { steel: number; oil: number; men: number }): boolean => {
+      const m = this.me;
+      if (!m) return true;
+      const code = m.steel < c.steel ? 'noSteel' : m.oil < c.oil ? 'noOil' : m.men < c.men ? 'noMen' : null;
+      if (code) this.notice(code);
+      return code !== null;
+    };
+    if (units.length > 0) {
+      const ids = units.map((u) => u.id);
+      if (units.every((u) => u.kind === 'worker')) {
+        BUILD_SLOTS.forEach((kind, slot) => {
+          const d = BUILDINGS[kind];
+          const locked = d.requires && !this.has(d.requires) ? `Il faut d'abord : ${BUILDINGS[d.requires].name.toLowerCase()}` : undefined;
+          list.push({
+            slot,
+            title: d.name,
+            desc: d.desc,
+            cost: d.cost,
+            image: this.hud.portrait(kind),
+            locked,
+            active: this.input.mode?.t === 'build' && this.input.mode.kind === kind,
+            run: () => {
+              if (locked) this.notice('needBuilding', undefined, undefined, d.requires!);
+              else if (!lack(d.cost)) this.input.setMode({ t: 'build', kind });
+            },
+          });
+        });
+        list.push(this.stopButton(11, ids));
+        return list;
+      }
+      list.push({
+        slot: 0,
+        title: "Marche d'attaque",
+        desc: 'Avance en combattant tout ce qui se présente. Clique ensuite sur la destination.',
+        icon: ICONS.attack,
+        active: this.input.mode?.t === 'attack',
+        run: () => this.input.setMode({ t: 'attack' }),
+      });
+      list.push(this.stopButton(1, ids));
+      list.push({
+        slot: 2,
+        title: 'Tenir la position',
+        desc: 'Tire sur ce qui passe à portée, sans jamais poursuivre.',
+        icon: ICONS.hold,
+        run: () => {
+          this.send({ t: 'hold', units: ids });
+          this.audio.play('order');
+        },
+      });
+      return list;
+    }
+    const b = this.selectedBuilding();
+    if (!b || b.owner !== this.viewer) return list;
+    const d = BUILDINGS[b.kind];
+    if (b.built >= 1) {
+      d.trains.forEach((kind, slot) => {
+        const u = UNITS[kind];
+        list.push({
+          slot,
+          title: u.name,
+          desc: u.desc,
+          cost: u.cost,
+          image: this.hud.portrait(kind),
+          run: () => {
+            if (!lack(u.cost)) {
+              this.send({ t: 'train', building: b.id, kind });
+              this.audio.play('click');
+            }
+          },
+        });
+      });
+    }
+    list.push({
+      slot: 11,
+      title: b.built < 1 ? 'Annuler le chantier' : 'Démolir',
+      desc: b.built < 1 ? "Rend l'acier non utilisé." : 'Détruit ce bâtiment sans remboursement.',
+      icon: ICONS.demolish,
+      run: () => this.demolish(),
+    });
+    return list;
+  }
+
+  private stopButton(slot: number, units: number[]): CommandButton {
+    return {
+      slot,
+      title: 'Arrêter',
+      desc: 'Annule les ordres en cours.',
+      icon: ICONS.stop,
+      run: () => {
+        this.send({ t: 'stop', units });
+        this.audio.play('order');
+      },
+    };
+  }
+
+  private panels(): void {
+    if (this.kind === 'demo') return;
+    const units = this.selectedUnits();
+    const building = this.selectedBuilding();
+    const mine = building ? building.owner === this.viewer : units.length > 0 && units[0].owner === this.viewer;
+    const empty =
+      this.kind === 'play'
+        ? '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
+        : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Deux IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
+    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, mine }, empty);
+    this.hud.clock(this.tick);
+    if (this.me) this.hud.stocks(this.me);
+    this.hud.idle(this.viewer < 0 ? 0 : this.idleWorkers().length);
+    this.refreshCommands();
+    if (this.kind === 'play' && !$('advice').hidden) this.hud.steps(this.progress());
+    const own = building ? this.own.get(building.id) : null;
+    this.view.setRally(
+      building && own?.rally ? { x: building.tx + BUILDINGS[building.kind].w / 2, y: building.ty + BUILDINGS[building.kind].h / 2 } : null,
+      own?.rally ?? null,
+    );
+    if (this.perf) {
+      const f = this.view.frames;
+      $('perf').textContent =
+        `${Math.round(f.fps)} images/s\n${this.view.units.size} unités\nmoteur ${f.cost.toFixed(1).replace('.', ',')} ms par tic (max 50)\n` +
+        `${Math.round(f.drawn / 1000)} k triangles, qualité ${['maximale', 'haute', 'moyenne', 'basse', 'minimale'][this.view.quality]}`;
+    }
+  }
+
+  private progress(): Progress {
+    const p: Progress = { workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false };
+    for (const u of this.view.units.values()) {
+      if (u.owner !== this.viewer) continue;
+      if (u.kind === 'worker') p.workers++;
+      else p.army++;
+    }
+    p.army -= Math.min(3, p.army);
+    for (const b of this.view.buildings.values()) {
+      if (b.owner !== this.viewer || b.built < 1) continue;
+      if (b.kind === 'barracks') p.barracks = true;
+      if (b.kind === 'derrick') p.derrick = true;
+      if (b.kind === 'arsenal') p.arsenal = true;
+      if (b.kind === 'trench') p.trench++;
+    }
+    return p;
+  }
+
+  // ------------------------------------------------------------------ boucle
+
+  frame(now: number): void {
+    const dt = Math.min(0.1, (now - this.last) / 1000);
+    this.last = now;
+    if (this.kind === 'demo') {
+      // Lent survol du front derrière le menu.
+      const c = this.config.size / 2;
+      const t = now / 1000;
+      this.view.target = { x: c + Math.sin(t * 0.05) * 14, y: c - Math.sin(t * 0.05) * 14 };
+    } else if (this.active) {
+      this.input.update(dt);
+    }
+    this.view.render(now);
+    if (now - this.lastPanel > 80) {
+      this.lastPanel = now;
+      this.panels();
+    }
+    if (this.kind !== 'demo') this.minimap.draw(now, this.config);
+    this.adapt(dt);
+  }
+
+  /** Baisse la qualité par paliers si l'ordinateur peine durablement. */
+  private adapt(dt: number): void {
+    if (document.hidden || dt <= 0) return;
+    this.slow = Math.max(0, this.slow + (dt > 1 / 32 ? dt : -dt * 0.6));
+    if (this.slow > 3 && this.view.quality < 4) {
+      this.slow = 0;
+      this.view.setQuality(this.view.quality + 1);
+    }
+  }
+}

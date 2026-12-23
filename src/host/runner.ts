@@ -13,7 +13,9 @@ export type ToHost =
   | { type: 'start'; config: GameConfig; viewer: PlayerId }
   | { type: 'cmd'; cmd: Command }
   | { type: 'speed'; value: number }
-  | { type: 'pause'; value: boolean };
+  | { type: 'pause'; value: boolean }
+  /** Avance d'un coup, pour les tests. */
+  | { type: 'skip'; ticks: number };
 
 /** Fait avancer la partie au bon rythme et publie une photographie par tic. */
 export class Runner {
@@ -44,7 +46,17 @@ export class Runner {
       this.speed = m.value;
     } else if (m.type === 'pause') {
       this.paused = m.value;
+    } else if (m.type === 'skip') {
+      for (let i = 0; i < m.ticks && !this.world.over; i++) this.step();
+      this.publish(takeSnapshot(this.world, this.viewer, true));
     }
+  }
+
+  private step(): void {
+    const tick = this.world.tick + 1;
+    const cmds = this.schedule.get(tick) ?? [];
+    this.schedule.delete(tick);
+    this.world.step(cmds);
   }
 
   advance(now: number): void {
@@ -60,10 +72,7 @@ export class Runner {
     while (this.debt >= step && !this.world.over) {
       this.debt -= step;
       const t0 = performance.now();
-      const tick = this.world.tick + 1;
-      const cmds = this.schedule.get(tick) ?? [];
-      this.schedule.delete(tick);
-      this.world.step(cmds);
+      this.step();
       const snap = takeSnapshot(this.world, this.viewer, false);
       snap.cost = performance.now() - t0;
       this.publish(snap);

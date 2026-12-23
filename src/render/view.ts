@@ -1,0 +1,933 @@
+import {
+  BufferGeometry,
+  Color,
+  DirectionalLight,
+  DynamicDrawUsage,
+  Float32BufferAttribute,
+  Group,
+  HemisphereLight,
+  InstancedMesh,
+  Line,
+  LineBasicMaterial,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  OrthographicCamera,
+  PCFShadowMap,
+  PerspectiveCamera,
+  PlaneGeometry,
+  RingGeometry,
+  Scene,
+  SRGBColorSpace,
+  Vector3,
+  WebGLRenderer,
+  WebGLRenderTarget,
+  type DataTexture,
+} from 'three';
+import { BUILDINGS, BUILDING_KINDS, UNITS, UNIT_KINDS, type BuildingKind, type UnitKind } from '../sim/data';
+import { generateMap, type GameMap } from '../sim/map';
+import {
+  B,
+  B_STRIDE,
+  F_CARRYING,
+  F_MOVING,
+  F_TRENCH,
+  F_WORKING,
+  U,
+  U_STRIDE,
+  VISIBLE,
+  type Snapshot,
+} from '../sim/snapshot';
+import type { GameConfig } from '../sim/types';
+import { Effects } from './effects';
+import { InstancedModel } from './instanced';
+import { makeFogTexture, modelMaterial, shared } from './materials';
+import { buildingGeometry, N_E, N_N, N_S, N_W, scaffoldGeometry, trenchGeometry, unitGeometry, wireGeometry } from './models';
+import { col, TEAM_COLORS } from './palette';
+import { Terrain } from './terrain';
+
+type SolidKind = Exclude<BuildingKind, 'trench' | 'wire'>;
+const SOLID_KINDS = BUILDING_KINDS.filter((k): k is SolidKind => k !== 'trench' && k !== 'wire');
+
+export interface UnitView {
+  id: number;
+  kind: UnitKind;
+  owner: number;
+  x: number;
+  y: number;
+  px: number;
+  py: number;
+  dx: number;
+  dy: number;
+  ax: number;
+  ay: number;
+  hp: number;
+  flags: number;
+  order: number;
+  // Lissage propre à l'affichage
+  rx: number;
+  ry: number;
+  yx: number;
+  yy: number;
+  phase: number;
+  amp: number;
+  kick: number;
+  turret: number;
+  sink: number;
+  seen: number;
+}
+
+export interface BuildingView {
+  id: number;
+  kind: BuildingKind;
+  owner: number;
+  tx: number;
+  ty: number;
+  hp: number;
+  built: number;
+  train: number;
+  ax: number;
+  ay: number;
+  /** Faux si le bâtiment n'est plus en vue : dernière image connue. */
+  live: boolean;
+  seen: number;
+  turret: number;
+  kick: number;
+}
+
+interface Corpse {
+  kind: UnitKind;
+  owner: number;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  t: number;
+}
+
+const HEAD_HEIGHT: Record<UnitKind, number> = { worker: 1.05, rifle: 1.05, mg: 1, cavalry: 1.6, gun: 1.1, tank: 1.35 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2 };
+const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
+  hq: [[-0.75, 2.1, -0.95]],
+  barracks: [[-0.9, 1.5, -0.95]],
+  arsenal: [
+    [1.3, 2.4, -0.85],
+    [1.3, 2, -0.35],
+  ],
+};
+
+export class WorldView {
+  readonly renderer: WebGLRenderer;
+  readonly scene = new Scene();
+  readonly camera = new PerspectiveCamera(30, 1, 1, 260);
+  map!: GameMap;
+  units = new Map<number, UnitView>();
+  buildings = new Map<number, BuildingView>();
+  vis: Uint8Array | null = null;
+  selected = new Set<number>();
+  hovered = 0;
+  viewer = 0;
+  /** Point regardé par la caméra, en cases. */
+  target = { x: 20, y: 20 };
+  zoom = 30;
+  frames = { fps: 0, cost: 0, drawn: 0 };
+
+  private material = modelMaterial();
+  private world: Group | null = null;
+  private terrain!: Terrain;
+  private effects!: Effects;
+  private unitModels!: Record<UnitKind, InstancedModel>;
+  private buildingModels!: Record<SolidKind, InstancedModel>;
+  private trenches!: InstancedModel[];
+  private wires!: InstancedModel;
+  private scaffold!: InstancedModel;
+  private bars!: InstancedMesh;
+  private rings!: InstancedMesh;
+  private bigRings!: InstancedMesh;
+  private tiles!: InstancedMesh;
+  private rally!: Line;
+  private range!: Mesh;
+  private ghost: Mesh | null = null;
+  private ghostKind: BuildingKind | null = null;
+  private corpses: Corpse[] = [];
+  private pings: { x: number; y: number; t: number; css: string }[] = [];
+  private fog!: DataTexture;
+  private fogNow!: Float32Array;
+  private explored = 0;
+  private treesTick = 0;
+  private nodesDirty = false;
+  private trenchDirty = true;
+  private sun = new DirectionalLight('#ffe9c4', 3.1);
+  private hemi = new HemisphereLight('#c9dbea', '#7d6b4c', 1.75);
+  private teamRgb: Color[] = [];
+  private snapAt = 0;
+  private interval = 50;
+  private snapNo = 0;
+  private lastFrame = 0;
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0 };
+  private tileList: { x: number; y: number; ok: boolean }[] = [];
+  private tmp = new Vector3();
+  private m4 = new Matrix4();
+  private geometries = new Map<string, BufferGeometry>();
+
+  constructor(readonly canvas: HTMLCanvasElement) {
+    this.renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = PCFShadowMap;
+    this.scene.background = col('#1c1812');
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.set(2048, 2048);
+    this.sun.shadow.bias = -0.0006;
+    this.sun.shadow.normalBias = 0.03;
+    this.scene.add(this.sun, this.sun.target, this.hemi);
+  }
+
+  private geo(key: string, make: () => BufferGeometry): BufferGeometry {
+    let g = this.geometries.get(key);
+    if (!g) {
+      g = make();
+      this.geometries.set(key, g);
+    }
+    return g;
+  }
+
+  /** Prépare une nouvelle partie. */
+  load(config: GameConfig, viewer: number): void {
+    if (this.world) {
+      this.scene.remove(this.world);
+      this.terrain.dispose();
+    }
+    this.viewer = viewer;
+    this.units.clear();
+    this.buildings.clear();
+    this.selected.clear();
+    this.corpses = [];
+    this.pings = [];
+    this.vis = null;
+    this.ghost = null;
+    this.ghostKind = null;
+    this.tileList = [];
+    this.explored = 0;
+    this.trenchDirty = true;
+    this.map = generateMap(config.seed, config.size);
+    this.teamRgb = config.players.map((p) => col(TEAM_COLORS[p.color % TEAM_COLORS.length].css));
+    this.fog = makeFogTexture(config.size);
+    this.fogNow = new Float32Array(config.size * config.size);
+    const g = new Group();
+    this.world = g;
+    this.scene.add(g);
+    this.terrain = new Terrain(this.map, config.seed, this.material);
+    g.add(this.terrain.group);
+    const model = (key: string, make: () => BufferGeometry, cap: number, shadow = true, receive = false): InstancedModel =>
+      new InstancedModel(g, this.geo(key, make), this.material, cap, shadow, receive);
+    this.unitModels = Object.fromEntries(
+      UNIT_KINDS.map((k) => [k, model(`u:${k}`, () => unitGeometry(k), 64)]),
+    ) as Record<UnitKind, InstancedModel>;
+    this.buildingModels = Object.fromEntries(
+      SOLID_KINDS.map((k) => [k, model(`b:${k}`, () => buildingGeometry(k), 8, true, true)]),
+    ) as Record<SolidKind, InstancedModel>;
+    this.trenches = Array.from({ length: 16 }, (_, m) => model(`t:${m}`, () => trenchGeometry(m), 16, true, true));
+    this.wires = model('wire', wireGeometry, 32);
+    this.scaffold = model('scaffold', scaffoldGeometry, 8);
+    this.effects = new Effects(this.material, (x, y) => this.terrain.heightAt(x, y));
+    g.add(this.effects.group);
+
+    const overlay = (geo: BufferGeometry, cap: number, opacity: number, depth: boolean, order: number): InstancedMesh => {
+      const mesh = new InstancedMesh(
+        geo,
+        new MeshBasicMaterial({ transparent: true, opacity, depthTest: depth, depthWrite: false }),
+        cap,
+      );
+      mesh.instanceMatrix.setUsage(DynamicDrawUsage);
+      mesh.setColorAt(0, col('#ffffff'));
+      mesh.frustumCulled = false;
+      mesh.renderOrder = order;
+      g.add(mesh);
+      return mesh;
+    };
+    this.bars = overlay(new PlaneGeometry(1, 1), 1600, 1, false, 9);
+    const ring = new RingGeometry(0.88, 1, 28);
+    ring.rotateX(-Math.PI / 2);
+    this.rings = overlay(ring, 700, 0.95, true, 3);
+    const thin = new RingGeometry(0.965, 1, 56);
+    thin.rotateX(-Math.PI / 2);
+    this.bigRings = overlay(thin, 32, 0.95, true, 3);
+    const tile = new PlaneGeometry(0.94, 0.94);
+    tile.rotateX(-Math.PI / 2);
+    this.tiles = overlay(tile, 128, 0.45, false, 4);
+    this.rally = new Line(new BufferGeometry(), new LineBasicMaterial({ color: '#f3ead2', transparent: true, opacity: 0.8, depthTest: false }));
+    this.rally.renderOrder = 4;
+    this.rally.frustumCulled = false;
+    g.add(this.rally);
+    const range = new RingGeometry(0.985, 1, 72);
+    range.rotateX(-Math.PI / 2);
+    this.range = new Mesh(range, new MeshBasicMaterial({ color: '#f3ead2', transparent: true, opacity: 0.5, depthTest: false }));
+    this.range.renderOrder = 4;
+    g.add(this.range);
+    const s = this.map.starts[Math.max(0, viewer)];
+    this.target = viewer < 0 ? { x: config.size / 2, y: config.size / 2 } : { x: s.x + 3, y: s.y + 3 };
+  }
+
+  // ------------------------------------------------------------------ données
+
+  apply(s: Snapshot, now: number): void {
+    this.snapNo++;
+    if (this.snapAt > 0) this.interval = this.interval * 0.9 + Math.min(120, now - this.snapAt) * 0.1;
+    this.snapAt = now;
+    this.frames.cost = this.frames.cost * 0.95 + s.cost * 0.05;
+    const n = s.units.length / U_STRIDE;
+    for (let i = 0; i < n; i++) {
+      const o = i * U_STRIDE;
+      const d = s.units;
+      const id = d[o + U.id];
+      let v = this.units.get(id);
+      const x = d[o + U.x];
+      const y = d[o + U.y];
+      if (!v) {
+        v = {
+          id,
+          kind: UNIT_KINDS[d[o + U.kind]],
+          owner: d[o + U.owner],
+          x, y, px: x, py: y,
+          dx: d[o + U.dx], dy: d[o + U.dy], ax: d[o + U.ax], ay: d[o + U.ay],
+          hp: 1, flags: 0, order: 0,
+          rx: x, ry: y, yx: d[o + U.dx], yy: d[o + U.dy],
+          phase: (id * 1.7) % 6.28, amp: 0, kick: 0, turret: 0, sink: 0, seen: 0,
+        };
+        this.units.set(id, v);
+      } else {
+        v.px = v.x;
+        v.py = v.y;
+      }
+      v.x = x;
+      v.y = y;
+      v.dx = d[o + U.dx];
+      v.dy = d[o + U.dy];
+      v.ax = d[o + U.ax];
+      v.ay = d[o + U.ay];
+      v.hp = d[o + U.hp];
+      v.flags = d[o + U.flags];
+      v.order = d[o + U.order];
+      v.seen = this.snapNo;
+    }
+    for (const [id, v] of this.units) {
+      if (v.seen === this.snapNo) continue;
+      this.units.delete(id);
+      this.selected.delete(id);
+    }
+
+    const m = s.buildings.length / B_STRIDE;
+    for (let i = 0; i < m; i++) {
+      const o = i * B_STRIDE;
+      const d = s.buildings;
+      const id = d[o + B.id];
+      let v = this.buildings.get(id);
+      if (!v) {
+        v = {
+          id,
+          kind: BUILDING_KINDS[d[o + B.kind]],
+          owner: d[o + B.owner],
+          tx: d[o + B.tx], ty: d[o + B.ty],
+          hp: 1, built: 0, train: 0, ax: 1, ay: 0, live: true, seen: 0, turret: 0, kick: 0,
+        };
+        this.buildings.set(id, v);
+        this.trenchDirty = true;
+      }
+      if (v.built < 1 && d[o + B.built] >= 1) this.trenchDirty = true;
+      v.hp = d[o + B.hp];
+      v.built = d[o + B.built];
+      v.train = d[o + B.train];
+      v.ax = d[o + B.ax];
+      v.ay = d[o + B.ay];
+      v.live = true;
+      v.seen = this.snapNo;
+    }
+    if (s.vis) {
+      this.vis = s.vis;
+      let e = 0;
+      for (let i = 0; i < s.vis.length; i++) if (s.vis[i] > 0) e++;
+      this.explored = e;
+    }
+    for (const [id, v] of this.buildings) {
+      if (v.seen === this.snapNo) continue;
+      // Un bâtiment adverse sorti de la vue reste affiché tel qu'on l'a connu.
+      if (v.owner === this.viewer || this.viewer < 0 || this.footprintVisible(v)) {
+        this.buildings.delete(id);
+        this.selected.delete(id);
+        this.trenchDirty = true;
+      } else {
+        v.live = false;
+      }
+    }
+    for (const [id, amount] of s.nodes) {
+      const before = this.terrain.amounts.get(id) ?? 0;
+      this.terrain.amounts.set(id, amount);
+      if (amount <= 0 || Math.floor(before / 60) !== Math.floor(amount / 60)) this.nodesDirty = true;
+    }
+
+    for (const e of s.events) {
+      switch (e.t) {
+        case 'shot': {
+          const d = Math.hypot(e.tx - e.x, e.ty - e.y) || 1;
+          const big = e.kind === 'gun' || e.kind === 'tank';
+          this.effects.muzzle(e.x, e.y, (e.tx - e.x) / d, (e.ty - e.y) / d, big);
+          if (!big && (e.kind !== 'mg' || Math.random() < 0.6)) this.effects.tracer(e.x, e.y, e.tx, e.ty);
+          const u = this.units.get(e.from);
+          if (u) u.kick = 1;
+          const b = this.buildings.get(e.from);
+          if (b) b.kick = 1;
+          break;
+        }
+        case 'shell':
+          this.effects.shell(e.x, e.y, e.tx, e.ty, (e.ticks * this.interval) / 1000, e.heavy);
+          break;
+        case 'boom':
+          this.effects.explosion(e.x, e.y, e.heavy);
+          break;
+        case 'death':
+          this.corpses.push({ kind: e.kind, owner: e.owner, x: e.x, y: e.y, dx: e.dx, dy: e.dy, t: 0 });
+          if (e.kind === 'tank') this.effects.explosion(e.x, e.y, true);
+          break;
+        case 'collapse': {
+          const def = BUILDINGS[e.kind];
+          if (def.passable) this.effects.dust(e.x, e.y);
+          else this.effects.collapse(e.x, e.y, Math.max(def.w, def.h) * 0.5);
+          break;
+        }
+      }
+    }
+  }
+
+  private footprintVisible(b: BuildingView): boolean {
+    if (!this.vis) return true;
+    const def = BUILDINGS[b.kind];
+    for (let y = b.ty; y < b.ty + def.h; y++) {
+      for (let x = b.tx; x < b.tx + def.w; x++) if (this.vis[this.map.idx(x, y)] === VISIBLE) return true;
+    }
+    return false;
+  }
+
+  isExplored(x: number, y: number): boolean {
+    return this.vis === null || (this.map.inside(x, y) && this.vis[this.map.idx(x, y)] > 0);
+  }
+
+  nodeAmount(id: number): number {
+    return this.terrain.amounts.get(id) ?? 0;
+  }
+
+  heightAt(x: number, y: number): number {
+    return this.terrain.heightAt(x, y);
+  }
+
+  // ------------------------------------------------------------------ caméra
+
+  /** Bords masqués par l'interface, en pixels. */
+  insets = { left: 0, top: 0, bottom: 0 };
+
+  /** 0 = tout, puis moins de pixels, puis plus d'ombres. */
+  quality = 0;
+
+  setQuality(q: number): void {
+    this.quality = q;
+    this.sun.castShadow = q < 3;
+    this.resize();
+  }
+
+  resize(): void {
+    const w = this.canvas.clientWidth || 1;
+    const h = this.canvas.clientHeight || 1;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, [2, 1.5, 1, 1, 0.75][this.quality]));
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    // Centre l'image dans la zone laissée libre par l'interface.
+    const { left, top, bottom } = this.insets;
+    this.camera.setViewOffset(w, h, -left / 2, (bottom - top) / 2, w, h);
+  }
+
+  clampTarget(): void {
+    const S = this.map.size;
+    this.target.x = Math.min(S, Math.max(0, this.target.x));
+    this.target.y = Math.min(S, Math.max(0, this.target.y));
+    this.zoom = Math.min(74, Math.max(13, this.zoom));
+  }
+
+  private updateCamera(): void {
+    const { x, y } = this.target;
+    const d = this.zoom;
+    const pitch = 0.86 + Math.min(0.14, (d - 13) * 0.004);
+    const flat = Math.cos(pitch) * d * Math.SQRT1_2;
+    const h = this.terrain.heightAt(x, y);
+    this.camera.position.set(x - flat, h + Math.sin(pitch) * d, y + flat);
+    this.camera.lookAt(x, h, y);
+    this.camera.updateMatrixWorld();
+    const reach = d * 0.62 + 5;
+    const cam = this.sun.shadow.camera as OrthographicCamera;
+    cam.left = cam.bottom = -reach;
+    cam.right = cam.top = reach;
+    cam.near = 1;
+    cam.far = 120;
+    cam.updateProjectionMatrix();
+    // Position calée sur la grille de l'ombre pour éviter son scintillement.
+    const texel = (reach * 2) / 2048;
+    const sx = Math.round(x / texel) * texel;
+    const sy = Math.round(y / texel) * texel;
+    this.sun.target.position.set(sx, 0, sy);
+    this.sun.position.set(sx - 34, 44, sy - 14);
+    const px = this.canvas.clientHeight * this.renderer.getPixelRatio();
+    this.effects.setScale(px / (2 * Math.tan((this.camera.fov * Math.PI) / 360)));
+  }
+
+  /** Point du sol sous le curseur (pixels CSS relatifs au canevas). */
+  pick(px: number, py: number): { x: number; y: number } | null {
+    const v = this.tmp.set((px / this.canvas.clientWidth) * 2 - 1, 1 - (py / this.canvas.clientHeight) * 2, 0.5);
+    v.unproject(this.camera).sub(this.camera.position).normalize();
+    if (v.y > -0.05) return null;
+    const c = this.camera.position;
+    let h = 0.6;
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < 4; i++) {
+      const t = (h - c.y) / v.y;
+      x = c.x + v.x * t;
+      y = c.z + v.z * t;
+      h = this.terrain.heightAt(x, y);
+    }
+    return { x, y };
+  }
+
+  toScreen(x: number, y: number, up = 0.5): { x: number; y: number } {
+    const v = this.tmp.set(x, this.terrain.heightAt(x, y) + up, y).project(this.camera);
+    return { x: ((v.x + 1) / 2) * this.canvas.clientWidth, y: ((1 - v.y) / 2) * this.canvas.clientHeight };
+  }
+
+  /** Pixels par case au centre de l'écran. */
+  get scale(): number {
+    return this.canvas.clientHeight / (2 * Math.tan((this.camera.fov * Math.PI) / 360) * this.zoom);
+  }
+
+  unitAt(px: number, py: number, accept: (u: UnitView) => boolean): UnitView | null {
+    let best: UnitView | null = null;
+    let bestD = Infinity;
+    const s = this.scale;
+    for (const u of this.units.values()) {
+      if (!accept(u)) continue;
+      const p = this.toScreen(u.rx, u.ry, 0.45);
+      const r = Math.max(14, (UNITS[u.kind].radius + 0.3) * s);
+      const d = Math.hypot(p.x - px, p.y - py);
+      if (d < r && d < bestD) {
+        bestD = d;
+        best = u;
+      }
+    }
+    return best;
+  }
+
+  unitsIn(x0: number, y0: number, x1: number, y1: number, accept: (u: UnitView) => boolean): UnitView[] {
+    const out: UnitView[] = [];
+    for (const u of this.units.values()) {
+      if (!accept(u)) continue;
+      const p = this.toScreen(u.rx, u.ry, 0.4);
+      if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) out.push(u);
+    }
+    return out;
+  }
+
+  buildingAt(x: number, y: number): BuildingView | null {
+    let soft: BuildingView | null = null;
+    for (const b of this.buildings.values()) {
+      const def = BUILDINGS[b.kind];
+      if (x < b.tx || y < b.ty || x >= b.tx + def.w || y >= b.ty + def.h) continue;
+      if (!def.passable) return b;
+      soft = b;
+    }
+    return soft;
+  }
+
+  // ------------------------------------------------------------------ marques
+
+  ping(x: number, y: number, css: string): void {
+    this.pings.push({ x, y, t: 0, css });
+  }
+
+  /** Aperçu du bâtiment à placer. */
+  setGhost(kind: BuildingKind | null, tiles: { x: number; y: number; ok: boolean }[]): void {
+    this.tileList = tiles;
+    if (kind !== this.ghostKind) {
+      if (this.ghost) this.world?.remove(this.ghost);
+      this.ghost = null;
+      this.ghostKind = kind;
+      if (kind && kind !== 'trench' && kind !== 'wire') {
+        const mat = new MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.6 });
+        this.ghost = new Mesh(this.geo(`b:${kind}`, () => buildingGeometry(kind)), mat);
+        this.world?.add(this.ghost);
+      }
+    }
+    if (this.ghost && kind && tiles.length > 0) {
+      const def = BUILDINGS[kind];
+      const x = Math.min(...tiles.map((t) => t.x)) + def.w / 2;
+      const y = Math.min(...tiles.map((t) => t.y)) + def.h / 2;
+      this.ghost.position.set(x, this.terrain.heightAt(x, y) + 0.02, y);
+      (this.ghost.material as MeshBasicMaterial).color.set(tiles.every((t) => t.ok) ? '#ffffff' : '#ff7a6a');
+    }
+    if (this.ghost) this.ghost.visible = tiles.length > 0;
+  }
+
+  setRally(from: { x: number; y: number } | null, to: { x: number; y: number } | null): void {
+    this.rally.visible = from !== null && to !== null;
+    if (!from || !to) return;
+    const pts: number[] = [];
+    for (let i = 0; i <= 16; i++) {
+      const x = from.x + ((to.x - from.x) * i) / 16;
+      const y = from.y + ((to.y - from.y) * i) / 16;
+      pts.push(x, this.terrain.heightAt(x, y) + 0.25, y);
+    }
+    this.rally.geometry.setAttribute('position', new Float32BufferAttribute(pts, 3));
+  }
+
+  // ------------------------------------------------------------------ image
+
+  render(now: number): void {
+    const dt = Math.min(0.1, (now - this.lastFrame) / 1000 || 0.016);
+    this.lastFrame = now;
+    this.frames.fps = this.frames.fps * 0.95 + (1 / Math.max(dt, 0.001)) * 0.05;
+    shared.uTime.value = now / 1000;
+    this.updateFog(dt);
+    this.updateCamera();
+    const alpha = Math.min(1.15, (now - this.snapAt) / this.interval);
+    this.dirty.bars = this.dirty.rings = this.dirty.bigRings = this.dirty.tiles = 0;
+    this.drawUnits(alpha, dt);
+    this.drawBuildings(dt);
+    this.drawMarks(dt);
+    this.effects.update(dt);
+    this.finish(this.bars, this.dirty.bars);
+    this.finish(this.rings, this.dirty.rings);
+    this.finish(this.bigRings, this.dirty.bigRings);
+    this.finish(this.tiles, this.dirty.tiles);
+    this.renderer.render(this.scene, this.camera);
+    this.frames.drawn = this.renderer.info.render.triangles;
+  }
+
+  private finish(mesh: InstancedMesh, n: number): void {
+    mesh.count = n;
+    mesh.visible = n > 0;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+
+  private updateFog(dt: number): void {
+    const data = this.fog.image.data as Uint8Array;
+    const k = Math.min(1, dt * 7);
+    const f = this.fogNow;
+    const vis = this.vis;
+    for (let i = 0; i < f.length; i++) {
+      const goal = vis === null ? 1 : vis[i] === 0 ? 0 : vis[i] === 1 ? 0.5 : 1;
+      if (f[i] !== goal) {
+        f[i] += (goal - f[i]) * k;
+        if (Math.abs(goal - f[i]) < 0.004) f[i] = goal;
+        data[i] = Math.round(f[i] * 255);
+      }
+    }
+    this.fog.needsUpdate = true;
+    if (++this.treesTick >= 8) {
+      this.treesTick = 0;
+      this.terrain.refresh(this.vis, this.vis ? this.explored : this.map.size ** 2, this.nodesDirty);
+      this.nodesDirty = false;
+    }
+  }
+
+  private drawUnits(alpha: number, dt: number): void {
+    for (const k of UNIT_KINDS) this.unitModels[k].begin();
+    const turn = 1 - Math.exp(-dt * 12);
+    for (const u of this.units.values()) {
+      const tx = u.px + (u.x - u.px) * alpha;
+      const ty = u.py + (u.y - u.py) * alpha;
+      u.rx = tx;
+      u.ry = ty;
+      const moving = (u.flags & F_MOVING) !== 0;
+      const def = UNITS[u.kind];
+      u.yx += (u.dx - u.yx) * turn;
+      u.yy += (u.dy - u.yy) * turn;
+      const len = Math.hypot(u.yx, u.yy) || 1;
+      const cx = u.yx / len;
+      const cy = u.yy / len;
+      u.amp += ((moving ? (u.kind === 'cavalry' ? 0.75 : 0.62) : 0) - u.amp) * Math.min(1, dt * 10);
+      if (moving) u.phase += dt * (u.kind === 'cavalry' ? 13 : def.speed * 20 * 5.2);
+      u.kick = Math.max(0, u.kick - dt * (u.kind === 'gun' ? 2.2 : 7));
+      u.sink += (((u.flags & F_TRENCH) !== 0 ? 0.16 : 0) - u.sink) * Math.min(1, dt * 8);
+      const lx = u.ax * cx + u.ay * cy;
+      const lz = -u.ax * cy + u.ay * cx;
+      let c = 0;
+      let d = u.kick;
+      if (u.kind === 'tank') {
+        let diff = Math.atan2(lz, lx) - u.turret;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        u.turret += diff * Math.min(1, dt * 6);
+        c = u.turret;
+        if (moving && Math.random() < dt * 9) this.effects.dust(tx - cx * 0.7, ty - cy * 0.7);
+      } else if (u.kind === 'worker') {
+        c = (u.flags & F_CARRYING) !== 0 ? 1 : 0;
+        const w = (u.flags & F_WORKING) !== 0 ? Math.sin(shared.uTime.value * 7 + u.id) : 0;
+        d = w === 0 ? 0 : 0.35 + w * 0.65;
+      } else if (u.kind === 'cavalry' && moving && Math.random() < dt * 4) {
+        this.effects.dust(tx, ty);
+      }
+      const y = this.terrain.heightAt(tx, ty) - u.sink;
+      const t = this.teamRgb[u.owner];
+      const legs = u.kind === 'gun' || u.kind === 'mg' ? u.amp * 0.7 : u.amp;
+      this.unitModels[u.kind].push(tx, y, ty, cx, cy, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, u.kind === 'tank' ? 0 : legs, c, d);
+
+      const chosen = this.selected.has(u.id);
+      if (chosen || this.hovered === u.id) {
+        this.ring(tx, ty, def.radius + 0.16, u.owner === this.viewer ? '#f6efda' : '#e5533f', chosen ? 1 : 0.6);
+      }
+      if (chosen || this.hovered === u.id || u.hp < 0.999) {
+        this.bar(tx, y + HEAD_HEIGHT[u.kind], ty, 0.55 + def.radius * 0.7, u.hp, u.owner);
+      }
+    }
+
+    this.corpses = this.corpses.filter((c) => (c.t += dt) < 7);
+    for (const c of this.corpses) {
+      const t = this.teamRgb[c.owner];
+      const heavy = c.kind === 'tank' || c.kind === 'gun';
+      const fall = Math.min(1, c.t * 3);
+      const sink = Math.max(0, c.t - 5) * 0.25;
+      const y = this.terrain.heightAt(c.x, c.y) - sink;
+      this.unitModels[c.kind].push(
+        c.x, y + (heavy ? 0 : 0.08 * fall), c.y, c.dx, c.dy, 1, 1, 1,
+        t.r, t.g, t.b, heavy ? 0.28 : 0.8, 0, 0, 0, 0, heavy ? 0.06 : fall * 1.45,
+      );
+      if (heavy && c.t < 5 && Math.random() < dt * 8) this.effects.smoke(c.x, y + 0.7, c.y, true);
+    }
+    for (const k of UNIT_KINDS) this.unitModels[k].end();
+  }
+
+  private drawBuildings(dt: number): void {
+    for (const k of SOLID_KINDS) this.buildingModels[k].begin();
+    this.scaffold.begin();
+    for (const b of this.buildings.values()) {
+      const def = BUILDINGS[b.kind];
+      const chosen = this.selected.has(b.id);
+      const cx = b.tx + def.w / 2;
+      const cy = b.ty + def.h / 2;
+      if (b.kind === 'trench' || b.kind === 'wire') {
+        if (chosen) this.ring(cx, cy, 0.6, '#f6efda', 1);
+        if (b.built < 1 && b.live) this.tile(b.tx, b.ty, '#e8d9b0');
+        continue;
+      }
+      const y = this.terrain.heightAt(cx, cy);
+      const t = this.teamRgb[b.owner];
+      const roof = ROOF[b.kind];
+      const site = b.built < 1;
+      if (b.kind === 'pillbox') {
+        let diff = Math.atan2(b.ay, b.ax) - b.turret;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        b.turret += diff * Math.min(1, dt * 7);
+      }
+      this.buildingModels[b.kind].push(
+        cx, y + 0.02, cy, 1, 0, 1, 1, 1, t.r, t.g, t.b,
+        site ? -1 : 1, site ? 0.06 + b.built * roof : 0, 0, b.turret, 0,
+      );
+      if (site) this.scaffold.push(cx, y, cy, 1, 0, def.w * 0.96, roof * Math.min(1, 0.3 + b.built), def.h * 0.96, 1, 1, 1, 1);
+      if (b.live && !site) {
+        const smoking = b.train > 0 || b.kind === 'hq';
+        const chimneys = SMOKE[b.kind];
+        if (chimneys && smoking && Math.random() < dt * 3) {
+          const [sx, sy, sz] = chimneys[Math.floor(Math.random() * chimneys.length)];
+          this.effects.smoke(cx + sx, y + sy, cy + sz, b.kind === 'arsenal', 0.7);
+        }
+        if (b.hp < 0.65 && Math.random() < dt * (b.hp < 0.35 ? 14 : 6)) {
+          const sx = cx + (Math.random() - 0.5) * def.w * 0.7;
+          const sz = cy + (Math.random() - 0.5) * def.h * 0.7;
+          this.effects.smoke(sx, y + roof * 0.6, sz, true, 1.2);
+          if (b.hp < 0.4) this.effects.fire(sx, y + roof * 0.5, sz);
+        }
+      }
+      if (chosen || this.hovered === b.id) {
+        this.ring(cx, cy, Math.max(def.w, def.h) * 0.66, b.owner === this.viewer ? '#f6efda' : '#e5533f', chosen ? 1 : 0.6);
+      }
+      if (chosen || this.hovered === b.id || (b.live && b.hp < 0.999 && !site) || site) {
+        this.bar(cx, y + roof + 0.35, cy, def.w * 0.6, site ? b.built : b.hp, site ? -1 : b.owner);
+      }
+    }
+    for (const k of SOLID_KINDS) this.buildingModels[k].end();
+    this.scaffold.end();
+    if (this.trenchDirty) this.drawTrenches();
+  }
+
+  private drawTrenches(): void {
+    this.trenchDirty = false;
+    const S = this.map.size;
+    const dug = new Set<number>();
+    for (const b of this.buildings.values()) if (b.kind === 'trench' && b.built >= 1) dug.add(this.map.idx(b.tx, b.ty));
+    for (const t of this.trenches) t.begin();
+    this.wires.begin();
+    for (const b of this.buildings.values()) {
+      if (b.built < 1 || (b.kind !== 'trench' && b.kind !== 'wire')) continue;
+      const y = this.terrain.heightAt(b.tx + 0.5, b.ty + 0.5);
+      const c = this.teamRgb[b.owner];
+      if (b.kind === 'wire') {
+        this.wires.push(b.tx + 0.5, y, b.ty + 0.5, 1, 0, 1, 1, 1, c.r, c.g, c.b, 1);
+        continue;
+      }
+      const i = this.map.idx(b.tx, b.ty);
+      let mask = 0;
+      if (dug.has(i + 1)) mask |= N_E;
+      if (dug.has(i + S)) mask |= N_S;
+      if (dug.has(i - 1)) mask |= N_W;
+      if (dug.has(i - S)) mask |= N_N;
+      this.trenches[mask].push(b.tx + 0.5, y, b.ty + 0.5, 1, 0, 1, 1, 1, c.r, c.g, c.b, 1);
+    }
+    for (const t of this.trenches) t.end();
+    this.wires.end();
+  }
+
+  private drawMarks(dt: number): void {
+    for (const t of this.tileList) this.tile(t.x, t.y, t.ok ? '#8fd06a' : '#e5402f');
+    this.pings = this.pings.filter((p) => (p.t += dt) < 0.6);
+    for (const p of this.pings) this.ring(p.x, p.y, 0.75 * (1 - p.t / 0.6) + 0.12, p.css, 1);
+    // Portée de l'arme quand une seule unité est choisie.
+    this.range.visible = false;
+    if (this.selected.size === 1) {
+      const id = this.selected.values().next().value!;
+      const u = this.units.get(id);
+      const b = this.buildings.get(id);
+      const r = u ? UNITS[u.kind].weapon?.range : b ? BUILDINGS[b.kind].weapon?.range : undefined;
+      if (r && (u?.kind === 'gun' || u?.kind === 'mg' || b)) {
+        const x = u ? u.rx : b!.tx + BUILDINGS[b!.kind].w / 2;
+        const y = u ? u.ry : b!.ty + BUILDINGS[b!.kind].h / 2;
+        this.range.visible = true;
+        this.range.position.set(x, this.terrain.heightAt(x, y) + 0.1, y);
+        this.range.scale.setScalar(r);
+      }
+    }
+  }
+
+  private ring(x: number, y: number, r: number, css: string, bright: number): void {
+    const big = r > 0.95;
+    const mesh = big ? this.bigRings : this.rings;
+    const n = big ? this.dirty.bigRings++ : this.dirty.rings++;
+    if (n >= mesh.instanceMatrix.count) {
+      if (big) this.dirty.bigRings--;
+      else this.dirty.rings--;
+      return;
+    }
+    this.m4.makeScale(r, 1, r).setPosition(x, this.terrain.heightAt(x, y) + 0.09, y);
+    mesh.setMatrixAt(n, this.m4);
+    mesh.setColorAt(n, TMP.copy(col(css)).multiplyScalar(bright));
+  }
+
+  private tile(x: number, y: number, css: string): void {
+    const n = this.dirty.tiles;
+    if (n >= 128) return;
+    this.dirty.tiles++;
+    this.m4.makeTranslation(x + 0.5, this.terrain.heightAt(x + 0.5, y + 0.5) + 0.12, y + 0.5);
+    this.tiles.setMatrixAt(n, this.m4);
+    this.tiles.setColorAt(n, col(css));
+  }
+
+  /** Barre de vie, ou d'avancement d'un chantier quand owner vaut -1. */
+  private bar(x: number, y: number, z: number, w: number, frac: number, owner: number): void {
+    if (this.dirty.bars + 2 > 1600) return;
+    const h = 0.11 * Math.max(1, this.zoom / 32);
+    const e = this.camera.matrixWorld.elements;
+    const quad = (cx: number, width: number, height: number, color: Color): void => {
+      const n = this.dirty.bars++;
+      const a = this.bars.instanceMatrix.array as Float32Array;
+      const o = n * 16;
+      a[o] = e[0] * width;
+      a[o + 1] = e[1] * width;
+      a[o + 2] = e[2] * width;
+      a[o + 3] = 0;
+      a[o + 4] = e[4] * height;
+      a[o + 5] = e[5] * height;
+      a[o + 6] = e[6] * height;
+      a[o + 7] = 0;
+      a[o + 8] = e[8];
+      a[o + 9] = e[9];
+      a[o + 10] = e[10];
+      a[o + 11] = 0;
+      a[o + 12] = x + e[0] * cx;
+      a[o + 13] = y + e[1] * cx;
+      a[o + 14] = z + e[2] * cx;
+      a[o + 15] = 1;
+      this.bars.setColorAt(n, color);
+    };
+    const f = Math.min(1, Math.max(0, frac));
+    quad(0, w + 0.06, h + 0.06, col('#1a1712'));
+    const css = owner < 0 ? '#e8d9b0' : owner !== this.viewer && this.viewer >= 0 ? '#d8432f' : f > 0.6 ? '#8cc152' : f > 0.3 ? '#e0a83a' : '#d8432f';
+    if (f > 0) quad(-(w * (1 - f)) / 2, w * f, h, col(css));
+  }
+
+  // ------------------------------------------------------------------ vignettes
+
+  /** Dessine un modèle dans une petite image, pour les boutons de l'interface. */
+  portrait(kind: UnitKind | BuildingKind, color: number, size = 112): string {
+    const isUnit = kind in UNITS;
+    const geometry = isUnit
+      ? this.geo(`u:${kind}`, () => unitGeometry(kind as UnitKind))
+      : kind === 'trench'
+        ? this.geo('t:5', () => trenchGeometry(N_E | N_W))
+        : kind === 'wire'
+          ? this.geo('wire', wireGeometry)
+          : this.geo(`b:${kind}`, () => buildingGeometry(kind as SolidKind));
+    const scene = new Scene();
+    const fog = shared.uFog.value;
+    makeFogTexture(4).image.data!.fill(255);
+    const holder = new Group();
+    scene.add(holder);
+    const model = new InstancedModel(holder, geometry, this.material, 4, false);
+    const t = col(TEAM_COLORS[color % TEAM_COLORS.length].css);
+    const a = isUnit ? 0.5 : 0;
+    model.begin();
+    if (kind === 'trench' || kind === 'wire') {
+      for (const x of [-1, 0, 1]) model.push(x, 0, 0, 1, 0, 1, 1, 1, t.r, t.g, t.b, 1);
+    } else {
+      model.push(0, 0, 0, Math.cos(a), Math.sin(a), 1, 1, 1, t.r, t.g, t.b, 1, 0, 0, 0, 0);
+    }
+    model.end();
+    const sun = new DirectionalLight('#fff2da', 3.4);
+    sun.position.set(-3, 6, 4);
+    scene.add(sun, new HemisphereLight('#dfeaf2', '#8a7a5c', 2.2));
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox!;
+    const wide = kind === 'trench' || kind === 'wire' ? 1.35 : Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * 0.6;
+    const tall = Math.max(0, box.min.y) + box.max.y;
+    const half = Math.max(wide, tall * 0.62) * 1.06;
+    const cam = new OrthographicCamera(-half, half, half, -half, 0.1, 50);
+    const cy = Math.max(0, tall * 0.42);
+    cam.position.set(-8, cy + 7, 8);
+    cam.lookAt(0, cy, 0);
+    const rt = new WebGLRenderTarget(size, size, { samples: 4 });
+    const old = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(rt);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.clear();
+    this.renderer.render(scene, cam);
+    const px = new Uint8Array(size * size * 4);
+    this.renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
+    this.renderer.setRenderTarget(old);
+    rt.dispose();
+    shared.uFog.value = fog;
+    if (this.map) shared.uMapSize.value = this.map.size;
+    const c = document.createElement('canvas');
+    c.width = c.height = size;
+    const g = c.getContext('2d')!;
+    const img = g.createImageData(size, size);
+    // La cible de rendu est linéaire : conversion en sRGB et retournement vertical.
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const a = ((size - 1 - y) * size + x) * 4;
+        const b = (y * size + x) * 4;
+        for (let c = 0; c < 3; c++) img.data[b + c] = Math.round(255 * (px[a + c] / 255) ** (1 / 2.2));
+        img.data[b + 3] = px[a + 3];
+      }
+    }
+    g.putImageData(img, 0, 0);
+    return c.toDataURL();
+  }
+}
+
+const TMP = new Color();

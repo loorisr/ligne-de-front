@@ -1,0 +1,333 @@
+import {
+  AdditiveBlending,
+  BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
+  DynamicDrawUsage,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  MeshBasicMaterial,
+  NormalBlending,
+  Points,
+  Quaternion,
+  ShaderMaterial,
+  Vector3,
+  type Material,
+} from 'three';
+import { ModelBuilder } from './builder';
+import { InstancedModel } from './instanced';
+import { shellGeometry } from './models';
+import { col } from './palette';
+
+const MAX = 2600;
+const MAX_TRACERS = 300;
+const MAX_CRATERS = 180;
+
+interface Layer {
+  points: Points;
+  geo: BufferGeometry;
+  pos: Float32Array;
+  color: Float32Array;
+  size: Float32Array;
+  n: number;
+}
+
+/** Fumées, éclairs, traçantes, obus en vol et cratères. */
+export class Effects {
+  readonly group = new Group();
+  // Particules : position, vitesse, gravité, âge, durée, tailles, couleur, opacité
+  private px = new Float32Array(MAX);
+  private py = new Float32Array(MAX);
+  private pz = new Float32Array(MAX);
+  private vx = new Float32Array(MAX);
+  private vy = new Float32Array(MAX);
+  private vz = new Float32Array(MAX);
+  private grav = new Float32Array(MAX);
+  private age = new Float32Array(MAX).fill(1);
+  private life = new Float32Array(MAX).fill(0);
+  private s0 = new Float32Array(MAX);
+  private s1 = new Float32Array(MAX);
+  private rgb = new Float32Array(MAX * 3);
+  private alpha = new Float32Array(MAX);
+  private glow = new Uint8Array(MAX);
+  private cursor = 0;
+  private soft: Layer;
+  private bright: Layer;
+
+  private tracers: InstancedMesh;
+  private tr: { x: number; y: number; z: number; dx: number; dy: number; dz: number; len: number; t: number; dur: number }[] = [];
+  private shells: InstancedModel;
+  private sh: { x: number; y: number; z: number; tx: number; ty: number; tz: number; t: number; dur: number; arc: number; heavy: boolean }[] = [];
+  private craters: InstancedModel;
+  private cr: { x: number; y: number; z: number; s: number; a: number }[] = [];
+  private crNext = 0;
+
+  constructor(
+    model: Material,
+    private heightAt: (x: number, y: number) => number,
+  ) {
+    this.soft = this.makeLayer(false);
+    this.bright = this.makeLayer(true);
+    this.tracers = new InstancedMesh(
+      new BoxGeometry(1, 0.035, 0.035),
+      new MeshBasicMaterial({ color: col('#ffdf9a'), transparent: true, opacity: 0.85 }),
+      MAX_TRACERS,
+    );
+    this.tracers.instanceMatrix.setUsage(DynamicDrawUsage);
+    this.tracers.frustumCulled = false;
+    this.group.add(this.tracers);
+    this.shells = new InstancedModel(this.group, shellGeometry(), model, 64);
+    const b = new ModelBuilder();
+    b.cyl(0.85, 1.15, 0.12, 9, 0, -0.03, 0, '#5b4630');
+    b.cyl(0.72, 0.5, 0.02, 9, 0, 0.085, 0, '#33271b');
+    this.craters = new InstancedModel(this.group, b.build(), model, MAX_CRATERS, false, true);
+  }
+
+  private makeLayer(additive: boolean): Layer {
+    const geo = new BufferGeometry();
+    const pos = new Float32Array(MAX * 3);
+    const color = new Float32Array(MAX * 4);
+    const size = new Float32Array(MAX);
+    for (const [name, arr, n] of [
+      ['position', pos, 3],
+      ['aColor', color, 4],
+      ['aSize', size, 1],
+    ] as const) {
+      const a = new BufferAttribute(arr, n);
+      a.setUsage(DynamicDrawUsage);
+      geo.setAttribute(name, a);
+    }
+    const mat = new ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: additive ? AdditiveBlending : NormalBlending,
+      uniforms: { uScale: { value: 500 } },
+      vertexShader: /* glsl */ `
+        attribute vec4 aColor; attribute float aSize; uniform float uScale; varying vec4 vC;
+        void main() {
+          vC = aColor;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          gl_PointSize = aSize * uScale / -mv.z;
+        }`,
+      fragmentShader: /* glsl */ `
+        varying vec4 vC;
+        void main() {
+          vec2 d = gl_PointCoord - 0.5;
+          float r = length(d) * 2.0;
+          if (r > 1.0) discard;
+          gl_FragColor = vec4(vC.rgb, vC.a * (1.0 - r * r));
+          #include <colorspace_fragment>
+        }`,
+    });
+    const points = new Points(geo, mat);
+    points.frustumCulled = false;
+    points.renderOrder = additive ? 6 : 5;
+    this.group.add(points);
+    return { points, geo, pos, color, size, n: 0 };
+  }
+
+  setScale(pixels: number): void {
+    (this.soft.points.material as ShaderMaterial).uniforms.uScale.value = pixels;
+    (this.bright.points.material as ShaderMaterial).uniforms.uScale.value = pixels;
+  }
+
+  private spawn(
+    x: number, y: number, z: number, vx: number, vy: number, vz: number,
+    life: number, s0: number, s1: number, css: string, alpha: number, grav = 0, glow = false,
+  ): void {
+    const i = this.cursor;
+    this.cursor = (this.cursor + 1) % MAX;
+    this.px[i] = x;
+    this.py[i] = y;
+    this.pz[i] = z;
+    this.vx[i] = vx;
+    this.vy[i] = vy;
+    this.vz[i] = vz;
+    this.grav[i] = grav;
+    this.age[i] = 0;
+    this.life[i] = life;
+    this.s0[i] = s0;
+    this.s1[i] = s1;
+    const c = col(css);
+    this.rgb[i * 3] = c.r;
+    this.rgb[i * 3 + 1] = c.g;
+    this.rgb[i * 3 + 2] = c.b;
+    this.alpha[i] = alpha;
+    this.glow[i] = glow ? 1 : 0;
+  }
+
+  muzzle(x: number, z: number, dx: number, dz: number, big: boolean): void {
+    const y = this.heightAt(x, z) + (big ? 0.6 : 0.5);
+    const r = big ? 1 : 0.55;
+    const mx = x + dx * r;
+    const mz = z + dz * r;
+    this.spawn(mx, y, mz, 0, 0, 0, big ? 0.12 : 0.07, big ? 1.1 : 0.45, big ? 0.7 : 0.3, '#ffcf70', 1, 0, true);
+    if (big) {
+      for (let k = 0; k < 6; k++) {
+        this.spawn(mx, y, mz, dx * (1 + k * 0.5) + rnd(0.4), 0.3 + rnd(0.2), dz * (1 + k * 0.5) + rnd(0.4), 0.9 + Math.random() * 0.6, 0.3, 1.1, '#cfc6b4', 0.4);
+      }
+    } else if (Math.random() < 0.3) {
+      this.spawn(mx, y, mz, dx * 0.4, 0.35, dz * 0.4, 0.6, 0.15, 0.45, '#d5cdbb', 0.3);
+    }
+  }
+
+  tracer(x: number, z: number, tx: number, tz: number): void {
+    if (this.tr.length >= MAX_TRACERS) return;
+    const y = this.heightAt(x, z) + 0.5;
+    const ty = this.heightAt(tx, tz) + 0.4;
+    const dx = tx - x + rnd(0.25);
+    const dy = ty - y;
+    const dz = tz - z + rnd(0.25);
+    const len = Math.hypot(dx, dy, dz) || 1;
+    this.tr.push({ x, y, z, dx: dx / len, dy: dy / len, dz: dz / len, len, t: 0, dur: len / 55 });
+  }
+
+  shell(x: number, z: number, tx: number, tz: number, seconds: number, heavy: boolean): void {
+    const d = Math.hypot(tx - x, tz - z);
+    this.sh.push({
+      x,
+      y: this.heightAt(x, z) + 0.7,
+      z,
+      tx,
+      ty: this.heightAt(tx, tz),
+      tz,
+      t: 0,
+      dur: Math.max(0.05, seconds),
+      arc: heavy ? d * 0.22 : 0.15,
+      heavy,
+    });
+  }
+
+  explosion(x: number, z: number, heavy: boolean): void {
+    const y = this.heightAt(x, z);
+    const n = heavy ? 1 : 0.5;
+    this.spawn(x, y + 0.4, z, 0, 0, 0, 0.16, 2.6 * n, 1.8 * n, '#ffd98c', 1, 0, true);
+    this.spawn(x, y + 0.5, z, 0, 0.6, 0, 0.32, 1.7 * n, 2.6 * n, '#ff8a3a', 0.8, 0, true);
+    for (let k = 0; k < (heavy ? 12 : 5); k++) {
+      const a = Math.random() * 6.28;
+      const s = 1 + Math.random() * 2.4;
+      this.spawn(x, y + 0.2, z, Math.cos(a) * s * 0.7, 2.5 + Math.random() * 3.5 * n, Math.sin(a) * s * 0.7, 0.7 + Math.random() * 0.4, 0.22, 0.12, '#4b3a26', 1, 9);
+    }
+    for (let k = 0; k < (heavy ? 8 : 3); k++) {
+      this.spawn(x + rnd(0.5), y + 0.3, z + rnd(0.5), rnd(0.6), 0.8 + Math.random() * 0.9, rnd(0.6), 1.3 + Math.random(), 0.7 * n, 2 * n, k % 2 ? '#6d5c47' : '#8b7f6d', 0.6);
+    }
+    if (heavy) this.crater(x, z, 0.55 + Math.random() * 0.35);
+  }
+
+  crater(x: number, z: number, s: number): void {
+    const c = { x, y: this.heightAt(x, z), z, s, a: Math.random() * 6.28 };
+    if (this.cr.length < MAX_CRATERS) this.cr.push(c);
+    else this.cr[this.crNext] = c;
+    this.crNext = (this.crNext + 1) % MAX_CRATERS;
+    this.drawCraters();
+  }
+
+  private drawCraters(): void {
+    this.craters.begin();
+    for (const c of this.cr) this.craters.push(c.x, c.y, c.z, Math.cos(c.a), Math.sin(c.a), c.s, 1, c.s, 1, 1, 1, 1);
+    this.craters.end();
+  }
+
+  collapse(x: number, z: number, size: number): void {
+    const y = this.heightAt(x, z);
+    for (let k = 0; k < 10 * size; k++) {
+      this.spawn(x + rnd(size), y + Math.random(), z + rnd(size), rnd(1), 0.5 + Math.random() * 1.4, rnd(1), 1.6 + Math.random() * 1.2, 0.9, 2.6, k % 3 ? '#a3957d' : '#5f564a', 0.7);
+    }
+    for (let k = 0; k < size; k++) this.explosion(x + rnd(size), z + rnd(size), true);
+  }
+
+  smoke(x: number, y: number, z: number, dark: boolean, size = 1): void {
+    this.spawn(x + rnd(0.1), y, z + rnd(0.1), 0.25 + rnd(0.1), 0.8, -0.12 + rnd(0.1), 2.4 + Math.random(), 0.3 * size, 1.3 * size, dark ? '#3a3530' : '#b9b3a6', dark ? 0.55 : 0.35);
+  }
+
+  fire(x: number, y: number, z: number): void {
+    this.spawn(x + rnd(0.3), y, z + rnd(0.3), 0.1, 1.1, 0, 0.45, 0.6, 0.15, '#ff9238', 0.85, 0, true);
+  }
+
+  dust(x: number, z: number): void {
+    this.spawn(x + rnd(0.2), this.heightAt(x, z) + 0.1, z + rnd(0.2), rnd(0.2), 0.3, rnd(0.2), 0.9, 0.2, 0.75, '#a08a63', 0.3);
+  }
+
+  spark(x: number, y: number, z: number): void {
+    for (let k = 0; k < 3; k++) this.spawn(x, y, z, rnd(1.4), 1 + Math.random(), rnd(1.4), 0.3, 0.12, 0.05, '#ffd27a', 1, 6, true);
+  }
+
+  update(dt: number): void {
+    this.soft.n = 0;
+    this.bright.n = 0;
+    for (let i = 0; i < MAX; i++) {
+      if (this.age[i] >= this.life[i]) continue;
+      this.age[i] += dt;
+      if (this.age[i] >= this.life[i]) continue;
+      this.vy[i] -= this.grav[i] * dt;
+      this.px[i] += this.vx[i] * dt;
+      this.py[i] += this.vy[i] * dt;
+      this.pz[i] += this.vz[i] * dt;
+      const k = this.age[i] / this.life[i];
+      const l = this.glow[i] ? this.bright : this.soft;
+      const n = l.n++;
+      l.pos[n * 3] = this.px[i];
+      l.pos[n * 3 + 1] = this.py[i];
+      l.pos[n * 3 + 2] = this.pz[i];
+      l.color[n * 4] = this.rgb[i * 3];
+      l.color[n * 4 + 1] = this.rgb[i * 3 + 1];
+      l.color[n * 4 + 2] = this.rgb[i * 3 + 2];
+      l.color[n * 4 + 3] = this.alpha[i] * (1 - k);
+      l.size[n] = this.s0[i] + (this.s1[i] - this.s0[i]) * k;
+    }
+    for (const l of [this.soft, this.bright]) {
+      l.geo.setDrawRange(0, l.n);
+      for (const a of ['position', 'aColor', 'aSize']) l.geo.getAttribute(a).needsUpdate = true;
+    }
+    this.updateTracers(dt);
+    this.updateShells(dt);
+  }
+
+  private updateTracers(dt: number): void {
+    const m = new Matrix4();
+    const q = new Quaternion();
+    const X = new Vector3(1, 0, 0);
+    const dir = new Vector3();
+    const p = new Vector3();
+    const s = new Vector3();
+    let n = 0;
+    this.tr = this.tr.filter((t) => (t.t += dt) < t.dur + 0.05);
+    for (const t of this.tr) {
+      const head = Math.min(t.len, (t.t / t.dur) * t.len);
+      const tail = Math.max(0, head - 1.4);
+      if (head - tail < 0.05) continue;
+      dir.set(t.dx, t.dy, t.dz);
+      q.setFromUnitVectors(X, dir);
+      const mid = (head + tail) / 2;
+      p.set(t.x + t.dx * mid, t.y + t.dy * mid, t.z + t.dz * mid);
+      s.set(head - tail, 1, 1);
+      this.tracers.setMatrixAt(n++, m.compose(p, q, s));
+    }
+    this.tracers.count = n;
+    this.tracers.visible = n > 0;
+    this.tracers.instanceMatrix.needsUpdate = true;
+  }
+
+  private updateShells(dt: number): void {
+    this.shells.begin();
+    this.sh = this.sh.filter((s) => (s.t += dt) < s.dur);
+    for (const s of this.sh) {
+      const k = s.t / s.dur;
+      const x = s.x + (s.tx - s.x) * k;
+      const z = s.z + (s.tz - s.z) * k;
+      const y = s.y + (s.ty - s.y) * k + s.arc * 4 * k * (1 - k);
+      const dx = s.tx - s.x;
+      const dz = s.tz - s.z;
+      const d = Math.hypot(dx, dz) || 1;
+      const slope = (s.ty - s.y + s.arc * 4 * (1 - 2 * k)) / d;
+      const size = s.heavy ? 1.25 : 0.7;
+      this.shells.push(x, y, z, dx / d, dz / d, size, size, size, 1, 1, 1, 1, 0, 0, 0, 0, Math.atan(slope));
+      if (s.heavy && Math.random() < 0.35) this.spawn(x, y, z, 0, 0.05, 0, 0.5, 0.12, 0.35, '#cfc8ba', 0.3);
+    }
+    this.shells.end();
+  }
+}
+
+const rnd = (r: number): number => (Math.random() * 2 - 1) * r;

@@ -142,15 +142,18 @@ export class World {
       const s = this.map.starts[p.id];
       this.addBuilding(p.id, 'hq', s.x, s.y, true);
     }
-    for (let i = 0; i < total; i++) this.spawnStressUnit(i % this.players.length);
+    for (let i = 0; i < total; i++) this.spawnStressUnit(i % this.players.length, this.rng.range(0, 0.44));
   }
 
-  private spawnStressUnit(owner: PlayerId): void {
+  /** `ahead` : fraction du chemin déjà parcourue vers l'adversaire. */
+  private spawnStressUnit(owner: PlayerId, ahead = 0): void {
     const mix: UnitKind[] = ['rifle', 'rifle', 'rifle', 'rifle', 'mg', 'cavalry', 'gun', 'tank'];
     const kind = mix[this.rng.int(mix.length)];
     const s = this.map.starts[owner];
     const e = this.map.starts[1 - owner];
-    const spot = this.map.nearestFree(s.x + 2 + this.rng.range(-13, 17), s.y + 2 + this.rng.range(-13, 17));
+    const at = (from: number, to: number): number =>
+      Math.min(this.config.size - 1, Math.max(0, from + (to - from) * ahead + 2 + this.rng.range(-13, 13)));
+    const spot = this.map.nearestFree(at(s.x, e.x), at(s.y, e.y));
     const goal = this.map.nearestFree(e.x + 2 + this.rng.range(-10, 10), e.y + 2 + this.rng.range(-10, 10));
     if (!spot || !goal) return;
     const u = this.spawn(owner, kind, spot[0] + 0.5, spot[1] + 0.5);
@@ -633,6 +636,10 @@ export class World {
           attack: false,
         });
       }
+    } else if (kind === 'worker') {
+      // Sans ralliement, un nouveau sapeur part récolter au plus près.
+      const n = nearestNode(this, u.x, u.y, 14, true);
+      if (n) this.giveOrder(u, { k: 'harvest', node: n.id });
     }
   }
 

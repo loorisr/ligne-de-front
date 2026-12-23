@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Ligne de front</title>
+    <meta name="claude:search" content="Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires, pendant la Première Guerre mondiale. On récolte de l'acier, on construit une base, on creuse des tranchées et on mène fusiliers, canons et chars contre une IA. Vue 3D low-poly posée sur une carte d'état-major en papier. RTS 14-18, jeu de guerre." />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <canvas id="view" aria-label="Champ de bataille"></canvas>
+    <div id="box" hidden></div>
+
+    <div id="hud" hidden>
+      <header id="top">
+        <div id="stocks">
+          <div class="stock" data-tip="Acier. Récolté par les sapeurs sur les gisements.">
+            <svg viewBox="0 0 24 24"><path d="M3 17l3-7h12l3 7z" fill="#5d6a73" /><path d="M6 10h12l1.3 3H4.7z" fill="#93a2ab" /></svg>
+            <b id="steel">0</b>
+          </div>
+          <div class="stock" data-tip="Pétrole. Produit par les derricks. Sert aux canons et aux chars.">
+            <svg viewBox="0 0 24 24"><path d="M12 2c4 6 7 9 7 13a7 7 0 01-14 0c0-4 3-7 7-13z" fill="#1d1a16" /><path d="M9 14c0 3 1 4 3 5" stroke="#8c8472" stroke-width="1.6" fill="none" /></svg>
+            <b id="oil">0</b>
+          </div>
+          <div class="stock" data-tip="Hommes mobilisables. Ils reviennent lentement : ne les gaspille pas.">
+            <svg viewBox="0 0 24 24"><path d="M3 15c0-6 4-9 9-9s9 3 9 9z" fill="#4c5a45" /><path d="M1 15h22v2.4H1z" fill="#38432f" /><path d="M8 5.5h8v1.8H8z" fill="#38432f" /></svg>
+            <b id="men">0</b>
+          </div>
+          <div class="stock" data-tip="Population : unités en vie et en formation, sur le maximum autorisé.">
+            <svg viewBox="0 0 24 24"><circle cx="8" cy="7" r="3.4" fill="#6b4a33" /><circle cx="16.5" cy="8" r="2.9" fill="#8d6a4c" /><path d="M2 20c0-6 2-9 6-9s6 3 6 9z" fill="#6b4a33" /><path d="M14.5 20c0-4-.6-6-1.4-7.2 5-2.6 9-.3 9 7.2z" fill="#8d6a4c" /></svg>
+            <b id="pop">0</b>
+          </div>
+        </div>
+        <div id="status">
+          <span id="age">Grande Guerre, 1914-1918</span>
+          <span id="clock">0:00</span>
+          <button id="speed" type="button" data-tip="Vitesse du jeu">×1</button>
+          <button id="mute" type="button" data-tip="Couper ou remettre le son">Son</button>
+          <button id="pause" type="button" data-tip="Pause et réglages (Échap)">Menu</button>
+        </div>
+      </header>
+
+      <aside id="advice" aria-label="Premiers pas">
+        <button id="advice-close" type="button" aria-label="Fermer les conseils">Fermer</button>
+        <h2>Premiers pas</h2>
+        <ol id="steps"></ol>
+      </aside>
+
+      <div id="toasts" role="status"></div>
+      <div id="perf" hidden></div>
+      <div id="mode" hidden></div>
+
+      <section id="bottom">
+        <div id="map-panel">
+          <canvas id="minimap" width="200" height="200" aria-label="Mini-carte"></canvas>
+          <button id="idle" type="button" hidden data-tip="Sapeur inactif suivant (Tab)"></button>
+        </div>
+        <div id="info"></div>
+        <div id="commands"></div>
+      </section>
+    </div>
+
+    <div id="tip" role="tooltip" hidden></div>
+    <div id="screen"></div>
+    <div id="boot">Déploiement de la carte…</div>
+    <script type="module" src="/src/client/main.ts"></script>
+  </body>
+</html>
