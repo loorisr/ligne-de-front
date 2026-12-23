@@ -4,7 +4,7 @@ import type { BuildingView, UnitView } from '../render/view';
 import type { Game } from './game';
 import { GRID, learnKey } from './keys';
 
-export type Mode = { t: 'attack' } | { t: 'build'; kind: BuildingKind } | null;
+export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | null;
 
 const EDGE = 7;
 
@@ -51,7 +51,10 @@ export class Input {
       const r = mini.getBoundingClientRect();
       const p = game.minimap.toWorld(e.clientX - r.left, e.clientY - r.top);
       if (!p) return;
-      if (e.button === 2 || (this.mode?.t === 'attack' && e.type === 'pointerdown')) {
+      if (this.mode?.t === 'signal' && e.type === 'pointerdown') {
+        if (e.button !== 2) game.signalAt(p.x, p.y);
+        this.setMode(null);
+      } else if (e.button === 2 || (this.mode?.t === 'attack' && e.type === 'pointerdown')) {
         game.orderMove(p.x, p.y, this.mode?.t === 'attack', e.shiftKey);
         this.setMode(null);
       } else {
@@ -82,7 +85,9 @@ export class Input {
     this.game.hud.mode(
       m === null
         ? null
-        : m.t === 'attack'
+        : m.t === 'signal'
+          ? 'Cible pour tes alliés : clique sur la carte ou la mini-carte (clic droit pour annuler)'
+          : m.t === 'attack'
           ? "Marche d'attaque : clique sur la destination (clic droit pour annuler)"
           : BUILDINGS[m.kind].line
             ? `${BUILDINGS[m.kind].name} : maintiens le clic et trace une ligne (clic droit pour annuler)`
@@ -140,6 +145,12 @@ export class Input {
     const m = this.mode!;
     if (m.t === 'attack') {
       this.game.attackMoveAt(px, py, shift);
+      this.setMode(null);
+      return;
+    }
+    if (m.t === 'signal') {
+      const p = this.game.view.pick(px, py);
+      if (p) this.game.signalAt(p.x, p.y);
       this.setMode(null);
       return;
     }
@@ -331,6 +342,7 @@ export class Input {
     switch (e.code) {
       case 'Escape':
         if (this.mode) this.setMode(null);
+        else if (game.diplo.open) game.diplo.toggle(false);
         else if (game.view.selected.size > 0) game.select([]);
         else game.escape();
         break;
@@ -344,6 +356,9 @@ export class Input {
         break;
       case 'KeyH':
         game.gotoHq();
+        break;
+      case 'KeyN':
+        game.diplo.toggle();
         break;
       case 'KeyG':
         game.selectArmy();

@@ -135,7 +135,7 @@ export class Diplomat {
       const gift = d.gifts[b][this.me] - this.gifts[b];
       this.gifts[b] = d.gifts[b][this.me];
       if (gift > 0) {
-        o += Math.min(30, (gift / 10) * TRAITS[this.temper].greed);
+        o += Math.min(28, (gift / 14) * TRAITS[this.temper].greed);
         if (gift >= 40) out.push({ t: 'say', to: b, line: 'thanks' });
       }
       const treason = d.betrayals[b] - this.betrayals[b];

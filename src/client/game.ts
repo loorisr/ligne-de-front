@@ -1,9 +1,11 @@
-import { BUILDINGS, UNITS, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, TPS, UNITS, type BuildingKind, type UnitKind } from '../sim/data';
 import type { MyState, OwnBuilding, Snapshot } from '../sim/snapshot';
-import type { Command, GameConfig, NoticeCode } from '../sim/types';
+import type { Command, GameConfig, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
+import type { PlayerStats } from '../sim/world';
 import { startGame, type GameHost } from '../host/host';
 import { WorldView, type BuildingView, type UnitView } from '../render/view';
 import { Audio } from './audio';
+import { DiploPanel } from './diplomacy';
 import { Hud, ICONS, type CommandButton, type Progress } from './hud';
 import { Input, isUnit } from './input';
 import { detectLayout } from './keys';
@@ -16,6 +18,8 @@ export interface EndReport {
   won: boolean | null;
   winner: string;
   surrendered: boolean;
+  /** Éliminé alors que les autres se battent encore. */
+  early: boolean;
   tick: number;
   rows: { name: string; trained: number; losses: number; kills: number; built: number; steel: number }[];
 }
@@ -44,6 +48,7 @@ export class Game {
   readonly hud = new Hud();
   readonly audio = new Audio();
   readonly minimap: Minimap;
+  readonly diplo = new DiploPanel();
   readonly input: Input;
   kind: Kind = 'demo';
   /** Vrai quand le joueur a la main (ni menu ni pause). */
@@ -57,7 +62,7 @@ export class Game {
   private me: MyState | null = null;
   private own = new Map<number, OwnBuilding>();
   private tick = 0;
-  private lastAlert: { x: number; y: number } | null = null;
+  private lastAlert: { x: number; y: number; tick: number } | null = null;
   private idleCursor = 0;
   private last = 0;
   private lastPanel = 0;
@@ -66,6 +71,8 @@ export class Game {
   private surrendered = false;
   private normalQuality = 0;
   private perf = false;
+  private foreign = new Map<string, string>();
+  private talked = false;
   private slow = 0;
   private occupied = new Uint8Array(0);
   private occupiedAt = -1;
@@ -76,10 +83,23 @@ export class Game {
     this.minimap = new Minimap($('minimap') as HTMLCanvasElement, this.view);
     this.input = new Input(this);
     this.hud.onQueueCancel = (building, index) => this.send({ t: 'cancelTrain', building, index });
+    this.hud.portraitOf = (kind, owner) => {
+      const color = this.config.players[owner].color;
+      const key = `${kind}:${color}`;
+      let url = this.foreign.get(key);
+      if (!url) this.foreign.set(key, (url = this.view.portrait(kind, color)));
+      return url;
+    };
     this.hud.onNarrow = (kind, remove) => {
       const keep = this.selectedUnits().filter((u) => (u.kind === kind) !== remove);
       this.select(keep.map((u) => u.id));
     };
+    this.diplo.onCommand = (c) => {
+      if (c.t === 'diplo') this.talked = true;
+      this.send(c);
+      this.audio.play('order');
+    };
+    this.diplo.onSignal = (kind) => this.signal(kind);
     $('idle').addEventListener('click', () => this.nextIdle());
     $('pause').addEventListener('click', () => this.escape());
     $('mute').addEventListener('click', () => this.setMuted(!this.audio.muted));
@@ -112,6 +132,7 @@ export class Game {
     this.tick = 0;
     this.ended = false;
     this.surrendered = false;
+    this.talked = false;
     this.lastAlert = null;
     this.occupiedAt = -1;
     this.view.load(config, this.viewer);
@@ -120,8 +141,9 @@ export class Game {
     this.minimap.load();
     this.input.reset();
     this.hud.resetSteps();
+    this.diplo.load(config, this.viewer, kind === 'play' || kind === 'watch');
     this.makePortraits(config.players[Math.max(0, this.viewer)].color);
-    this.view.zoom = kind === 'play' ? 33 : kind === 'demo' ? 36 : 50;
+    this.view.zoom = kind === 'play' ? 33 : kind === 'demo' ? 36 : config.players.length > 2 ? 66 : 50;
     this.speedIndex = 0;
     this.host = startGame(config, this.viewer, (s) => {
       if (session === this.session) this.receive(s);
@@ -187,7 +209,10 @@ export class Game {
     this.own.clear();
     for (const b of s.own) this.own.set(b.id, b);
     if (this.kind === 'demo') return;
+    if (s.diplo && this.viewer >= 0) this.view.relations = s.diplo.relations[this.viewer];
+    this.diplo.update(s.diplo, s.tick);
     for (const e of s.events) {
+      this.report(e, s.events);
       switch (e.t) {
         case 'shot': {
           const v = e.kind === 'mg' || e.kind === 'pillbox' ? 'mg' : e.kind === 'gun' ? 'gun' : e.kind === 'tank' ? 'cannon' : 'rifle';
@@ -201,10 +226,10 @@ export class Game {
           if (!BUILDINGS[e.kind].passable) this.sound('collapse', e.x, e.y);
           break;
         case 'trained':
-          this.audio.play('ready', 0.7);
+          if (e.owner === this.viewer) this.audio.play('ready', 0.7);
           break;
         case 'notice':
-          this.notice(e.code, e.x, e.y, e.kind);
+          if (e.player === this.viewer) this.notice(e.code, e.x, e.y, e.kind);
           break;
       }
     }
@@ -214,19 +239,82 @@ export class Game {
       const names = this.config.players.map((p) => p.name);
       const won = this.viewer < 0 ? null : s.over.winners.includes(this.viewer);
       if (won !== null) this.audio.play(won ? 'win' : 'lose');
-      const over = s.over;
-      const session = this.session;
-      setTimeout(() => {
-        if (session !== this.session) return;
-        this.onEnd({
-          won,
-          surrendered: this.surrendered,
-          winner: over.winners.map((w) => names[w]).join(', '),
-          tick: s.tick,
-          rows: over.stats.map((x, i) => ({ name: names[i], ...x })),
-        });
-      }, 1600);
+      const allies = s.over.winners.filter((w) => w !== this.viewer).map((w) => names[w]);
+      this.finish({ won, early: false, winner: allies.join(' et '), tick: s.tick }, s.stats ?? []);
+    } else if (!this.ended && s.stats && this.viewer >= 0) {
+      this.ended = true;
+      this.active = false;
+      this.audio.play('lose');
+      this.finish({ won: false, early: true, winner: '', tick: s.tick }, s.stats);
     }
+  }
+
+  private finish(r: Omit<EndReport, 'rows' | 'surrendered'>, stats: PlayerStats[]): void {
+    const session = this.session;
+    const rows = stats.map((x, i) => ({ name: this.config.players[i].name, ...x }));
+    setTimeout(() => {
+      if (session === this.session) this.onEnd({ ...r, surrendered: this.surrendered, rows });
+    }, 1600);
+  }
+
+  /** Suit la fin de la partie après une élimination. */
+  spectate(): void {
+    this.viewer = -1;
+    this.kind = 'watch';
+    this.me = null;
+    this.ended = false;
+    this.active = true;
+    this.view.spectate();
+    this.diplo.watch();
+    this.host?.spectate();
+    $('stocks').style.visibility = 'hidden';
+    $('advice').hidden = true;
+    this.refreshCommands();
+  }
+
+  /** Dépêches diplomatiques, appels des alliés. */
+  private report(e: SimEvent, all: SimEvent[]): void {
+    if (this.kind === 'stress') return;
+    const n = this.diplo.news(e, all);
+    if (n) {
+      this.hud.toast(n.text, n.bad, 6000);
+      this.audio.play(n.sound);
+    }
+    if (e.t === 'signal' && e.kind !== 'steel') {
+      this.minimap.alert(e.x, e.y, '#7cc4ee');
+      this.view.ping(e.x, e.y, '#7cc4ee');
+      if (e.from !== this.viewer) this.lastAlert = { x: e.x, y: e.y, tick: this.tick };
+    }
+  }
+
+  private signal(kind: SignalKind): void {
+    if (kind === 'attack') {
+      this.input.setMode({ t: 'signal' });
+      return;
+    }
+    const hq = [...this.view.buildings.values()].find((b) => b.owner === this.viewer && b.kind === 'hq');
+    // L'endroit attaqué s'il est récent, sinon le quartier général.
+    const recent = this.lastAlert && this.tick - this.lastAlert.tick < 30 * TPS ? this.lastAlert : null;
+    const at = recent ?? (hq ? { x: hq.tx + 2, y: hq.ty + 2 } : this.view.target);
+    this.send({ t: 'signal', kind, x: at.x, y: at.y });
+    this.audio.play('order');
+  }
+
+  signalAt(x: number, y: number): void {
+    this.send({ t: 'signal', kind: 'attack', x, y });
+    this.audio.play('order');
+  }
+
+  stance(owner: number): Relation {
+    if (owner === this.viewer) return 'ally';
+    return this.view.relations?.[owner] ?? 'enemy';
+  }
+
+  private tag(owner: number): string {
+    const name = this.config.players[owner].name;
+    if (this.viewer < 0) return name;
+    if (this.config.players.length < 3) return 'Ennemi';
+    return `${name}, ${{ ally: 'allié', neutral: 'en trêve', enemy: 'ennemi' }[this.stance(owner)]}`;
   }
 
   private sound(v: Parameters<Audio['play']>[0], x: number, y: number): void {
@@ -247,7 +335,7 @@ export class Game {
     if (lack) this.hud.flashLack(lack);
     this.hud.toast(text, alarm || lack !== null || code === 'badPlace');
     if (x !== undefined && y !== undefined) {
-      this.lastAlert = { x, y };
+      this.lastAlert = { x, y, tick: this.tick };
       if (alarm) this.minimap.alert(x, y);
       if (code === 'built') this.minimap.alert(x, y, '#fff6dd');
     }
@@ -357,7 +445,7 @@ export class Game {
   }
 
   gotoAlert(): void {
-    if (this.lastAlert) this.view.target = { ...this.lastAlert };
+    if (this.lastAlert) this.view.target = { x: this.lastAlert.x, y: this.lastAlert.y };
   }
 
   gotoHq(): void {
@@ -391,7 +479,7 @@ export class Game {
       }
       return;
     }
-    const foe = this.view.unitAt(px, py, (u) => u.owner !== this.viewer) ?? this.foeBuilding(p.x, p.y);
+    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy') ?? this.foeBuilding(p.x, p.y);
     if (foe) {
       const x = isUnit(foe) ? foe.x : foe.tx + BUILDINGS[foe.kind].w / 2;
       const y = isUnit(foe) ? foe.y : foe.ty + BUILDINGS[foe.kind].h / 2;
@@ -409,7 +497,7 @@ export class Game {
       if (node !== null) {
         this.send({ t: 'harvest', units: workers, node, queue });
         handled = true;
-      } else if (b && b.owner === this.viewer && (b.built < 1 || (b.hp < 0.999 && b.kind !== 'trench'))) {
+      } else if (b && this.stance(b.owner) === 'ally' && (b.built < 1 || (b.hp < 0.999 && b.kind !== 'trench'))) {
         this.send({ t: 'assist', units: workers, building: b.id, queue });
         handled = true;
       } else if (!b && oil && this.view.isExplored(oil.x, oil.y)) {
@@ -428,7 +516,7 @@ export class Game {
 
   private foeBuilding(x: number, y: number): BuildingView | null {
     const b = this.view.buildingAt(x, y);
-    return b && b.owner !== this.viewer && !(BUILDINGS[b.kind].passable && b.kind === 'trench') ? b : null;
+    return b && this.stance(b.owner) === 'enemy' && !(BUILDINGS[b.kind].passable && b.kind === 'trench') ? b : null;
   }
 
   private nodeAt(x: number, y: number): number | null {
@@ -458,7 +546,7 @@ export class Game {
 
   attackMoveAt(px: number, py: number, queue: boolean): void {
     const units = this.commandable().map((u) => u.id);
-    const foe = this.view.unitAt(px, py, (u) => u.owner !== this.viewer);
+    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy');
     const p = this.view.pick(px, py);
     if (foe) this.send({ t: 'attack', units, target: foe.id, queue });
     else if (p) return this.orderMove(p.x, p.y, true, queue);
@@ -628,11 +716,12 @@ export class Game {
     const units = this.selectedUnits();
     const building = this.selectedBuilding();
     const mine = building ? building.owner === this.viewer : units.length > 0 && units[0].owner === this.viewer;
+    const owner = building?.owner ?? units[0]?.owner;
     const empty =
       this.kind === 'play'
         ? '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
-        : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Deux IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
-    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, mine }, empty);
+        : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Les IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
+    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
     this.hud.clock(this.tick);
     if (this.me) this.hud.stocks(this.me);
     this.hud.idle(this.viewer < 0 ? 0 : this.idleWorkers().length);
@@ -652,7 +741,7 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;

@@ -30,6 +30,8 @@ export interface Selection {
   building: BuildingView | null;
   own: OwnBuilding | null;
   mine: boolean;
+  /** Nom et relation du propriétaire, si ce n'est pas le joueur. */
+  tag: string;
 }
 
 export const ICONS = {
@@ -41,7 +43,7 @@ export const ICONS = {
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
 
-function esc(s: string): string {
+export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 }
 
@@ -53,17 +55,20 @@ export function costText(c: Cost): string {
   return parts.join(', ');
 }
 
-const STEPS: { text: string; done: (h: Progress) => boolean }[] = [
+const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress) => boolean }[] = [
   { text: 'Clique sur ton quartier général et forme des sapeurs.', done: (h) => h.workers >= 8 },
   { text: 'Choisis des sapeurs et construis une caserne.', done: (h) => h.barracks },
+  { text: 'Ouvre la diplomatie (N) et propose une trêve ou une alliance.', done: (h) => h.talks === true, skip: (h) => h.talks === null },
   { text: 'Bâtis un derrick sur la flaque de pétrole.', done: (h) => h.derrick },
   { text: 'Forme au moins 6 combattants à la caserne.', done: (h) => h.army >= 6 },
-  { text: 'Creuse une tranchée côté ennemi (à droite) et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
+  { text: 'Creuse une tranchée entre ta base et le centre de la carte et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
   { text: 'Détruis le QG, les casernes et les arsenaux ennemis.', done: () => false },
 ];
 
 export interface Progress {
+  /** Null quand il n'y a rien à négocier. */
+  talks: boolean | null;
   workers: number;
   army: number;
   barracks: boolean;
@@ -73,7 +78,7 @@ export interface Progress {
 }
 
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
-function morph(old: Element, next: Element): void {
+export function morph(old: Element, next: Element): void {
   if (old.childNodes.length !== next.childNodes.length) {
     old.replaceChildren(...next.childNodes);
     return;
@@ -95,6 +100,8 @@ function morph(old: Element, next: Element): void {
 /** Panneaux de l'interface. Ne connaît ni la simulation ni la 3D. */
 export class Hud {
   portraits = new Map<string, string>();
+  /** Vignette aux couleurs d'un autre camp. */
+  portraitOf: (kind: UnitKind | BuildingKind, owner: number) => string = (k) => this.portrait(k);
   onQueueCancel: (building: number, index: number) => void = () => {};
   onNarrow: (kind: UnitKind, remove: boolean) => void = () => {};
   private commandKey = '';
@@ -200,7 +207,7 @@ export class Hud {
     if (text) $('mode').textContent = text;
   }
 
-  toast(text: string, bad = false): void {
+  toast(text: string, bad = false, ms = 3400): void {
     const box = $('toasts');
     for (const t of box.children) if (t.textContent === text) t.remove();
     while (box.children.length >= 4) box.firstElementChild!.remove();
@@ -208,7 +215,7 @@ export class Hud {
     t.className = bad ? 'toast bad' : 'toast';
     t.textContent = text;
     box.append(t);
-    setTimeout(() => t.remove(), 3400);
+    setTimeout(() => t.remove(), ms);
   }
 
   resetSteps(): void {
@@ -219,11 +226,11 @@ export class Hud {
     const items = [...$('steps').children];
     let next = -1;
     STEPS.forEach((s, i) => {
-      if (s.done(p)) this.stepsDone.add(i);
+      if (s.done(p) || s.skip?.(p)) this.stepsDone.add(i);
       if (next < 0 && !this.stepsDone.has(i)) next = i;
     });
     items.forEach((li, i) => {
-      li.className = this.stepsDone.has(i) && i < next ? 'done' : i === next ? 'next' : '';
+      li.className = STEPS[i].skip?.(p) ? '' : this.stepsDone.has(i) && i < next ? 'done' : i === next ? 'next' : '';
     });
   }
 
@@ -263,7 +270,7 @@ export class Hud {
   info(sel: Selection, empty: string): void {
     let html: string;
     if (sel.building) html = this.buildingSheet(sel);
-    else if (sel.units.length === 1) html = this.unitSheet(sel.units[0], sel.mine);
+    else if (sel.units.length === 1) html = this.unitSheet(sel.units[0], sel);
     else if (sel.units.length > 1) html = this.troopSheet(sel.units);
     else html = empty;
     if (html === this.infoKey) return;
@@ -273,14 +280,14 @@ export class Hud {
     morph($('info'), next);
   }
 
-  private unitSheet(u: UnitView, mine: boolean): string {
+  private unitSheet(u: UnitView, { mine, tag }: Selection): string {
     const d = UNITS[u.kind];
     const w = d.weapon;
-    const state = [mine ? ORDER_LABELS[u.order] : 'Ennemi'];
+    const state = [mine ? ORDER_LABELS[u.order] : tag];
     if (u.flags & F_TRENCH) state.push('à couvert');
     if (w && w.setup > 0) state.push(u.flags & F_DEPLOYED ? 'en batterie' : 'à mettre en batterie');
     return (
-      `<div class="sheet"><div><img class="portrait" src="${this.portraits.get(u.kind)}" alt="">${this.gauge(u.hp)}</div>` +
+      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
       `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
       (w
@@ -306,7 +313,7 @@ export class Hud {
     const b = sel.building!;
     const d = BUILDINGS[b.kind];
     const site = b.built < 1;
-    const state = !sel.mine ? (b.live ? 'Ennemi' : 'Ennemi, dernière position connue') : site ? `En chantier, ${Math.floor(b.built * 100)} %` : '';
+    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) : site ? `En chantier, ${Math.floor(b.built * 100)} %` : '';
     const q = sel.own?.queue ?? [];
     const queue = q.length
       ? `<div class="queue">${q
@@ -317,7 +324,7 @@ export class Hud {
           .join('')}</div>`
       : `<p class="desc">${esc(d.desc)}</p>`;
     return (
-      `<div class="sheet"><div><img class="portrait" src="${this.portraits.get(b.kind)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
+      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${queue}` +
       `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span></div></div></div>`
     );

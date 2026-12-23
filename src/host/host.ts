@@ -8,6 +8,7 @@ export interface GameHost {
   send(cmd: Command): void;
   setSpeed(value: number): void;
   setPaused(value: boolean): void;
+  spectate(): void;
   skip(ticks: number): void;
   dispose(): void;
 }
@@ -58,6 +59,7 @@ export function startGame(config: GameConfig, viewer: PlayerId, onSnapshot: (s: 
     send: (cmd) => post({ type: 'cmd', cmd }),
     setSpeed: (value) => post({ type: 'speed', value }),
     setPaused: (value) => post({ type: 'pause', value }),
+    spectate: () => post({ type: 'spectate' }),
     skip: (ticks) => post({ type: 'skip', ticks }),
     dispose: () => stop(),
   };

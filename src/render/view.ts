@@ -38,7 +38,7 @@ import {
   VISIBLE,
   type Snapshot,
 } from '../sim/snapshot';
-import type { GameConfig } from '../sim/types';
+import type { Relation, GameConfig } from '../sim/types';
 import { Effects } from './effects';
 import { InstancedModel } from './instanced';
 import { makeFogTexture, modelMaterial, shared } from './materials';
@@ -127,6 +127,8 @@ export class WorldView {
   selected = new Set<number>();
   hovered = 0;
   viewer = 0;
+  /** Relation de chaque camp avec le joueur ; null pour un spectateur. */
+  relations: Relation[] | null = null;
   /** Point regardé par la caméra, en cases. */
   target = { x: 20, y: 20 };
   zoom = 30;
@@ -205,12 +207,13 @@ export class WorldView {
     this.corpses = [];
     this.pings = [];
     this.vis = null;
+    this.relations = null;
     this.ghost = null;
     this.ghostKind = null;
     this.tileList = [];
     this.explored = 0;
     this.trenchDirty = true;
-    this.map = generateMap(config.seed, config.size);
+    this.map = generateMap(config.seed, config.size, config.players.length);
     this.teamRgb = config.players.map((p) => col(TEAM_COLORS[p.color % TEAM_COLORS.length].css));
     this.fog = makeFogTexture(config.size);
     this.fogNow = new Float32Array(config.size * config.size);
@@ -267,6 +270,14 @@ export class WorldView {
     g.add(this.range);
     const s = this.map.starts[Math.max(0, viewer)];
     this.target = viewer < 0 ? { x: config.size / 2, y: config.size / 2 } : { x: s.x + 3, y: s.y + 3 };
+  }
+
+  /** Le joueur éliminé découvre toute la carte. */
+  spectate(): void {
+    this.viewer = -1;
+    this.relations = null;
+    this.vis = null;
+    this.selected.clear();
   }
 
   // ------------------------------------------------------------------ données
@@ -343,7 +354,8 @@ export class WorldView {
       v.live = true;
       v.seen = this.snapNo;
     }
-    if (s.vis) {
+    // Un état encore en route peut dater d'avant le passage en spectateur.
+    if (s.vis && this.viewer >= 0) {
       this.vis = s.vis;
       let e = 0;
       for (let i = 0; i < s.vis.length; i++) if (s.vis[i] > 0) e++;
@@ -680,7 +692,7 @@ export class WorldView {
 
       const chosen = this.selected.has(u.id);
       if (chosen || this.hovered === u.id) {
-        this.ring(tx, ty, def.radius + 0.16, u.owner === this.viewer ? '#f6efda' : '#e5533f', chosen ? 1 : 0.6);
+        this.ring(tx, ty, def.radius + 0.16, this.tone(u.owner), chosen ? 1 : 0.6);
       }
       if (chosen || this.hovered === u.id || u.hp < 0.999) {
         this.bar(tx, y + HEAD_HEIGHT[u.kind], ty, 0.55 + def.radius * 0.7, u.hp, u.owner);
@@ -746,7 +758,7 @@ export class WorldView {
         }
       }
       if (chosen || this.hovered === b.id) {
-        this.ring(cx, cy, Math.max(def.w, def.h) * 0.66, b.owner === this.viewer ? '#f6efda' : '#e5533f', chosen ? 1 : 0.6);
+        this.ring(cx, cy, Math.max(def.w, def.h) * 0.66, this.tone(b.owner), chosen ? 1 : 0.6);
       }
       if (chosen || this.hovered === b.id || (b.live && b.hp < 0.999 && !site) || site) {
         this.bar(cx, y + roof + 0.35, cy, def.w * 0.6, site ? b.built : b.hp, site ? -1 : b.owner);
@@ -828,6 +840,13 @@ export class WorldView {
     this.tiles.setColorAt(n, col(css));
   }
 
+  /** Couleur des repères : à soi, allié, en trêve ou ennemi. */
+  private tone(owner: number): string {
+    if (owner === this.viewer || this.viewer < 0) return '#f6efda';
+    const r = this.relations?.[owner] ?? 'enemy';
+    return r === 'ally' ? '#7cc4ee' : r === 'neutral' ? '#f0c65a' : '#e0452f';
+  }
+
   /** Barre de vie, ou d'avancement d'un chantier quand owner vaut -1. */
   private bar(x: number, y: number, z: number, w: number, frac: number, owner: number): void {
     if (this.dirty.bars + 2 > 1600) return;
@@ -857,7 +876,8 @@ export class WorldView {
     };
     const f = Math.min(1, Math.max(0, frac));
     quad(0, w + 0.06, h + 0.06, col('#1a1712'));
-    const css = owner < 0 ? '#e8d9b0' : owner !== this.viewer && this.viewer >= 0 ? '#d8432f' : f > 0.6 ? '#8cc152' : f > 0.3 ? '#e0a83a' : '#d8432f';
+    const foreign = owner !== this.viewer && this.viewer >= 0;
+    const css = owner < 0 ? '#e8d9b0' : foreign ? this.tone(owner) : f > 0.6 ? '#8cc152' : f > 0.3 ? '#e0a83a' : '#d8432f';
     if (f > 0) quad(-(w * (1 - f)) / 2, w * f, h, col(css));
   }
 

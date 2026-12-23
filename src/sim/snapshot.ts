@@ -61,7 +61,9 @@ export interface Snapshot {
   own: OwnBuilding[];
   /** Envoyé de temps en temps seulement. */
   diplo: DiploState | null;
-  over: { winners: PlayerId[]; stats: PlayerStats[] } | null;
+  over: { winners: PlayerId[] } | null;
+  /** Bilan, envoyé à la fin de la partie ou dès que ce joueur est éliminé. */
+  stats: PlayerStats[] | null;
   /** Durée de calcul du tic, en ms. */
   cost: number;
 }
@@ -196,7 +198,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
             rally: b.rally && { x: b.rally.x, y: b.rally.y },
           })),
     diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
-    over: w.over ? { winners: w.winners, stats: w.players.map((x) => ({ ...x.stats })) } : null,
+    over: w.over ? { winners: w.winners } : null,
+    stats: w.over || p?.defeated ? w.players.map((x) => ({ ...x.stats })) : null,
     cost: 0,
   };
 }

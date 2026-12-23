@@ -2,7 +2,7 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette première version contient le premier âge, 1914-1918 : une carte générée à partir d'un numéro, la récolte, la construction, six unités, neuf bâtiments et une IA à trois niveaux.
+Cette version contient le premier âge, 1914-1918 : une carte générée à partir d'un numéro, la récolte, la construction, six unités, neuf bâtiments, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie.
 
 ## Lancer le jeu
 
@@ -26,6 +26,25 @@ Le but est de détruire le quartier général, les casernes et les arsenaux adve
 - **Flèches, bords de l'écran, molette** : bouger et zoomer.
 - **Ctrl + 1 à 9** : enregistrer un groupe ; le chiffre seul le rappelle.
 - **Tab, G, H, Espace, Échap** : sapeur inactif, armée, quartier général, dernière alerte, menu.
+- **N** : diplomatie, à partir de trois camps.
+
+## Plusieurs camps
+
+À trois ou quatre camps, le menu propose trois sortes de relations :
+
+- **Diplomatie** : tous ennemis au départ, tout se négocie en jeu.
+- **Équipes** : toi et une IA contre les autres, alliances définitives.
+- **Guerre totale** : chacun pour soi, aucun accord.
+
+En diplomatie :
+
+- Une **trêve** dure 5 minutes et peut être prolongée pendant la dernière.
+- Une **alliance** partage la vue, les soins, les réparations et la victoire. Il doit toujours rester au moins un adversaire.
+- **Rompre** un accord laisse 20 secondes de préavis, et tous les camps s'en souviennent.
+- Un **don** d'acier ou de pétrole améliore l'opinion d'une IA. Son caractère (loyal, opportuniste ou belliqueux) est affiché.
+- Les **signaux** demandent à un allié de l'aide, de l'acier, ou d'attaquer un point de la carte.
+
+Un joueur éliminé peut observer la suite de la partie.
 
 ## Vérifier
 
@@ -33,6 +52,7 @@ Le but est de détruire le quartier général, les casernes et les arsenaux adve
 npm test                               # règles et déterminisme
 npm run bench -- 1000 60               # 1 000 unités, 60 s simulées
 npm run tournoi -- 8 hard normal       # 8 parties IA contre IA
+npm run melee -- 4 3 libre             # 4 parties à 3 camps ; ou « equipes », « guerre »
 ```
 
 ## Organisation
@@ -49,12 +69,10 @@ Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométri
 
 ## Limites actuelles
 
-- Deux camps seulement. Le moteur gère déjà plusieurs joueurs et leurs relations, mais les cartes n'ont que deux départs.
 - Pas de sauvegarde de partie.
 - Un seul âge.
 
 ## Suite prévue
 
-1. Mêlée à plusieurs camps, alliances et diplomatie.
-2. Âges suivants, jusqu'à la guerre moderne : drones, brouillage, robots.
-3. Multijoueur en ligne.
+1. Âges suivants, jusqu'à la guerre moderne : drones, brouillage, robots.
+2. Multijoueur en ligne.

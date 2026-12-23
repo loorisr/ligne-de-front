@@ -1,5 +1,5 @@
 import { TPS } from '../sim/data';
-import { takeSnapshot, type Snapshot } from '../sim/snapshot';
+import { SPECTATOR, takeSnapshot, type Snapshot } from '../sim/snapshot';
 import type { Command, GameConfig, PlayerCommand, PlayerId } from '../sim/types';
 import { World } from '../sim/world';
 
@@ -14,6 +14,8 @@ export type ToHost =
   | { type: 'cmd'; cmd: Command }
   | { type: 'speed'; value: number }
   | { type: 'pause'; value: boolean }
+  /** Joueur éliminé : il voit désormais toute la carte et n'ordonne plus rien. */
+  | { type: 'spectate' }
   /** Avance d'un coup, pour les tests. */
   | { type: 'skip'; ticks: number };
 
@@ -46,6 +48,9 @@ export class Runner {
       this.speed = m.value;
     } else if (m.type === 'pause') {
       this.paused = m.value;
+    } else if (m.type === 'spectate') {
+      this.viewer = SPECTATOR;
+      this.publish(takeSnapshot(this.world, this.viewer, true));
     } else if (m.type === 'skip') {
       for (let i = 0; i < m.ticks && !this.world.over; i++) this.step();
       this.publish(takeSnapshot(this.world, this.viewer, true));
