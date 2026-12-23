@@ -2,13 +2,17 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient trois âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
 | Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, char moyen, char lourd, obusier de 105, canon antiaérien, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne |
-| Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, équipe antichar, pilote de drones, robot de combat, véhicule de combat, char de combat, canon automoteur, antiaérien mobile, brouilleur mobile, avion de combat, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, batterie de missiles |
+| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
+| Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
+| Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage |
+
+Plusieurs de ces unités restent formées aux âges suivants, comme le tireur sol-air, l'antiaérien mobile, l'hélicoptère d'attaque ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -34,22 +38,40 @@ Le but est de détruire le quartier général, les casernes et les arsenaux adve
 - **Tab, G, H, Espace, Échap** : sapeur inactif, armée, quartier général, dernière alerte, menu.
 - **N** : diplomatie, à partir de trois camps.
 - **B** : toute l'aviation, drones compris.
+- **Suppr** : supprimer les unités choisies ou démolir un bâtiment ; une seconde pression confirme. Un bouton « Supprimer » fait la même chose à côté de la fiche.
+- **Ctrl + S** : sauvegarde rapide.
 - **Au doigt** : toucher une unité la choisit, deux touches rapides prennent toutes celles du même modèle, toucher la carte donne l'ordre. « Fermer » vide la sélection.
 
 ## Époques
 
-Le menu propose une époque de départ (1914, 1936, aujourd'hui) et une dernière époque (1918, 1945, aujourd'hui).
+Le menu propose une époque de départ (1914, 1936, 1947, 1990, aujourd'hui) et une dernière époque (1918, 1945, 1989, 2010, aujourd'hui).
 
-Le changement d'âge se lance au quartier général. L'infanterie est alors rééquipée sur place ; les véhicules de l'âge précédent restent en service, mais ne sont plus formés.
+Le changement d'âge se lance au quartier général. L'infanterie et les hélicoptères sont alors rééquipés sur place ; les véhicules de l'âge précédent restent en service, mais ne sont plus formés.
 
 | Vers | Il faut | Coût | Durée |
 | --- | --- | --- | --- |
 | Guerre mécanisée | un arsenal | 450 acier, 100 pétrole | 45 s |
-| Guerre des drones | un aérodrome | 800 acier, 250 pétrole | 60 s |
+| Guerre froide | un aérodrome | 600 acier, 170 pétrole | 45 s |
+| Guerre de précision | un héliport | 750 acier, 210 pétrole | 50 s |
+| Guerre des drones | une station satellite | 900 acier, 250 pétrole | 55 s |
+
+## Sauvegardes
+
+- La partie est enregistrée **toute seule** toutes les 90 secondes, quand la page passe en arrière-plan et quand on la quitte. Le menu propose alors « Reprendre ta partie ».
+- **Sauvegarder** et **Charger** sont dans le menu de pause ; « Sauvegardes » dans le menu principal.
+- Tout reste dans le navigateur. **Exporter** crée un fichier, qu'**Importer un fichier** rouvre sur un autre appareil.
+- Une partie rechargée continue exactement comme elle aurait continué : positions, ordres en cours, brouillard, accords et intentions des IA.
 
 ## Mode test
 
 Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, unités, changement d'âge. L'ordinateur, lui, paie et attend comme d'habitude. La limite de population reste en place.
+
+## Carburant
+
+- Chaque appareil a un réservoir, affiché en jaune. Il rentre seul avant la panne sèche.
+- **Le plein se paie en pétrole** au retour à la base, au prorata de ce qui manque : de 8 (chasseur à hélice, drone armé) à 20 (avion furtif) pour un réservoir vide.
+- Sans pétrole, l'appareil **attend au sol**. Il repart dès que les derricks ont de quoi le remplir.
+- Le drone de reconnaissance change de batterie sans pétrole. Les drones et missiles à aller simple tombent quand leur autonomie est épuisée.
 
 ## Aviation
 
@@ -58,6 +80,15 @@ Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, uni
 - Un ordre d'attaque se répète, aller-retour après aller-retour, jusqu'à la destruction de la cible.
 - Si l'aérodrome tombe, les avions au sol sont perdus, et ceux en vol cherchent une place ailleurs.
 - Contre eux : chasseurs, canons et batteries antiaériens, et dans une moindre mesure les mitrailleuses. Le **radar** voit loin.
+
+## Guerre froide et guerre de précision
+
+- L'**hélicoptère** s'arrête en l'air pour tirer et n'a besoin que d'un héliport (quatre places). Le tireur sol-air, l'antiaérien mobile et la batterie de missiles sont faits pour lui.
+- Le **lance-roquettes multiple** noie une zone sous douze roquettes, puis recharge longtemps.
+- Les **mines** sont invisibles tant que l'ennemi n'est pas à trois cases. Un sapeur les désamorce en marchant dessus.
+- La **station satellite** montre pendant 12 secondes n'importe quel cercle de 10 cases, une fois par minute.
+- La **rampe de missiles** frappe n'importe quel point déjà exploré. Le missile peut être abattu, et un brouilleur le dévie.
+- L'**avion furtif** n'est vu que de tout près, par un radar proche ou par un satellite.
 
 ## Guerre des drones
 
@@ -97,7 +128,7 @@ npm run tournoi -- 8 hard normal       # 8 parties IA contre IA
 npm run melee -- 4 3 libre             # 4 parties à 3 camps ; ou « equipes », « guerre »
 ```
 
-Pour les deux dernières commandes, `AGES=1-5` joue de 1914 à aujourd'hui et `AGES=5-5` commence aujourd'hui. Les âges sont numérotés 1, 2 et 5 : les places 3 et 4 sont réservées à la guerre froide et à la guerre de précision.
+Pour les deux dernières commandes, `AGES=1-5` joue de 1914 à aujourd'hui et `AGES=3-4` de 1947 à 2010. Les âges sont numérotés de 1 à 5.
 
 ## Organisation
 
@@ -113,10 +144,10 @@ Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométri
 
 ## Limites actuelles
 
-- Pas de sauvegarde de partie.
-- Trois âges : la guerre froide et la guerre de précision manquent encore.
+- Pas encore de multijoueur.
+- Les sauvegardes ne suivent pas d'un appareil à l'autre sans passer par un fichier.
+- Une sauvegarde faite avec une version plus récente du jeu peut être refusée par une plus ancienne.
 
 ## Suite prévue
 
 1. Multijoueur en ligne.
-2. Guerre froide (1947-1989) et guerre de précision (1990-2010).

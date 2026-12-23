@@ -192,7 +192,8 @@ export class Hud {
   private showTip(): void {
     const tip = $('tip');
     const t = this.tipFor;
-    if (!t || !t.isConnected) {
+    // La consigne en cours remplace l'infobulle du bouton qui l'a lancée.
+    if (!t || !t.isConnected || (t.classList.contains('on') && !$('mode').hidden)) {
       tip.hidden = true;
       return;
     }
@@ -248,6 +249,7 @@ export class Hud {
 
   mode(text: string | null): void {
     $('mode').hidden = text === null;
+    if (text) $('tip').hidden = true;
     if (text) $('mode').textContent = text;
   }
 
@@ -347,11 +349,11 @@ export class Hud {
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${f && mine ? this.gauge(u.fuel, true) : ''}</div>` +
       `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
       `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
+      (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (w
         ? `<span>Dégâts <b>${w.damage}</b></span>` +
           ((f && !mine) || f?.oneWay ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : w.guided ? 'Missiles' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `${pace}<span>Portée <b>${decimal(reach)}</b></span>`)
         : `<span>Vue <b>${d.sight}</b></span>`) +
-      (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (f && mine && f.tank > 0 ? `<span>Plein <b>${f.tank} pétrole</b></span>` : '') +
       (d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : '') +
       (d.aps && mine ? `<span>Protection active <b>${u.ammo >= 1 ? 'prête' : `${Math.ceil(((1 - u.ammo) * d.aps) / TPS)} s`}</b></span>` : '') +

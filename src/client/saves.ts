@@ -155,8 +155,23 @@ export function importSave(text: string): void {
 }
 
 type Downloads = { save(f: { filename: string; data: string }): Promise<unknown> };
+type Claude = { use?(name: string): Promise<Downloads | null> };
 
-/** Propose le fichier au téléchargement. Faux si la page n'en a pas le droit. */
+/** Dans une page claude.ai, seul ce passage permet d'enregistrer un fichier. Ailleurs, null. */
+const hosted = (): Claude | null => (window as unknown as { claude?: Claude }).claude ?? null;
+
+/** Faux quand la page n'a pas le droit de proposer un fichier. */
+export async function canExport(): Promise<boolean> {
+  const host = hosted();
+  if (!host) return true;
+  try {
+    return (await host.use?.('downloads')) != null;
+  } catch {
+    return false;
+  }
+}
+
+/** Propose le fichier au téléchargement. Faux si le joueur ou le navigateur refuse. */
 export async function exportSave(id: string): Promise<boolean> {
   const data = rawSave(id);
   const meta = readIndex().find((m) => m.id === id);
@@ -164,11 +179,10 @@ export async function exportSave(id: string): Promise<boolean> {
   const d = new Date(meta.date);
   const two = (n: number): string => String(n).padStart(2, '0');
   const filename = `ligne-de-front-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}h${two(d.getMinutes())}.json`;
-  const host = (window as unknown as { claude?: { use?(name: string): Promise<Downloads | null> } }).claude;
-  if (host?.use) {
-    // Dans une page claude.ai, seul ce passage permet d'enregistrer un fichier.
+  const host = hosted();
+  if (host) {
     try {
-      const downloads = await host.use('downloads');
+      const downloads = await host.use?.('downloads');
       if (!downloads) return false;
       await downloads.save({ filename, data });
       return true;

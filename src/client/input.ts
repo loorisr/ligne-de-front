@@ -8,6 +8,9 @@ export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: Build
 
 const EDGE = 7;
 
+/** Écran tactile sans souris. */
+export const TOUCH = matchMedia('(pointer: coarse)').matches;
+
 /** Souris, clavier et écran tactile. Traduit les gestes en ordres. */
 export class Input {
   mode: Mode = null;
@@ -94,26 +97,31 @@ export class Input {
     this.game.view.canvas.classList.toggle('aim', m !== null);
     this.game.view.aim = null;
     if (!m) this.game.view.setGhost(null, []);
-    this.game.hud.mode(
-      m === null
-        ? null
-        : m.t === 'signal'
-          ? 'Cible pour tes alliés : clique sur la carte ou la mini-carte (clic droit pour annuler)'
-          : m.t === 'power'
-          ? m.kind === 'satellite'
-            ? 'Satellite : clique sur la zone à photographier, sur la carte ou la mini-carte (clic droit pour annuler)'
-            : 'Missile de croisière : clique sur la cible, sur la carte ou la mini-carte (clic droit pour annuler)'
-          : m.t === 'attack'
-          ? this.game.airOnly()
-            ? 'Clique sur la cible à frapper, ou sur un point à surveiller (clic droit pour annuler)'
-            : "Marche d'attaque : clique sur la destination (clic droit pour annuler)"
-          : BUILDINGS[m.kind].line
-            ? `${BUILDINGS[m.kind].name} : maintiens le clic et trace une ligne (clic droit pour annuler)`
-            : m.kind === 'derrick'
-              ? 'Derrick : clique sur une flaque de pétrole (clic droit pour annuler)'
-              : `${BUILDINGS[m.kind].name} : clique pour placer, Maj pour en poser plusieurs (clic droit pour annuler)`,
-    );
+    this.game.hud.mode(m && this.hint(m));
     this.game.refreshCommands();
+  }
+
+  /** Entre dans un mode, ou en sort si son bouton est pressé une seconde fois. */
+  toggleMode(m: NonNullable<Mode>): void {
+    const old = this.mode;
+    const same = old?.t === m.t && ('kind' in old ? old.kind : null) === ('kind' in m ? m.kind : null);
+    this.setMode(same ? null : m);
+  }
+
+  /** Consigne affichée pendant un mode. */
+  private hint(m: NonNullable<Mode>): string {
+    const click = TOUCH ? 'touche' : 'clique sur';
+    const cancel = TOUCH ? '(le même bouton annule)' : '(clic droit pour annuler)';
+    if (m.t === 'signal') return `Cible pour tes alliés : ${click} la carte ou la mini-carte ${cancel}`;
+    if (m.t === 'attack')
+      return this.game.airOnly()
+        ? `${TOUCH ? 'Touche' : 'Clique sur'} la cible à frapper, ou un point à surveiller ${cancel}`
+        : `Marche d'attaque : ${click} la destination ${cancel}`;
+    if (m.t === 'power') return `${m.kind === 'satellite' ? 'Satellite' : 'Missile de croisière'} : ${click} la zone visée, sur la carte ou la mini-carte ${cancel}`;
+    const { name, line } = BUILDINGS[m.kind];
+    if (line) return `${name} : ${TOUCH ? 'pose le doigt' : 'maintiens le clic'} et trace une ligne ${cancel}`;
+    if (m.kind === 'derrick') return `Derrick : ${click} une flaque de pétrole ${cancel}`;
+    return TOUCH ? `${name} : touche l'endroit où bâtir ${cancel}` : `${name} : clique pour placer, Maj pour en poser plusieurs ${cancel}`;
   }
 
   private cancelDrag(): void {

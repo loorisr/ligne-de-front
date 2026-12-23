@@ -1106,6 +1106,10 @@ input:focus-visible {
   .card h1 {
     font-size: 46px;
   }
+  .keys {
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 8px 12px;
+  }
 }
 @media (max-height: 700px) and (min-width: 621px) {
   .card {

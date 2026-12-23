@@ -8,7 +8,7 @@ import { WorldView, type BuildingView, type UnitView } from '../render/view';
 import { Audio } from './audio';
 import { DiploPanel } from './diplomacy';
 import { Hud, ICONS, type CommandButton, type Progress } from './hud';
-import { Input, isUnit } from './input';
+import { Input, isUnit, TOUCH } from './input';
 import { detectLayout } from './keys';
 import { Minimap } from './minimap';
 
@@ -75,9 +75,6 @@ const NOTICES: Record<NoticeCode, string> = {
   noFuel: 'Plus assez de pétrole pour faire le plein : des appareils restent au sol',
   notReady: 'Pas encore prêt',
 };
-
-/** Écran tactile sans souris. */
-const TOUCH = matchMedia('(pointer: coarse)').matches;
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
 
@@ -397,7 +394,7 @@ export class Game {
     const mine = player === this.viewer;
     const name = AGES.find((a) => a.id === age)!.name;
     const who = this.viewer >= 0 && this.config.players.length < 3 ? "L'ennemi" : this.config.players[player].name;
-    if (mine) this.hud.toast(`${name} : tes troupes sont rééquipées, ${AGE_NEWS[age]}`, false, 8000);
+    if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, ${AGE_NEWS[age]}`, false, 8000);
     else this.hud.toast(`${who} entre dans la ${name}`, this.viewer >= 0 && this.stance(player) === 'enemy', 6000);
     this.audio.play(mine ? 'age' : 'ready');
   }
@@ -871,7 +868,7 @@ export class Game {
             run: () => {
               if (early) this.refuse(early);
               else if (locked) this.notice('needBuilding', undefined, undefined, d.requires!);
-              else if (!lack(d.cost)) this.input.setMode({ t: 'build', kind });
+              else if (!lack(d.cost)) this.input.toggleMode({ t: 'build', kind });
             },
           });
         });
@@ -904,7 +901,7 @@ export class Game {
               : 'Clique sur une cible pour la frapper jusqu’à sa destruction, ou sur un point à surveiller. Les appareils rentrent seuls se réarmer et faire le plein.',
           icon: ICONS.attack,
           active: this.input.mode?.t === 'attack',
-          run: () => this.input.setMode({ t: 'attack' }),
+          run: () => this.input.toggleMode({ t: 'attack' }),
         });
         if (oneWay) return list;
         list.push({ ...this.stopButton(1, ids), title: 'Rentrer à la base', desc: 'Annule la mission. Les chasseurs au sol décollent seuls si un avion ennemi approche.', icon: ICONS.land });
@@ -926,7 +923,7 @@ export class Game {
         desc: 'Avance en combattant tout ce qui se présente. Clique ensuite sur la destination.',
         icon: ICONS.attack,
         active: this.input.mode?.t === 'attack',
-        run: () => this.input.setMode({ t: 'attack' }),
+        run: () => this.input.toggleMode({ t: 'attack' }),
       });
       list.push(this.stopButton(1, ids));
       list.push({
@@ -1022,7 +1019,7 @@ export class Game {
       active: this.input.mode?.t === 'power' && this.input.mode.kind === kind,
       run: () => {
         if (wait > 0) this.refuse(`Prêt dans ${wait} s`);
-        else if (!lack(p.cost)) this.input.setMode({ t: 'power', building: id, kind });
+        else if (!lack(p.cost)) this.input.toggleMode({ t: 'power', building: id, kind });
       },
     };
   }
@@ -1087,7 +1084,7 @@ export class Game {
       slot: 4,
       title: `${next.name}, ${next.years}`,
       desc:
-        `Change d'âge en ${Math.round(up.time / TPS)} s : troupes rééquipées sur place, ${AGE_GAINS[next.id]}. Acier et pétrole rentrent plus vite.`,
+        `Change d'âge en ${Math.round(up.time / TPS)} s : infanterie rééquipée sur place, ${AGE_GAINS[next.id]}. Acier et pétrole rentrent plus vite.`,
       cost: up.cost,
       icon: ICONS.age,
       locked,
@@ -1190,6 +1187,8 @@ export class Game {
     } else if (this.active) {
       this.input.update(dt);
     }
+    // Avant le dessin : changer la qualité efface l'image, qui clignoterait en noir.
+    this.adapt(dt);
     this.view.render(now);
     if (this.active && now - this.savedAt > AUTOSAVE_MS) {
       this.savedAt = now;
@@ -1200,7 +1199,6 @@ export class Game {
       this.panels();
     }
     if (this.kind !== 'demo') this.minimap.draw(now, this.config);
-    this.adapt(dt);
   }
 
   /** Baisse la qualité par paliers si l'ordinateur peine durablement. */

@@ -5,8 +5,9 @@ import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
 import type { EndReport, Game } from './game';
 import { esc } from './hud';
+import { TOUCH } from './input';
 import { keyLabel } from './keys';
-import { clearAuto, exportSave, FullError, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, type SaveMeta } from './saves';
+import { canExport, clearAuto, exportSave, FullError, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, type SaveMeta } from './saves';
 
 const LEVELS: { id: Difficulty; name: string; hint: string }[] = [
   { id: 'easy', name: 'Facile', hint: 'Première attaque après 5 minutes, petites vagues. Idéal pour apprendre.' },
@@ -182,11 +183,11 @@ export class Screens {
     this.show(
       `<div class="card mid" role="dialog" aria-label="Charger une partie">
         <h1>Sauvegardes</h1>
-        <p class="lead">${list.length ? 'Elles restent dans ce navigateur. Exporte-les pour les garder ailleurs ou les ouvrir sur un autre appareil.' : 'Aucune sauvegarde pour le moment. Ta partie en cours est enregistrée toute seule toutes les 90 secondes.'}</p>
+        <p class="lead">${list.length ? 'Elles restent dans ce navigateur. Un fichier exporté peut être rouvert sur un autre appareil.' : 'Aucune sauvegarde pour le moment. Ta partie en cours est enregistrée toute seule toutes les 90 secondes.'}</p>
         <div id="saves">${list
           .map(
             (m) => `<article data-id="${esc(m.id)}"><p><b>${esc(saveTitle(m))}</b><small>${esc(saveDetail(m))}</small></p>
-              <div class="acts"><button type="button" class="yes" data-act="load">Charger</button><button type="button" data-act="export">Exporter</button><button type="button" data-act="remove">Supprimer</button></div></article>`,
+              <div class="acts"><button type="button" class="yes" data-act="load">Charger</button><button type="button" data-act="export" hidden>Exporter</button><button type="button" data-act="remove">Supprimer</button></div></article>`,
           )
           .join('')}</div>
         <p class="note${bad ? ' bad' : ''}" id="save-note" role="status">${esc(note)}</p>
@@ -195,6 +196,10 @@ export class Screens {
       </div>`,
       true,
     );
+    // L'export n'apparaît que si cette page a le droit de proposer un fichier.
+    void canExport().then((ok) => {
+      for (const b of document.querySelectorAll<HTMLElement>('[data-act=export]')) b.hidden = !ok;
+    });
     const say = (text: string, wrong = false): void => {
       const n = document.getElementById('save-note');
       if (!n) return;
@@ -469,29 +474,42 @@ export class Screens {
 
   private help(back: () => void): void {
     const k = keyLabel;
+    const keyboard: [string, string][] = [
+      ['Clic gauche', 'Choisir une unité ou un bâtiment. Tracer un cadre pour un groupe, double-clic pour toutes les unités du même type.'],
+      ['Clic droit', "Aller, attaquer, récolter, aider un chantier ou fixer le ralliement d'un bâtiment. Maj pour enchaîner les ordres."],
+      [
+        ['QWER', 'ASDF', 'ZXCV'].map((row) => [...row].map((c) => k(`Key${c}`)).join(' ')).join('<br>'),
+        'Les 12 boutons en bas à droite, dans le même ordre que sur ton clavier.',
+      ],
+      ['Flèches, molette', "Bouger et zoomer. Le bord de l'écran et le clic molette déplacent aussi la vue."],
+      ['Ctrl + 1 à 9', 'Enregistrer un groupe (ou Alt + chiffre). Le chiffre seul le rappelle, deux fois pour centrer la vue.'],
+      ['Tab, G, B, H', "Sapeur inactif suivant, toute l'armée, toute l'aviation, quartier général."],
+      ['N', 'À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.'],
+      ['Suppr', 'Supprimer les unités choisies ou démolir un bâtiment. Une seconde pression confirme.'],
+      ['Espace', 'Aller à la dernière alerte.'],
+      ['Échap, I', 'Annuler ou mettre en pause, afficher les performances.'],
+    ];
+    const fingers: [string, string][] = [
+      ['Toucher', "Une unité : la choisir. Deux fois : toutes celles du même modèle. La carte : donner l'ordre."],
+      ['Glisser, pincer', 'Déplacer la vue, zoomer.'],
+      ['Fermer', "Vide la sélection. Les boutons du bas donnent alors l'armée, l'aviation et le quartier général."],
+      ['Supprimer', 'Retire les unités choisies. Un second toucher confirme.'],
+      ['Diplomatie', 'À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.'],
+    ];
+    const rules: [string, string][] = [
+      ['Sauvegarde', `Menu, puis Sauvegarder${TOUCH ? '' : ' (ou Ctrl + S)'}. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.`],
+      ['Aviation', `${TOUCH ? 'Touche' : 'Clic droit sur'} une cible pour la frapper, ailleurs pour patrouiller. Les appareils rentrent seuls se réarmer et faire le plein, quatre par base.`],
+      ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. S'il n'y en a plus, l'appareil attend au sol."],
+      ['Satellite, missiles', 'Choisis la station ou la rampe, puis le point visé, sur la carte ou la mini-carte.'],
+      ['Mines', "Invisibles pour l'ennemi tant qu'il n'est pas tout près. Un sapeur les désamorce en marchant dessus."],
+      ['Drones', "Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent."],
+      ['Brouillage', "Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent."],
+    ];
     this.show(
       `<div class="card mid" role="dialog" aria-label="Commandes">
         <h1>Commandes</h1>
         <p class="lead">But : détruire le quartier général, les casernes et les arsenaux adverses.</p>
-        <dl class="keys">
-          <dt>Clic gauche</dt><dd>Choisir une unité ou un bâtiment. Tracer un cadre pour un groupe, double-clic pour toutes les unités du même type.</dd>
-          <dt>Clic droit</dt><dd>Aller, attaquer, récolter, aider un chantier ou fixer le ralliement d'un bâtiment. Maj pour enchaîner les ordres.</dd>
-          <dt>${k('KeyQ')} ${k('KeyW')} ${k('KeyE')} ${k('KeyR')}<br>${k('KeyA')} ${k('KeyS')} ${k('KeyD')} ${k('KeyF')}<br>${k('KeyZ')} ${k('KeyX')} ${k('KeyC')} ${k('KeyV')}</dt><dd>Les 12 boutons en bas à droite, dans le même ordre que sur ton clavier.</dd>
-          <dt>Flèches, molette</dt><dd>Bouger et zoomer. Le bord de l'écran et le clic molette déplacent aussi la vue.</dd>
-          <dt>Ctrl + 1 à 9</dt><dd>Enregistrer un groupe (ou Alt + chiffre). Le chiffre seul le rappelle, deux fois pour centrer la vue.</dd>
-          <dt>N</dt><dd>À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.</dd>
-          <dt>Tab, G, B, H</dt><dd>Sapeur inactif suivant, toute l'armée, toute l'aviation, quartier général.</dd>
-          <dt>Au doigt</dt><dd>Toucher une unité la choisit, deux touches rapides prennent toutes celles du même modèle. Toucher la carte donne l'ordre. Glisser déplace la vue, pincer zoome.</dd>
-          <dt>Avions et hélicoptères</dt><dd>Clic droit sur une cible pour la frapper, ailleurs pour patrouiller. Ils rentrent seuls se réarmer et faire le plein, quatre appareils par base.</dd>
-          <dt>Carburant</dt><dd>Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. S'il n'y en a plus, l'appareil attend au sol.</dd>
-          <dt>Satellite, missiles</dt><dd>Choisis la station ou la rampe, puis le point visé sur la carte ou la mini-carte.</dd>
-          <dt>Suppr</dt><dd>Supprimer les unités choisies ou démolir un bâtiment. Une seconde pression confirme.</dd>
-          <dt>Ctrl + S</dt><dd>Sauvegarde rapide. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.</dd>
-          <dt>Drones</dt><dd>Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent.</dd>
-          <dt>Brouillage</dt><dd>Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent.</dd>
-          <dt>Espace</dt><dd>Aller à la dernière alerte.</dd>
-          <dt>Échap, I</dt><dd>Annuler ou mettre en pause, afficher les performances.</dd>
-        </dl>
+        <dl class="keys">${[...(TOUCH ? fingers : keyboard), ...rules].map(([t, d]) => `<dt>${t}</dt><dd>${d}</dd>`).join('')}</dl>
         <button type="button" class="go" id="back">Retour</button>
       </div>`,
       true,
