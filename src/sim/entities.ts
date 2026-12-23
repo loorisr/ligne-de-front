@@ -1,4 +1,4 @@
-import { BUILDINGS, UNITS, type BuildingDef, type BuildingKind, type UnitDef, type UnitKind } from './data';
+import { BUILDINGS, FIBER_RANGE, UNITS, type BuildingDef, type BuildingKind, type UnitDef, type UnitKind } from './data';
 import type { EntityId, PlayerId } from './types';
 
 export type Order =
@@ -61,6 +61,16 @@ export class Unit {
   homing = false;
   /** Tics de ligne droite après un passage sur la cible. */
   pass = 0;
+  /** Drone kamikaze arrivé au bout : il disparaît sans laisser d'épave. */
+  spent = false;
+
+  // Guerre électronique
+  /** Tics passés sous le brouillage ennemi. */
+  jam = 0;
+  /** Liaison par fibre optique : insensible au brouillage. */
+  fiber = false;
+  /** Tics avant que la protection active soit de nouveau prête. */
+  aps = 0;
 
   constructor(
     readonly id: EntityId,
@@ -131,6 +141,11 @@ export class Building {
 }
 
 export type Entity = Unit | Building;
+
+/** Portée de tir, réduite pour un pilote de drones à fibre optique. */
+export function rangeOf(u: Unit): number {
+  return u.fiber && u.def.weapon!.launch ? FIBER_RANGE : u.def.weapon!.range;
+}
 
 /** Distance d'un point au bord d'un rectangle de cases (0 à l'intérieur). */
 export function distToRect(x: number, y: number, rx: number, ry: number, rw: number, rh: number): number {

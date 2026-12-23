@@ -2,12 +2,13 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient deux âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie.
+Cette version contient trois âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
 | Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, char moyen, char lourd, obusier de 105, canon antiaérien, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne |
+| Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, équipe antichar, pilote de drones, robot de combat, véhicule de combat, char de combat, canon automoteur, antiaérien mobile, brouilleur mobile, avion de combat, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, batterie de missiles |
 
 ## Lancer le jeu
 
@@ -32,13 +33,23 @@ Le but est de détruire le quartier général, les casernes et les arsenaux adve
 - **Ctrl + 1 à 9** : enregistrer un groupe ; le chiffre seul le rappelle.
 - **Tab, G, H, Espace, Échap** : sapeur inactif, armée, quartier général, dernière alerte, menu.
 - **N** : diplomatie, à partir de trois camps.
-- **B** : toute l'aviation.
+- **B** : toute l'aviation, drones compris.
+- **Au doigt** : toucher une unité la choisit, deux touches rapides prennent toutes celles du même modèle, toucher la carte donne l'ordre. « Fermer » vide la sélection.
 
 ## Époques
 
-Le menu propose trois durées : 1914-1918 seul, de 1914 à 1945, ou 1936-1945 dès le départ.
+Le menu propose une époque de départ (1914, 1936, aujourd'hui) et une dernière époque (1918, 1945, aujourd'hui).
 
-De 1914 à 1945, le changement d'âge se lance au quartier général. Il faut un arsenal, 450 acier, 100 pétrole et 45 secondes. Les fusiliers et les mitrailleuses sont alors rééquipés sur place ; les autres unités de 1914 restent en service, mais ne sont plus formées.
+Le changement d'âge se lance au quartier général. L'infanterie est alors rééquipée sur place ; les véhicules de l'âge précédent restent en service, mais ne sont plus formés.
+
+| Vers | Il faut | Coût | Durée |
+| --- | --- | --- | --- |
+| Guerre mécanisée | un arsenal | 450 acier, 100 pétrole | 45 s |
+| Guerre des drones | un aérodrome | 800 acier, 250 pétrole | 60 s |
+
+## Mode test
+
+Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, unités, changement d'âge. L'ordinateur, lui, paie et attend comme d'habitude. La limite de population reste en place.
 
 ## Aviation
 
@@ -47,6 +58,17 @@ De 1914 à 1945, le changement d'âge se lance au quartier général. Il faut un
 - Un ordre d'attaque se répète, aller-retour après aller-retour, jusqu'à la destruction de la cible.
 - Si l'aérodrome tombe, les avions au sol sont perdus, et ceux en vol cherchent une place ailleurs.
 - Contre eux : chasseurs, canons et batteries antiaériens, et dans une moindre mesure les mitrailleuses. Le **radar** voit loin.
+
+## Guerre des drones
+
+- Un **pilote** (caserne) lance un drone FPV kamikaze toutes les 8 secondes, jusqu'à 15 cases, à condition que quelqu'un voie la cible.
+- Le **drone de reconnaissance** (base de drones) sert d'yeux aux pilotes et à l'artillerie. Il revient seul changer de batterie.
+- Le **drone longue portée** traverse la carte et s'écrase sur un bâtiment. Le **drone armé** (aérodrome) tire quatre missiles et rentre.
+- Le **brouillage** (brouilleur mobile, 9 cases ; station, 12 cases) fait tomber les drones radio ennemis, dévie les drones longue portée et ralentit les robots. Il ne gêne pas son propre camp. Le cercle rouge des brouilleurs ennemis connus s'affiche quand la sélection y est sensible.
+- La **fibre optique**, à choisir sur les pilotes, ignore le brouillage, mais ramène la portée à 10 cases. Les missiles, l'artillerie et le drone armé, relié par satellite, l'ignorent aussi.
+- Contre les drones : équipe antidrone, véhicule de combat, antiaérien mobile, batterie antiaérienne. La **batterie de missiles** vise surtout les avions.
+- Le **char de combat** détruit une roquette ou un missile toutes les 10 secondes, mais pas les drones.
+- Les **robots** et les drones ne consomment aucun homme.
 
 ## Plusieurs camps
 
@@ -70,12 +92,12 @@ Un joueur éliminé peut observer la suite de la partie.
 
 ```sh
 npm test                               # règles et déterminisme
-npm run bench -- 1000 60 2             # 1 000 unités, 60 s simulées, deuxième âge
+npm run bench -- 1000 60 5             # 1 000 unités, 60 s simulées, dernier âge
 npm run tournoi -- 8 hard normal       # 8 parties IA contre IA
 npm run melee -- 4 3 libre             # 4 parties à 3 camps ; ou « equipes », « guerre »
 ```
 
-Pour les deux dernières commandes, `AGES=1-2` joue de 1914 à 1945 et `AGES=2-2` commence en 1936.
+Pour les deux dernières commandes, `AGES=1-5` joue de 1914 à aujourd'hui et `AGES=5-5` commence aujourd'hui. Les âges sont numérotés 1, 2 et 5 : les places 3 et 4 sont réservées à la guerre froide et à la guerre de précision.
 
 ## Organisation
 
@@ -92,9 +114,9 @@ Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométri
 ## Limites actuelles
 
 - Pas de sauvegarde de partie.
-- Deux âges.
+- Trois âges : la guerre froide et la guerre de précision manquent encore.
 
 ## Suite prévue
 
-1. Âges suivants, jusqu'à la guerre moderne : drones, brouillage, robots.
-2. Multijoueur en ligne.
+1. Multijoueur en ligne.
+2. Guerre froide (1947-1989) et guerre de précision (1990-2010).

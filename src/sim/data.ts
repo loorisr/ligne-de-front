@@ -18,8 +18,14 @@ export const AGES: { id: AgeId; name: string; years: string }[] = [
   { id: 5, name: 'Guerre des drones', years: "aujourd'hui" },
 ];
 
-/** Dernier âge jouable pour l'instant. */
-export const MAX_AGE: AgeId = 2;
+/** Âges jouables, dans l'ordre. La Guerre froide et la Guerre de précision viendront s'y insérer. */
+export const AGE_PATH: AgeId[] = [1, 2, 5];
+export const MAX_AGE: AgeId = AGE_PATH[AGE_PATH.length - 1];
+
+/** Âge jouable suivant, ou null au dernier. */
+export function nextAge(age: AgeId): AgeId | null {
+  return AGE_PATH[AGE_PATH.indexOf(age) + 1] ?? null;
+}
 
 export interface Cost {
   steel: number;
@@ -30,9 +36,12 @@ export interface Cost {
 /** Classe de déplacement : détermine le coût des obstacles franchissables. */
 export type MoveClass = 'foot' | 'wheel' | 'track' | 'air';
 /** Classe de blindage : détermine les dégâts reçus. */
-export type Armor = 'infantry' | 'cavalry' | 'gun' | 'vehicle' | 'aircraft' | 'building';
-/** auto : canon automatique de petit calibre ; rocket : charge creuse antichar. */
-export type DamageType = 'bullet' | 'shell' | 'cannon' | 'rocket' | 'bomb' | 'auto';
+export type Armor = 'infantry' | 'cavalry' | 'gun' | 'vehicle' | 'light' | 'aircraft' | 'drone' | 'building';
+/**
+ * auto : canon automatique de petit calibre ; rocket : charge creuse antichar ;
+ * missile : engin guidé ; drone : charge portée par un drone, qui frappe par le dessus.
+ */
+export type DamageType = 'bullet' | 'shell' | 'cannon' | 'rocket' | 'bomb' | 'auto' | 'missile' | 'drone';
 
 export interface Weapon {
   type: DamageType;
@@ -52,6 +61,12 @@ export interface Weapon {
   /** Cloue l'infanterie au sol. */
   suppress: boolean;
   hits: 'ground' | 'air' | 'all';
+  /** Suit sa cible jusqu'à l'impact. */
+  guided?: boolean;
+  /** Lance un drone au lieu de tirer. */
+  launch?: UnitKind;
+  /** Surveille le ciel : change aussitôt de cible quand un drone approche. */
+  alert?: boolean;
 }
 
 /** Un avion vole tant qu'il a du carburant, puis rentre se réarmer à son aérodrome. */
@@ -63,6 +78,8 @@ export interface Flight {
   fuel: number;
   /** Tics au sol pour refaire le plein complet. */
   rearm: number;
+  /** Drone kamikaze : explose sur sa cible et ne revient pas. */
+  oneWay?: boolean;
 }
 
 export type UnitKind =
@@ -81,7 +98,22 @@ export type UnitKind =
   | 'howitzer'
   | 'flak'
   | 'fighter'
-  | 'bomber';
+  | 'bomber'
+  | 'trooper'
+  | 'support'
+  | 'atgm'
+  | 'operator'
+  | 'robot'
+  | 'ifv'
+  | 'mbt'
+  | 'spg'
+  | 'aav'
+  | 'jammer'
+  | 'jet'
+  | 'male'
+  | 'recon'
+  | 'kamikaze'
+  | 'fpv';
 export type BuildingKind =
   | 'hq'
   | 'depot'
@@ -94,7 +126,10 @@ export type BuildingKind =
   | 'wire'
   | 'airfield'
   | 'radar'
-  | 'flaktower';
+  | 'flaktower'
+  | 'dronepad'
+  | 'jamtower'
+  | 'sam';
 
 export interface UnitDef {
   kind: UnitKind;
@@ -119,6 +154,18 @@ export interface UnitDef {
   /** La tourelle vise sans que la caisse tourne. */
   turret?: boolean;
   flight?: Flight;
+  /** Piloté par radio : un brouilleur ennemi coupe la liaison. */
+  radio?: boolean;
+  /** Guidé par satellite : un brouilleur ennemi le fait dévier. */
+  gps?: boolean;
+  /** Rayon de brouillage. */
+  jam?: number;
+  /** Protection active : tics entre deux interceptions de roquette ou de missile. */
+  aps?: number;
+  /** Reste derrière les combattants pendant une marche d'attaque. */
+  escort?: boolean;
+  /** Lancé par une autre unité, ne reçoit pas d'ordres. */
+  auto?: boolean;
 }
 
 export interface BuildingDef {
@@ -140,6 +187,8 @@ export interface BuildingDef {
   line: boolean;
   /** Places de stationnement, par rapport au coin du bâtiment. */
   stands?: [number, number][];
+  /** Rayon de brouillage. */
+  jam?: number;
 }
 
 const perSec = (casesParSeconde: number): number => casesParSeconde / TPS;
@@ -299,6 +348,8 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Fantassins',
     desc: "Fusil semi-automatique. Tient le terrain et protège les chars de l'infanterie.",
     age: 2,
+    until: 2,
+    upgrade: 'trooper',
     hp: 70,
     speed: perSec(1.8),
     radius: 0.3,
@@ -316,6 +367,8 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Mitrailleuses légères',
     desc: "Cloue l'infanterie au sol et se met en batterie deux fois plus vite. Gêne aussi les avions.",
     age: 2,
+    until: 2,
+    upgrade: 'support',
     hp: 85,
     speed: perSec(1.55),
     radius: 0.38,
@@ -341,6 +394,8 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Lance-roquettes',
     desc: "Perce les blindages, surtout depuis une tranchée. Presque inutile contre l'infanterie.",
     age: 2,
+    until: 2,
+    upgrade: 'atgm',
     hp: 65,
     speed: perSec(1.65),
     radius: 0.3,
@@ -358,6 +413,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Automitrailleuses',
     desc: "Très rapide, voit loin. Harcèle les sapeurs et l'artillerie, évite les chars.",
     age: 2,
+    until: 2,
     hp: 190,
     speed: perSec(3.5),
     radius: 0.5,
@@ -376,6 +432,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Chars moyens',
     desc: 'Rapide et bien armé, fait pour percer puis exploiter. Consomme beaucoup de pétrole.',
     age: 2,
+    until: 2,
     hp: 600,
     speed: perSec(1.95),
     radius: 0.64,
@@ -394,6 +451,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Chars lourds',
     desc: 'Lent, cher, presque imprenable de face. Craint les roquettes et les bombes.',
     age: 2,
+    until: 2,
     hp: 1250,
     speed: perSec(1.15),
     radius: 0.74,
@@ -412,6 +470,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Obusiers de 105',
     desc: "Bombarde de très loin. Un radar, un avion ou un éclaireur doit voir l'objectif.",
     age: 2,
+    until: 2,
     hp: 110,
     speed: perSec(1.3),
     radius: 0.52,
@@ -439,6 +498,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Canons antiaériens',
     desc: "Protège l'armée des avions. Tire mal au sol et doit se mettre en batterie.",
     age: 2,
+    until: 2,
     hp: 120,
     speed: perSec(1.5),
     radius: 0.5,
@@ -457,6 +517,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Chasseurs',
     desc: "Abat les avions et mitraille l'infanterie. Décolle seul si un avion ennemi approche.",
     age: 2,
+    until: 2,
     hp: 120,
     speed: perSec(6.2),
     radius: 0.6,
@@ -475,6 +536,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     plural: 'Bombardiers en piqué',
     desc: 'Deux bombes contre un char, un canon ou un bâtiment, puis retour à la base. Sans défense face aux chasseurs.',
     age: 2,
+    until: 2,
     hp: 180,
     speed: perSec(4.6),
     radius: 0.7,
@@ -486,6 +548,310 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     pop: 3,
     weapon: weapon({ type: 'bomb', damage: 170, reload: 6, range: 1.4, splash: 1.9 }),
     flight: { turn: 0.06, ammo: 2, fuel: sec(80), rearm: sec(18) },
+  },
+
+  // ---------------------------------------------------------------- aujourd'hui
+  trooper: {
+    kind: 'trooper',
+    name: 'Fusilier moderne',
+    plural: 'Fusiliers modernes',
+    desc: "Fusil d'assaut et optique de nuit. Tient le terrain, mais ne peut rien contre les drones.",
+    age: 5,
+    hp: 85,
+    speed: perSec(1.9),
+    radius: 0.3,
+    sight: 10,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 60, oil: 0, men: 1 },
+    buildTime: sec(9),
+    pop: 1,
+    weapon: weapon({ type: 'bullet', damage: 9, reload: sec(0.75), range: 6 }),
+  },
+  support: {
+    kind: 'support',
+    name: 'Équipe antidrone',
+    plural: 'Équipes antidrones',
+    desc: "Mitrailleuse et fusil antidrone. Cloue l'infanterie au sol et abat les petits drones tout proches.",
+    age: 5,
+    hp: 100,
+    speed: perSec(1.65),
+    radius: 0.38,
+    sight: 10,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 110, oil: 0, men: 2 },
+    buildTime: sec(15),
+    pop: 2,
+    weapon: weapon({
+      type: 'bullet',
+      damage: 5,
+      reload: sec(0.2),
+      range: 7.5,
+      setup: sec(0.5),
+      suppress: true,
+      hits: 'all',
+      alert: true,
+    }),
+  },
+  atgm: {
+    kind: 'atgm',
+    name: 'Équipe antichar',
+    plural: 'Équipes antichars',
+    desc: 'Missile guidé de longue portée. Les chars modernes en interceptent un de temps en temps : tirer à plusieurs.',
+    age: 5,
+    hp: 75,
+    speed: perSec(1.65),
+    radius: 0.32,
+    sight: 9,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 115, oil: 10, men: 1 },
+    buildTime: sec(15),
+    pop: 1,
+    weapon: weapon({
+      type: 'missile',
+      damage: 120,
+      reload: sec(6),
+      range: 9,
+      minRange: 1.5,
+      splash: 0.6,
+      projectileSpeed: 0.55,
+      setup: sec(0.8),
+      guided: true,
+    }),
+  },
+  operator: {
+    kind: 'operator',
+    name: 'Pilote de drones',
+    plural: 'Pilotes de drones',
+    desc: "Lance des drones FPV kamikazes très loin, si quelqu'un voit la cible. Le brouillage les fait tomber, sauf en fibre optique.",
+    age: 5,
+    hp: 65,
+    speed: perSec(1.75),
+    radius: 0.32,
+    sight: 8,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 130, oil: 5, men: 1 },
+    buildTime: sec(17),
+    pop: 2,
+    weapon: weapon({ type: 'drone', damage: 75, reload: sec(8), range: 15, minRange: 2, splash: 0.9, setup: sec(1.2), launch: 'fpv' }),
+  },
+  robot: {
+    kind: 'robot',
+    name: 'Robot de combat',
+    plural: 'Robots de combat',
+    desc: "Chenillé, armé d'une mitrailleuse, sans aucun homme à bord. Piloté par radio : le brouillage le ralentit et le gêne.",
+    age: 5,
+    hp: 165,
+    speed: perSec(1.7),
+    radius: 0.42,
+    sight: 8,
+    armor: 'light',
+    move: 'track',
+    cost: { steel: 105, oil: 15, men: 0 },
+    buildTime: sec(16),
+    pop: 1,
+    weapon: weapon({ type: 'bullet', damage: 5, reload: sec(0.35), range: 6 }),
+    turret: true,
+    radio: true,
+  },
+  ifv: {
+    kind: 'ifv',
+    name: 'Véhicule de combat',
+    plural: 'Véhicules de combat',
+    desc: "Canon automatique rapide contre l'infanterie, les robots et les drones. Accompagne les chars.",
+    age: 5,
+    hp: 430,
+    speed: perSec(2.9),
+    radius: 0.6,
+    sight: 10,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 180, oil: 60, men: 2 },
+    buildTime: sec(24),
+    pop: 3,
+    weapon: weapon({ type: 'auto', damage: 15, reload: sec(0.4), range: 6.5, hits: 'all' }),
+    turret: true,
+  },
+  mbt: {
+    kind: 'mbt',
+    name: 'Char de combat',
+    plural: 'Chars de combat',
+    desc: "Rapide, puissant, et sa protection active détruit une roquette ou un missile toutes les 10 secondes. Les drones, eux, passent par-dessus.",
+    age: 5,
+    hp: 1250,
+    speed: perSec(2.2),
+    radius: 0.74,
+    sight: 9,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 290, oil: 120, men: 2 },
+    buildTime: sec(38),
+    pop: 5,
+    weapon: weapon({ type: 'cannon', damage: 90, reload: sec(2.6), range: 8, splash: 0.8, projectileSpeed: 1.8 }),
+    turret: true,
+    aps: sec(10),
+  },
+  spg: {
+    kind: 'spg',
+    name: 'Canon automoteur',
+    plural: 'Canons automoteurs',
+    desc: "Obus de précision à très longue portée, puis repart aussitôt. Un drone d'observation doit voir l'objectif.",
+    age: 5,
+    hp: 230,
+    speed: perSec(2.2),
+    radius: 0.62,
+    sight: 7,
+    armor: 'light',
+    move: 'wheel',
+    cost: { steel: 240, oil: 70, men: 2 },
+    buildTime: sec(30),
+    pop: 4,
+    weapon: weapon({
+      type: 'shell',
+      damage: 88,
+      reload: sec(4.6),
+      range: 20,
+      minRange: 5,
+      splash: 1.9,
+      projectileSpeed: 0.7,
+      spread: 0.03,
+      setup: sec(1.6),
+    }),
+  },
+  aav: {
+    kind: 'aav',
+    name: 'Antiaérien mobile',
+    plural: 'Antiaériens mobiles',
+    desc: "Radar et canons jumelés sur chenilles. Nettoie le ciel de tout ce qui vole, ne tire pas au sol.",
+    age: 5,
+    hp: 400,
+    speed: perSec(2.3),
+    radius: 0.6,
+    sight: 12,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 190, oil: 50, men: 2 },
+    buildTime: sec(24),
+    pop: 3,
+    weapon: weapon({ type: 'auto', damage: 13, reload: sec(0.2), range: 10.5, hits: 'air', alert: true }),
+    turret: true,
+    escort: true,
+  },
+  jammer: {
+    kind: 'jammer',
+    name: 'Brouilleur mobile',
+    plural: 'Brouilleurs mobiles',
+    desc: "Coupe la radio ennemie autour de lui : les drones FPV et de reconnaissance tombent, les robots se figent presque. Sans arme.",
+    age: 5,
+    hp: 260,
+    speed: perSec(2.3),
+    radius: 0.55,
+    sight: 8,
+    armor: 'light',
+    move: 'wheel',
+    cost: { steel: 170, oil: 40, men: 1 },
+    buildTime: sec(24),
+    pop: 2,
+    weapon: null,
+    jam: 9,
+    escort: true,
+  },
+  jet: {
+    kind: 'jet',
+    name: 'Avion de combat',
+    plural: 'Avions de combat',
+    desc: "Quatre missiles guidés, contre les avions comme contre les blindés. Décolle seul si un avion ennemi approche.",
+    age: 5,
+    hp: 210,
+    speed: perSec(8.2),
+    radius: 0.7,
+    sight: 12,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 260, oil: 140, men: 1 },
+    buildTime: sec(34),
+    pop: 3,
+    weapon: weapon({ type: 'missile', damage: 95, reload: sec(1.1), range: 8, splash: 0.7, projectileSpeed: 0.9, hits: 'all', guided: true }),
+    flight: { turn: 0.08, ammo: 4, fuel: sec(60), rearm: sec(16) },
+  },
+  male: {
+    kind: 'male',
+    name: 'Drone armé',
+    plural: 'Drones armés',
+    desc: "Vole longtemps, voit loin et tire quatre missiles, sans pilote à bord. Relié par satellite, il ignore le brouillage. Lent : proie facile en l'air.",
+    age: 5,
+    hp: 140,
+    speed: perSec(3.6),
+    radius: 0.7,
+    sight: 13,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 220, oil: 60, men: 0 },
+    buildTime: sec(30),
+    pop: 3,
+    weapon: weapon({ type: 'missile', damage: 115, reload: sec(1.6), range: 7.5, splash: 0.8, projectileSpeed: 0.6, guided: true }),
+    flight: { turn: 0.055, ammo: 4, fuel: sec(130), rearm: sec(18) },
+  },
+  recon: {
+    kind: 'recon',
+    name: 'Drone de reconnaissance',
+    plural: 'Drones de reconnaissance',
+    desc: "Les yeux de l'artillerie et des pilotes. Envoie-le tourner au-dessus de l'ennemi : il revient seul changer de batterie.",
+    age: 5,
+    hp: 34,
+    speed: perSec(4.2),
+    radius: 0.35,
+    sight: 13,
+    armor: 'drone',
+    move: 'air',
+    cost: { steel: 60, oil: 0, men: 0 },
+    buildTime: sec(11),
+    pop: 1,
+    weapon: null,
+    flight: { turn: 0.13, ammo: 1, fuel: sec(75), rearm: sec(9) },
+    radio: true,
+  },
+  kamikaze: {
+    kind: 'kamikaze',
+    name: 'Drone longue portée',
+    plural: 'Drones longue portée',
+    desc: "Traverse la carte et s'écrase sur un bâtiment repéré. Lent et bruyant : à lancer en essaim. Le brouillage le fait dévier.",
+    age: 5,
+    hp: 60,
+    speed: perSec(3.3),
+    radius: 0.45,
+    sight: 5,
+    armor: 'drone',
+    move: 'air',
+    cost: { steel: 80, oil: 10, men: 0 },
+    buildTime: sec(13),
+    pop: 1,
+    weapon: weapon({ type: 'drone', damage: 260, reload: 1, range: 0.5, splash: 1.8 }),
+    flight: { turn: 0.07, ammo: 1, fuel: sec(100), rearm: sec(1), oneWay: true },
+    gps: true,
+  },
+  fpv: {
+    kind: 'fpv',
+    name: 'Drone FPV',
+    plural: 'Drones FPV',
+    desc: 'Drone kamikaze piloté à distance.',
+    age: 5,
+    hp: 22,
+    speed: perSec(5.6),
+    radius: 0.25,
+    sight: 3,
+    armor: 'drone',
+    move: 'air',
+    cost: { steel: 0, oil: 0, men: 0 },
+    buildTime: sec(1),
+    pop: 0,
+    weapon: weapon({ type: 'drone', damage: 75, reload: 1, range: 0.5, splash: 0.9 }),
+    flight: { turn: 0.24, ammo: 1, fuel: sec(8), rearm: sec(1), oneWay: true },
+    radio: true,
+    auto: true,
   },
 };
 
@@ -553,7 +919,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 150, oil: 0, men: 0 },
     buildTime: sec(28),
     passable: false,
-    trains: ['rifle', 'mg', 'cavalry', 'soldier', 'lmg', 'bazooka'],
+    trains: ['rifle', 'mg', 'cavalry', 'soldier', 'lmg', 'bazooka', 'trooper', 'support', 'atgm', 'operator'],
     requires: null,
     weapon: null,
     line: false,
@@ -570,7 +936,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 240, oil: 0, men: 0 },
     buildTime: sec(42),
     passable: false,
-    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak'],
+    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'ifv', 'mbt', 'robot', 'spg', 'aav', 'jammer'],
     requires: 'barracks',
     weapon: null,
     line: false,
@@ -621,7 +987,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 260, oil: 40, men: 0 },
     buildTime: sec(44),
     passable: false,
-    trains: ['fighter', 'bomber'],
+    trains: ['fighter', 'bomber', 'jet', 'male'],
     requires: 'arsenal',
     weapon: null,
     line: false,
@@ -664,6 +1030,66 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     trains: [],
     requires: 'barracks',
     weapon: weapon({ type: 'auto', damage: 11, reload: sec(0.25), range: 11, hits: 'all' }),
+    line: false,
+  },
+  dronepad: {
+    kind: 'dronepad',
+    name: 'Base de drones',
+    desc: "Fabrique et recharge six drones : reconnaissance et longue portée. Les pilotes de FPV, eux, sortent de la caserne.",
+    age: 5,
+    hp: 700,
+    w: 4,
+    h: 3,
+    sight: 9,
+    cost: { steel: 200, oil: 20, men: 0 },
+    buildTime: sec(30),
+    passable: false,
+    trains: ['recon', 'kamikaze'],
+    requires: 'barracks',
+    weapon: null,
+    line: false,
+    stands: [
+      [0.75, 1.55],
+      [1.9, 1.55],
+      [3.05, 1.55],
+      [0.75, 2.5],
+      [1.9, 2.5],
+      [3.05, 2.5],
+    ],
+  },
+  jamtower: {
+    kind: 'jamtower',
+    name: 'Station de brouillage',
+    desc: 'Coupe la radio des drones et des robots ennemis à 12 cases à la ronde, et dévie les drones longue portée.',
+    age: 5,
+    hp: 500,
+    w: 2,
+    h: 2,
+    sight: 8,
+    cost: { steel: 190, oil: 40, men: 0 },
+    buildTime: sec(28),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
+    jam: 12,
+  },
+  sam: {
+    kind: 'sam',
+    name: 'Batterie de missiles',
+    desc: "Missiles sol-air de très longue portée. Redoutable contre les avions, gaspillée sur les petits drones.",
+    age: 5,
+    hp: 650,
+    w: 2,
+    h: 2,
+    sight: 14,
+    cost: { steel: 230, oil: 40, men: 1 },
+    buildTime: sec(30),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: weapon({ type: 'missile', damage: 110, reload: sec(3.4), range: 17, projectileSpeed: 1.1, splash: 0.5, hits: 'air', guided: true }),
     line: false,
   },
   trench: {
@@ -724,16 +1150,19 @@ export interface AgeUp {
 
 export const AGE_UP: Partial<Record<AgeId, AgeUp>> = {
   2: { cost: { steel: 450, oil: 100, men: 0 }, time: sec(45), requires: 'arsenal' },
+  5: { cost: { steel: 800, oil: 250, men: 0 }, time: sec(60), requires: 'airfield' },
 };
 
 /** Multiplicateur de dégâts selon l'arme et la cible. */
 export const DAMAGE_TABLE: Record<DamageType, Record<Armor, number>> = {
-  bullet: { infantry: 1, cavalry: 1.15, gun: 0.8, vehicle: 0.07, aircraft: 0.3, building: 0.12 },
-  shell: { infantry: 1, cavalry: 1, gun: 1, vehicle: 1.5, aircraft: 0, building: 2 },
-  cannon: { infantry: 0.9, cavalry: 0.9, gun: 1.3, vehicle: 1, aircraft: 0, building: 2.2 },
-  rocket: { infantry: 0.25, cavalry: 0.35, gun: 0.8, vehicle: 1.6, aircraft: 0, building: 1 },
-  bomb: { infantry: 1, cavalry: 1, gun: 1.3, vehicle: 1.5, aircraft: 0, building: 1.1 },
-  auto: { infantry: 0.65, cavalry: 0.75, gun: 0.6, vehicle: 0.22, aircraft: 1, building: 0.12 },
+  bullet: { infantry: 1, cavalry: 1.15, gun: 0.8, vehicle: 0.07, light: 0.55, aircraft: 0.3, drone: 0.8, building: 0.12 },
+  shell: { infantry: 1, cavalry: 1, gun: 1, vehicle: 1.5, light: 1.4, aircraft: 0, drone: 0, building: 2 },
+  cannon: { infantry: 0.9, cavalry: 0.9, gun: 1.3, vehicle: 1, light: 1.2, aircraft: 0, drone: 0, building: 2.2 },
+  rocket: { infantry: 0.25, cavalry: 0.35, gun: 0.8, vehicle: 1.6, light: 1.2, aircraft: 0, drone: 0, building: 1 },
+  bomb: { infantry: 1, cavalry: 1, gun: 1.3, vehicle: 1.5, light: 1.5, aircraft: 0, drone: 0, building: 1.1 },
+  auto: { infantry: 0.65, cavalry: 0.75, gun: 0.6, vehicle: 0.22, light: 0.6, aircraft: 1, drone: 1, building: 0.12 },
+  missile: { infantry: 0.4, cavalry: 0.4, gun: 1, vehicle: 1.6, light: 1.4, aircraft: 1, drone: 0.35, building: 0.9 },
+  drone: { infantry: 0.9, cavalry: 0.9, gun: 1.5, vehicle: 2, light: 1.7, aircraft: 0, drone: 0, building: 0.8 },
 };
 
 /** Part des dégâts subis par l'infanterie dans une tranchée. */
@@ -744,6 +1173,9 @@ export const TRENCH_COVER: Record<DamageType, number> = {
   rocket: 0.6,
   bomb: 0.55,
   auto: 0.4,
+  missile: 0.6,
+  // Un drone entre dans la tranchée : elle ne protège presque plus.
+  drone: 0.8,
 };
 
 /** Vitesse dans un ouvrage, selon la classe de déplacement. */
@@ -759,10 +1191,10 @@ export const SUPPRESS_SPEED = 0.45;
 export const STEEL_PER_NODE = 700;
 export const CARRY_CAPACITY = 10;
 /** Rendement de la récolte : chaque âge améliore l'outillage. */
-export const STEEL_YIELD: Record<AgeId, number> = { 1: 1, 2: 1.3, 3: 1.3, 4: 1.3, 5: 1.3 };
+export const STEEL_YIELD: Record<AgeId, number> = { 1: 1, 2: 1.3, 3: 1.45, 4: 1.55, 5: 1.9 };
 export const GATHER_TICKS = 16;
 /** Un baril par derrick tous les tant de tics, selon l'âge. */
-export const OIL_TICKS: Record<AgeId, number> = { 1: sec(1.3), 2: sec(0.85), 3: sec(0.85), 4: sec(0.85), 5: sec(0.85) };
+export const OIL_TICKS: Record<AgeId, number> = { 1: sec(1.3), 2: sec(0.85), 3: sec(0.75), 4: sec(0.65), 5: sec(0.6) };
 export const MEN_START = 30;
 export const MEN_CAP = 60;
 export const MEN_TICKS = sec(5);
@@ -773,6 +1205,16 @@ export const START_STEEL = 300;
 export const START_OIL = 0;
 /** Réserves en plus par âge sauté au départ. */
 export const LATE_START: Cost = { steel: 200, oil: 60, men: 0 };
+/** Un drone radio brouillé pendant ce temps tombe. Les FPV, tout près du sol, décrochent plus vite. */
+export const JAM_FALL = sec(1.8);
+export const JAM_FALL_FPV = sec(0.6);
+/** Un robot brouillé avance et tire au ralenti. */
+export const JAM_SPEED = 0.35;
+/** Écart maximal, en cases, d'un drone longue portée brouillé. */
+export const JAM_DRIFT = 4;
+/** Fibre optique : insensible au brouillage, mais portée et vitesse réduites. */
+export const FIBER_RANGE = 10;
+export const FIBER_SPEED = 0.8;
 /** Les chasseurs au sol réagissent à un avion ennemi dans ce rayon. */
 export const SCRAMBLE_RANGE = 22;
 /** Ravitaillement du QG : évite de rester bloqué sans acier. */

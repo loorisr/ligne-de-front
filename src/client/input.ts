@@ -18,7 +18,7 @@ export class Input {
   private lineFrom: { x: number; y: number } | null = null;
   private groups = new Map<string, number[]>();
   private lastDigit = { code: '', t: 0 };
-  private lastClick = { t: 0, id: 0 };
+  private lastClick = { t: 0, x: 0, y: 0, what: '' };
   private touches = new Map<number, { x: number; y: number }>();
   private pinch = 0;
   private moved = 0;
@@ -254,7 +254,12 @@ export class Input {
       if (this.lineFrom) return this.finishLine(e);
       if (two || this.moved > 8) return;
       if (this.mode) this.modeClick(e.clientX, e.clientY, false);
-      else this.game.tap(e.clientX, e.clientY);
+      else {
+        // Deux touches rapides sur une unité : toutes celles du même modèle à l'écran.
+        const hit = this.game.hitAt(e.clientX, e.clientY);
+        if (this.isDouble(hit, e) && isUnit(hit!) && hit.owner === this.game.ownerId) this.game.selectSameKind(hit.kind, false);
+        else this.game.tap(e.clientX, e.clientY);
+      }
       return;
     }
     if (this.pan) {
@@ -277,11 +282,16 @@ export class Input {
       return;
     }
     const hit = this.game.hitAt(e.clientX, e.clientY);
-    const now = performance.now();
-    const double = hit !== null && hit.id === this.lastClick.id && now - this.lastClick.t < 380;
-    this.lastClick = { t: now, id: hit?.id ?? 0 };
-    if (double && isUnit(hit)) this.game.selectSameKind(hit.kind, e.shiftKey);
+    if (this.isDouble(hit, e) && isUnit(hit!)) this.game.selectSameKind(hit.kind, e.shiftKey);
     else this.game.selectHit(hit, e.shiftKey);
+  }
+
+  /** Deux clics au même endroit sur le même modèle : dans un groupe serré, ce n'est pas toujours la même unité. */
+  private isDouble(hit: UnitView | BuildingView | null, e: PointerEvent): boolean {
+    const last = this.lastClick;
+    const what = hit ? `${hit.kind}:${hit.owner}` : '';
+    this.lastClick = { t: e.timeStamp, x: e.clientX, y: e.clientY, what };
+    return hit !== null && what === last.what && e.timeStamp - last.t < 380 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 26;
   }
 
   private finishLine(e: PointerEvent): void {

@@ -1,6 +1,6 @@
 /**
  * Matchs IA contre IA, sans affichage. Usage : npm run tournoi -- [parties] [niveauA] [niveauB] [minutes max]
- * AGES=1-2 (progression) ou 2-2 (départ en 1936) ; SEED : première carte ; V=1 : détail minute par minute. */
+ * AGES=1-5 (de 1914 à aujourd'hui), 2-2 (1936-1945) ou 5-5 (aujourd'hui) ; SEED : première carte ; V=1 : détail minute par minute. */
 import { TPS, type AgeId } from '../src/sim/data';
 import type { Difficulty } from '../src/sim/types';
 import { World } from '../src/sim/world';

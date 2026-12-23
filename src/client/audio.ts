@@ -1,7 +1,7 @@
 /** Tous les sons sont synthétisés : aucun fichier à charger. */
-type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
+type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
 
-const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
+const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -102,6 +102,26 @@ export class Audio {
       case 'rocket':
         this.burst(500 * r, 0.9, 0.5, 0.55 * vol, pan, 'bandpass', 2600);
         this.burst(300 * r, 0.6, 0.2, 0.4 * vol, pan, 'lowpass', 90);
+        break;
+      case 'missile':
+        this.burst(700 * r, 0.8, 0.75, 0.5 * vol, pan, 'bandpass', 3400);
+        this.burst(260 * r, 0.6, 0.25, 0.45 * vol, pan, 'lowpass', 80);
+        break;
+      case 'drone':
+        // Quatre moteurs légèrement désaccordés.
+        for (const k of [1, 1.07, 1.5]) this.tone(330 * r * k, 520 * r * k, 0.7, 0.05 * vol, 'sawtooth', 0, pan);
+        break;
+      case 'moped':
+        this.tone(92 * r, 88 * r, 0.5, 0.16 * vol, 'sawtooth', 0, pan);
+        this.tone(184 * r, 176 * r, 0.5, 0.07 * vol, 'square', 0, pan);
+        break;
+      case 'zap':
+        this.burst(3200 * r, 0.7, 0.16, 0.6 * vol, pan, 'bandpass', 900);
+        this.tone(140 * r, 50, 0.16, 0.4 * vol, 'sine', 0, pan);
+        break;
+      case 'static':
+        for (let i = 0; i < 4; i++) this.tone(900 + i * 260, 240, 0.07, 0.1, 'square', i * 0.07, pan);
+        this.burst(2600, 1.5, 0.35, 0.14, pan);
         break;
       case 'whistle':
         this.tone(1500 * r, 620, 0.55, 0.13 * vol, 'sine', 0, pan);

@@ -58,7 +58,7 @@ export class Effects {
   private tracers: InstancedMesh;
   private tr: { x: number; y: number; z: number; dx: number; dy: number; dz: number; len: number; t: number; dur: number }[] = [];
   private shells: InstancedModel;
-  private sh: { x: number; y: number; z: number; tx: number; ty: number; tz: number; t: number; dur: number; arc: number; heavy: boolean; trail: 'none' | 'thin' | 'rocket'; bomb: boolean }[] = [];
+  private sh: { x: number; y: number; z: number; tx: number; ty: number; tz: number; t: number; dur: number; arc: number; heavy: boolean; trail: 'none' | 'thin' | 'rocket'; bomb: boolean; target?: number }[] = [];
   private craters: InstancedModel;
   private cr: { x: number; y: number; z: number; s: number; a: number }[] = [];
   private crNext = 0;
@@ -66,6 +66,8 @@ export class Effects {
   constructor(
     model: Material,
     private heightAt: (x: number, y: number) => number,
+    /** Position actuelle d'une cible, pour les missiles qui la suivent. */
+    private locate: (id: number) => { x: number; y: number; z: number } | null,
   ) {
     this.soft = this.makeLayer(false);
     this.bright = this.makeLayer(true);
@@ -210,6 +212,35 @@ export class Effects {
     }
   }
 
+  /** Missile guidé : suit sa cible jusqu'à l'impact. `up` : altitude du tireur. */
+  missile(x: number, z: number, up: number, target: number, tx: number, tz: number, tup: number, seconds: number): void {
+    const y = this.heightAt(x, z) + up + 0.7;
+    const d = Math.hypot(tx - x, tz - z) || 1;
+    const dx = (tx - x) / d;
+    const dz = (tz - z) / d;
+    this.sh.push({ x, y, z, tx, ty: this.heightAt(tx, tz) + tup + 0.4, tz, t: 0, dur: Math.max(0.1, seconds), arc: up + tup > 0 ? 0 : d * 0.07, heavy: true, trail: 'rocket', bomb: false, target });
+    this.spawn(x + dx * 0.4, y, z + dz * 0.4, 0, 0, 0, 0.14, 0.9, 0.5, '#ffcf70', 1, 0, true);
+    for (let k = 0; k < 5; k++) {
+      const v = 1 + k * 0.6;
+      this.spawn(x - dx * 0.4, y, z - dz * 0.4, -dx * v + rnd(0.2), 0.2, -dz * v + rnd(0.2), 0.9, 0.25, 0.9, '#d8d0be', 0.4);
+    }
+  }
+
+  /** Protection active : gerbe d'éclats entre le char et le projectile. */
+  intercept(x: number, y: number, z: number): void {
+    this.spawn(x, y, z, 0, 0, 0, 0.18, 2.2, 1, '#fff2c0', 1, 0, true);
+    for (let k = 0; k < 14; k++) {
+      const a = (k / 14) * 6.28;
+      this.spawn(x, y, z, Math.cos(a) * 5, 1 + Math.random() * 2, Math.sin(a) * 5, 0.28, 0.2, 0.05, '#ffd27a', 1, 4, true);
+    }
+    for (let k = 0; k < 4; k++) this.spawn(x, y, z, rnd(1), 0.6, rnd(1), 0.8, 0.4, 1.3, '#b9b3a6', 0.5);
+  }
+
+  /** Radio brouillée : petits éclairs bleutés autour de l'engin. */
+  jammed(x: number, y: number, z: number): void {
+    this.spawn(x + rnd(0.35), y + rnd(0.2), z + rnd(0.35), 0, 0.3, 0, 0.16, 0.3, 0.1, '#9fdcff', 1, 0, true);
+  }
+
   /** Bombe larguée d'une altitude `up`. */
   bomb(x: number, z: number, up: number, tx: number, tz: number, seconds: number): void {
     const ty = this.heightAt(tx, tz);
@@ -347,6 +378,12 @@ export class Effects {
     this.sh = this.sh.filter((s) => (s.t += dt) < s.dur);
     for (const s of this.sh) {
       const k = s.t / s.dur;
+      const prey = s.target ? this.locate(s.target) : null;
+      if (prey) {
+        s.tx = prey.x;
+        s.ty = prey.y;
+        s.tz = prey.z;
+      }
       const x = s.x + (s.tx - s.x) * k;
       const z = s.z + (s.tz - s.z) * k;
       const y = s.y + (s.ty - s.y) * (s.bomb ? k * k : k) + s.arc * 4 * k * (1 - k);
@@ -354,9 +391,14 @@ export class Effects {
       const dz = s.tz - s.z;
       const d = Math.hypot(dx, dz) || 1;
       const slope = ((s.ty - s.y) * (s.bomb ? 2 * k : 1) + s.arc * 4 * (1 - 2 * k)) / d;
-      const size = s.bomb ? 1.9 : s.heavy ? 1.25 : s.trail === 'rocket' ? 1 : 0.7;
+      const size = s.bomb ? 1.9 : s.target ? 1.7 : s.heavy ? 1.25 : s.trail === 'rocket' ? 1 : 0.7;
       this.shells.push(x, y, z, dx / d, dz / d, size, size, size, 1, 1, 1, 1, 0, 0, 0, 0, Math.atan(slope));
-      if (s.trail === 'rocket') this.spawn(x, y, z, rnd(0.1), 0.1, rnd(0.1), 0.6, 0.16, 0.5, '#d8d0be', 0.5);
+      if (s.target) {
+        const bx = x - (dx / d) * 0.3;
+        const bz = z - (dz / d) * 0.3;
+        this.spawn(bx, y, bz, 0, 0, 0, 0.07, 0.42, 0.25, '#ffb04a', 1, 0, true);
+        this.spawn(bx, y, bz, rnd(0.08), 0.08, rnd(0.08), 1.1, 0.2, 0.6, '#ece6d6', 0.6);
+      } else if (s.trail === 'rocket') this.spawn(x, y, z, rnd(0.1), 0.1, rnd(0.1), 0.6, 0.16, 0.5, '#d8d0be', 0.5);
       if (s.trail === 'thin' && Math.random() < 0.35) this.spawn(x, y, z, 0, 0.05, 0, 0.5, 0.12, 0.35, '#cfc8ba', 0.3);
     }
     this.shells.end();

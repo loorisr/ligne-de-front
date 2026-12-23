@@ -1,5 +1,6 @@
 import {
   BUILDINGS,
+  FIBER_RANGE,
   MAX_POP,
   MEN_CAP,
   TPS,
@@ -9,7 +10,7 @@ import {
   type Cost,
   type UnitKind,
 } from '../sim/data';
-import { F_DEPLOYED, F_TRENCH, ORDER_LABELS, type MyState, type OwnBuilding } from '../sim/snapshot';
+import { F_DEPLOYED, F_FIBER, F_TRENCH, ORDER_LABELS, type MyState, type OwnBuilding } from '../sim/snapshot';
 import type { BuildingView, UnitView } from '../render/view';
 import { GRID, keyLabel } from './keys';
 
@@ -42,6 +43,10 @@ export const ICONS = {
   land: '<svg viewBox="0 0 24 24"><path d="M3 20h18" stroke="#1b2128" stroke-width="2.6"/><path d="M4 5l5 1 4 4 5 2c2 1 3 3 1 3L6 12z" fill="#5f7a8e"/><path d="M9 16l3 3 3-3" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
   wings: '<svg viewBox="0 0 24 24"><path d="M11 2h2l1 6 8 5v2l-8-2-.6 5 2.6 2v1.6h-8V20l2.6-2-.6-5-8 2v-2l8-5z" fill="#3f5563"/><circle cx="5" cy="13" r="1.6" fill="#b22d25"/><circle cx="19" cy="13" r="1.6" fill="#b22d25"/></svg>',
   age: '<svg viewBox="0 0 24 24"><path d="M12 2l1.5 2.6 3-.4.8 2.9 2.7 1.2-1 2.8 1.7 2.4-2.4 1.8.1 3-3 .4-1.5 2.6L12 20l-1.9 1.3-1.5-2.6-3-.4.1-3-2.4-1.8L5 11.1 4 8.3l2.7-1.2.8-2.9 3 .4z" fill="#8a6a2c"/><circle cx="12" cy="12" r="5.2" fill="#efe3c4"/><path d="M12 8.2v7M8.8 11.2L12 8l3.2 3.2" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
+  drone: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="#3f5563" stroke-width="2"/><path d="M8.5 9h7v6h-7z" fill="#3f5563"/><circle cx="5.5" cy="5.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><circle cx="18.5" cy="5.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><circle cx="5.5" cy="18.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><circle cx="18.5" cy="18.5" r="3.2" fill="none" stroke="#1b2128" stroke-width="1.6"/><path d="M10.5 11h3v2h-3z" fill="#b22d25"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7v-4.5h10v-5H10z" fill="#5f7a8e"/></svg>',
+  fiber: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6" fill="#5f7a8e"/><circle cx="8" cy="12" r="2.2" fill="#efe3c4"/><path d="M8 6h6c6 0 1 9 8 9" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
+  radio: '<svg viewBox="0 0 24 24"><path d="M12 11l4 10H8z" fill="#3f5563"/><circle cx="12" cy="9" r="2" fill="#b22d25"/><path d="M7.5 13a6 6 0 010-8M16.5 13a6 6 0 000-8M4.5 15.5a10 10 0 010-13M19.5 15.5a10 10 0 000-13" stroke="#1b2128" stroke-width="1.7" fill="none"/></svg>',
   demolish: '<svg viewBox="0 0 24 24"><path d="M4 20h16v-6l-4 2-2-5-3 3-3-4-4 4z" fill="#47525b"/><path d="M12 2l1 4 4-2-2 4 4 1-4 2" stroke="#b22d25" stroke-width="1.8" fill="none"/></svg>',
 };
 
@@ -67,8 +72,11 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: 'Forme au moins 6 combattants à la caserne.', done: (h) => h.army >= 6 },
   { text: 'Creuse une tranchée entre ta base et le centre de la carte et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
-  { text: 'Au quartier général, passe à la Guerre mécanisée (450 acier, 100 pétrole).', done: (h) => h.age === 2, skip: (h) => h.age === null },
-  { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.age === null },
+  { text: 'Au quartier général, passe à la Guerre mécanisée (450 acier, 100 pétrole).', done: (h) => h.age >= 2, skip: (h) => h.last < 2 },
+  { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.last < 2 },
+  { text: 'Au quartier général, passe à la Guerre des drones (800 acier, 250 pétrole).', done: (h) => h.age === 5, skip: (h) => h.last < 5 },
+  { text: "Forme des pilotes de drones à la caserne. Un drone de reconnaissance leur montre l'ennemi de loin.", done: (h) => h.pilots >= 2, skip: (h) => h.last < 5 },
+  { text: 'Protège-toi des drones ennemis avec un brouilleur mobile ou une station de brouillage.', done: (h) => h.jammer, skip: (h) => h.last < 5 },
   { text: 'Détruis le QG, les casernes et les arsenaux ennemis.', done: () => false },
 ];
 
@@ -81,9 +89,12 @@ export interface Progress {
   derrick: boolean;
   trench: number;
   arsenal: boolean;
-  /** Null quand la partie reste en 1914-1918. */
-  age: AgeId | null;
+  age: AgeId;
+  /** Dernier âge accessible dans cette partie. */
+  last: AgeId;
   airfield: boolean;
+  pilots: number;
+  jammer: boolean;
 }
 
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
@@ -113,6 +124,8 @@ export class Hud {
   portraitOf: (kind: UnitKind | BuildingKind, owner: number) => string = (k) => this.portrait(k);
   onQueueCancel: (building: number, index: number) => void = () => {};
   onNarrow: (kind: UnitKind, remove: boolean) => void = () => {};
+  /** Mode test : les réserves sont sans limite. */
+  free = false;
   private commandKey = '';
   private infoKey = '';
   private buttons: (CommandButton | null)[] = [];
@@ -172,8 +185,8 @@ export class Hud {
         return;
       }
       tip.innerHTML =
-        `<h3>${esc(b.title)} (${esc(keyLabel(GRID[b.slot]))})</h3>` +
-        (b.cost ? `<p class="cost">${esc(costText(b.cost))}</p>` : '') +
+        `<h3>${esc(b.title)}<span class="key"> (${esc(keyLabel(GRID[b.slot]))})</span></h3>` +
+        (b.cost ? `<p class="cost">${esc(costText(b.cost))}${this.free ? ' (offert en mode test)' : ''}</p>` : '') +
         `<p>${esc(b.desc)}</p>` +
         (b.locked ? `<p class="no">${esc(b.locked)}</p>` : '');
     }
@@ -188,9 +201,9 @@ export class Hud {
   }
 
   stocks(me: MyState): void {
-    $('steel').textContent = String(me.steel);
-    $('oil').textContent = String(me.oil);
-    $('men').textContent = `${me.men}/${MEN_CAP}`;
+    $('steel').textContent = this.free ? '∞' : String(me.steel);
+    $('oil').textContent = this.free ? '∞' : String(me.oil);
+    $('men').textContent = this.free ? '∞' : `${me.men}/${MEN_CAP}`;
     $('pop').textContent = `${me.pop}/${MAX_POP}`;
   }
 
@@ -246,7 +259,7 @@ export class Hud {
   }
 
   commands(list: CommandButton[], me: MyState | null): void {
-    const short = (c?: Cost): boolean => !!c && !!me && (me.steel < c.steel || me.oil < c.oil || me.men < c.men);
+    const short = (c?: Cost): boolean => !!c && !!me && !this.free && (me.steel < c.steel || me.oil < c.oil || me.men < c.men);
     const key = list
       .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
       .join('|');
@@ -297,16 +310,22 @@ export class Hud {
     const f = d.flight;
     const decimal = (n: number): string => String(n).replace('.', ',');
     const state = [mine ? ORDER_LABELS[u.order] : tag];
+    if (mine && w?.launch) state.push(u.flags & F_FIBER ? 'fibre optique' : 'liaison radio');
     if (u.flags & F_TRENCH) state.push('à couvert');
     if (w && w.setup > 0) state.push(u.flags & F_DEPLOYED ? 'en batterie' : 'à mettre en batterie');
+    const seconds = (ticks: number): string => decimal(Number((ticks / TPS).toFixed(1)));
+    const pace = !w ? '' : w.reload >= 2 * TPS ? `<span>Recharge <b>${seconds(w.reload)} s</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span>`;
+    const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
       `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
       (w
         ? `<span>Dégâts <b>${w.damage}</b></span>` +
-          (f && !mine ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span><span>Portée <b>${decimal(w.range)}</b></span>`)
-        : '') +
+          ((f && !mine) || f?.oneWay ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : w.guided ? 'Missiles' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `${pace}<span>Portée <b>${decimal(reach)}</b></span>`)
+        : `<span>Vue <b>${d.sight}</b></span>`) +
+      (d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : '') +
+      (d.aps && mine ? `<span>Protection active <b>${u.ammo >= 1 ? 'prête' : `${Math.ceil(((1 - u.ammo) * d.aps) / TPS)} s`}</b></span>` : '') +
       `</div></div></div>`
     );
   }
@@ -344,7 +363,7 @@ export class Hud {
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span></div></div></div>`
+      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}</div></div></div>`
     );
   }
 

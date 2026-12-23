@@ -1,6 +1,6 @@
 import { power } from './diplomacy';
-import { AGE_UP, BUILDING_KINDS, UNIT_KINDS, UNITS, type AgeId, type UnitKind } from './data';
-import type { Unit } from './entities';
+import { BUILDING_KINDS, UNIT_KINDS, UNITS, type AgeId, type UnitKind } from './data';
+import { distToEntity, type Unit } from './entities';
 import { inTrench } from './movement';
 import type { EntityId, OfferKind, PlayerId, Relation, SimEvent } from './types';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
@@ -24,10 +24,13 @@ export const F_HOLD = 16;
 export const F_SUPPRESSED = 32;
 export const F_CARRYING = 64;
 export const F_FLYING = 128;
-/** Avion en approche, train sorti. */
+/** Avion en approche, train sorti, ou drone kamikaze qui plonge sur sa cible. */
 export const F_LANDING = 256;
+/** Sous le brouillage ennemi. */
+export const F_JAMMED = 512;
+export const F_FIBER = 1024;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', "Plus d'aérodrome où se poser"];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', "Plus d'aérodrome où se poser", 'Brouillé'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -77,8 +80,10 @@ export interface Snapshot {
 
 function orderCode(u: Unit): number {
   const o = u.orders[0];
+  if (u.jam > 0) return 11;
   if (u.def.flight) {
     if (u.landed) return u.rearm > 0 || u.hp < u.def.hp * 0.5 ? 7 : 6;
+    if (u.def.flight.oneWay) return u.target || o?.k === 'attack' ? 3 : 8;
     if (u.homing || (!o && !u.target)) return u.home ? 9 : 10;
     return u.target || o?.k === 'attack' ? 3 : 8;
   }
@@ -122,8 +127,13 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     if (u.hold) flags |= F_HOLD;
     if (u.suppress > 0) flags |= F_SUPPRESSED;
     if (u.carry > 0) flags |= F_CARRYING;
+    if (u.jam > 0) flags |= F_JAMMED;
+    if (u.fiber) flags |= F_FIBER;
     if (u.def.flight && !u.landed) {
       flags |= F_FLYING;
+      const o0 = u.orders[0];
+      const prey = u.def.flight.oneWay ? w.getEntity(o0?.k === 'attack' ? o0.target : u.target) : null;
+      if (prey && distToEntity(u, prey) < 3.2) flags |= F_LANDING;
       const b = u.homing || (u.orders.length === 0 && !u.target) ? w.getBuilding(u.home) : null;
       if (b && (b.cx - u.x) ** 2 + (b.cy - u.y) ** 2 < 30) flags |= F_LANDING;
     }
@@ -139,7 +149,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.hp] = Math.max(0, u.hp / u.def.hp);
     units[o + U.flags] = flags;
     units[o + U.order] = orderCode(u);
-    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : 1;
+    // Munitions d'un avion, ou charge de la protection active d'un char.
+    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.aps ? 1 - u.aps / u.def.aps : 1;
   });
 
   const known = w.buildings.filter((b) => all || canSee(w, viewer, b));
@@ -172,8 +183,11 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
         case 'shot':
         case 'shell':
         case 'bomb':
+        case 'missile':
           return e.owner === viewer || at(e.x, e.y) || at(e.tx, e.ty);
         case 'boom':
+        case 'launch':
+        case 'intercept':
         case 'death':
         case 'collapse':
           return at(e.x, e.y);
@@ -214,7 +228,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
           .filter((b) => b.owner === viewer && b.def.trains.length > 0)
           .map((b) => ({
             id: b.id,
-            research: b.research > 0 ? b.research / AGE_UP[(w.players[b.owner].age + 1) as AgeId]!.time : 0,
+            research: b.research > 0 ? b.research / w.nextUp(w.players[b.owner])!.time : 0,
             queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
             rally: b.rally && { x: b.rally.x, y: b.rally.y },
           })),

@@ -1,5 +1,5 @@
-import { AGES, AGE_UP, BUILDINGS, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type UnitKind } from '../sim/data';
-import type { MyState, OwnBuilding, Snapshot } from '../sim/snapshot';
+import { AGES, AGE_UP, BUILDINGS, FIBER_RANGE, nextAge, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type UnitKind } from '../sim/data';
+import { F_FIBER, F_FLYING, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
 import type { Command, GameConfig, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
 import { startGame, type GameHost } from '../host/host';
@@ -30,6 +30,8 @@ const BUILD_SLOTS: BuildingKind[] = [
   'hospital', 'airfield', 'radar', 'hq',
   'trench', 'wire', 'pillbox', 'flaktower',
 ];
+/** Seconde page, quand la partie va jusqu'à l'époque des drones. */
+const MODERN_SLOTS: BuildingKind[] = ['dronepad', 'jamtower', 'sam', 'flaktower'];
 const SPEEDS = [1, 1.5, 2, 3];
 
 const NOTICES: Record<NoticeCode, string> = {
@@ -40,13 +42,17 @@ const NOTICES: Record<NoticeCode, string> = {
   badPlace: 'Impossible de construire ici',
   needBuilding: 'Bâtiment requis',
   queueFull: 'File de formation pleine',
-  noStand: 'Aérodrome plein : quatre avions au maximum',
-  noBase: "Aérodrome perdu : des avions n'ont plus où se poser",
+  noStand: 'Plus de place à la base',
+  noBase: "Base aérienne perdue : des appareils n'ont plus où se poser",
+  jammed: 'Drones brouillés : passe les pilotes en fibre optique ou détruis le brouilleur',
   underAttack: 'Nos troupes sont attaquées',
   baseUnderAttack: 'Notre base est attaquée',
   built: 'Construction terminée',
   nodeEmpty: 'Gisement épuisé, des sapeurs sont inactifs',
 };
+
+/** Écran tactile sans souris. */
+const TOUCH = matchMedia('(pointer: coarse)').matches;
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
 
@@ -86,6 +92,8 @@ export class Game {
   private occupied = new Uint8Array(0);
   private occupiedAt = -1;
   private session = 0;
+  /** Page du menu de construction. */
+  private page = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.view = new WorldView(canvas);
@@ -110,6 +118,7 @@ export class Game {
     };
     this.diplo.onSignal = (kind) => this.signal(kind);
     $('idle').addEventListener('click', () => this.nextIdle());
+    $('unselect').addEventListener('click', () => this.select([]));
     $('pause').addEventListener('click', () => this.escape());
     $('mute').addEventListener('click', () => this.setMuted(!this.audio.muted));
     $('speed').addEventListener('click', () => {
@@ -164,6 +173,8 @@ export class Game {
     this.perf = kind === 'stress';
     $('perf').hidden = !this.perf;
     this.active = kind !== 'demo';
+    this.hud.free = kind === 'play' && config.sandbox === true;
+    if (this.hud.free) this.hud.toast("Mode test : ressources illimitées, tout se construit aussitôt. L'ordinateur, lui, joue normalement.", false, 7000);
     this.refreshCommands();
   }
 
@@ -240,11 +251,20 @@ export class Game {
       switch (e.t) {
         case 'shot': {
           const w = weaponOf(e.kind)!;
-          this.sound(w.type === 'bullet' ? (w.suppress ? 'mg' : 'rifle') : w.type === 'shell' ? 'gun' : w.type === 'bomb' ? 'whistle' : w.type, e.x, e.y);
+          this.sound(w.type === 'bullet' ? (w.suppress || w.reload < TPS / 2 ? 'mg' : 'rifle') : w.type === 'shell' ? 'gun' : w.type === 'bomb' ? 'whistle' : w.type, e.x, e.y);
           break;
         }
         case 'bomb':
           this.sound('whistle', e.tx, e.ty);
+          break;
+        case 'missile':
+          this.sound('missile', e.x, e.y);
+          break;
+        case 'launch':
+          this.sound('drone', e.x, e.y);
+          break;
+        case 'intercept':
+          this.sound('zap', e.x, e.y);
           break;
         case 'age':
           this.reach(e.player, e.age);
@@ -263,6 +283,7 @@ export class Game {
           break;
       }
     }
+    if (s.tick % 8 === 0) this.engines();
     if (s.over && !this.ended) {
       this.ended = true;
       this.active = false;
@@ -279,12 +300,32 @@ export class Game {
     }
   }
 
+  /** Bruit de moteur du drone longue portée le plus proche. */
+  private engines(): void {
+    const { target } = this.view;
+    let best: UnitView | null = null;
+    let bestD = Infinity;
+    for (const u of this.view.units.values()) {
+      if (u.kind !== 'kamikaze' || !(u.flags & F_FLYING)) continue;
+      const d = (u.x - target.x) ** 2 + (u.y - target.y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = u;
+      }
+    }
+    if (best) this.sound('moped', best.x, best.y);
+  }
+
   private reach(player: number, age: AgeId): void {
     if (this.kind === 'stress') return;
     const mine = player === this.viewer;
     const name = AGES.find((a) => a.id === age)!.name;
     const who = this.viewer >= 0 && this.config.players.length < 3 ? "L'ennemi" : this.config.players[player].name;
-    if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, l'arsenal et les chantiers ont de nouveaux modèles`, false, 8000);
+    const news =
+      age === 5
+        ? 'les sapeurs peuvent bâtir la base de drones, la station de brouillage et la batterie de missiles'
+        : "l'arsenal et les chantiers ont de nouveaux modèles";
+    if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, ${news}`, false, 8000);
     else this.hud.toast(`${who} entre dans la ${name}`, this.viewer >= 0 && this.stance(player) === 'enemy', 6000);
     this.audio.play(mine ? 'age' : 'ready');
   }
@@ -345,6 +386,11 @@ export class Game {
     this.audio.play('order');
   }
 
+  /** Camp du joueur, -1 pour un spectateur. */
+  get ownerId(): number {
+    return this.viewer;
+  }
+
   stance(owner: number): Relation {
     if (owner === this.viewer) return 'ally';
     return this.view.relations?.[owner] ?? 'enemy';
@@ -370,6 +416,10 @@ export class Game {
     let text = NOTICES[code];
     if (code === 'needBuilding' && kind) text = `Il faut d'abord : ${BUILDINGS[kind].name.toLowerCase()}`;
     if (code === 'built' && kind) text = `${BUILDINGS[kind].name} : construction terminée`;
+    if (code === 'noStand' && kind) {
+      const n = BUILDINGS[kind].stands!.length;
+      text = kind === 'dronepad' ? `Base pleine : ${n} drones au maximum par base` : `Aérodrome plein : ${n} avions au maximum par aérodrome`;
+    }
     const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase';
     const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
     if (lack) this.hud.flashLack(lack);
@@ -379,13 +429,14 @@ export class Game {
       if (alarm) this.minimap.alert(x, y);
       if (code === 'built') this.minimap.alert(x, y, '#fff6dd');
     }
-    this.audio.play(alarm ? 'alert' : code === 'built' ? 'ready' : 'deny');
+    this.audio.play(alarm ? 'alert' : code === 'built' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
   }
 
   // ------------------------------------------------------------------ sélection
 
   select(ids: number[]): void {
     this.view.selected = new Set(ids);
+    this.page = 0;
     if (this.input.mode) this.input.setMode(null);
     this.refreshCommands();
   }
@@ -418,7 +469,7 @@ export class Game {
   }
 
   hitAt(px: number, py: number): UnitView | BuildingView | null {
-    const u = this.view.unitAt(px, py, () => true);
+    const u = this.view.unitAt(px, py, (x) => !UNITS[x.kind].auto);
     if (u) return u;
     const p = this.view.pick(px, py);
     return p && this.view.buildingAt(p.x, p.y);
@@ -441,7 +492,7 @@ export class Game {
   }
 
   selectBox(x0: number, y0: number, x1: number, y1: number, add: boolean): void {
-    let found = this.view.unitsIn(x0, y0, x1, y1, (u) => u.owner === this.viewer);
+    let found = this.view.unitsIn(x0, y0, x1, y1, (u) => u.owner === this.viewer && !UNITS[u.kind].auto);
     // Un cadre qui contient des combattants laisse les sapeurs à leur travail.
     if (found.some((u) => u.kind !== 'worker')) found = found.filter((u) => u.kind !== 'worker');
     // De même, des troupes au sol laissent les avions à leur aérodrome.
@@ -463,8 +514,11 @@ export class Game {
     this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !UNITS[u.kind].flight).map((u) => u.id));
   }
 
-  selectPlanes(): void {
-    const ids = [...this.view.units.values()].filter((u) => u.owner === this.viewer && UNITS[u.kind].flight).map((u) => u.id);
+  /** Tous les appareils, ou seulement certains modèles. Les FPV en vol restent à leurs pilotes. */
+  selectPlanes(kinds?: UnitKind[]): void {
+    const ids = [...this.view.units.values()]
+      .filter((u) => u.owner === this.viewer && UNITS[u.kind].flight && !UNITS[u.kind].auto && (!kinds || kinds.includes(u.kind)))
+      .map((u) => u.id);
     if (ids.length > 0) this.select(ids);
   }
 
@@ -532,7 +586,7 @@ export class Game {
       }
       return;
     }
-    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy') ?? this.foeBuilding(p.x, p.y);
+    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy' && !UNITS[u.kind].auto) ?? this.foeBuilding(p.x, p.y);
     if (foe) {
       const x = isUnit(foe) ? foe.x : foe.tx + BUILDINGS[foe.kind].w / 2;
       const y = isUnit(foe) ? foe.y : foe.ty + BUILDINGS[foe.kind].h / 2;
@@ -542,7 +596,7 @@ export class Game {
       return;
     }
     const under = this.view.buildingAt(p.x, p.y);
-    if (this.airOnly() && under?.owner === this.viewer && under.kind === 'airfield') {
+    if (this.airOnly() && under?.owner === this.viewer && BUILDINGS[under.kind].stands) {
       this.send({ t: 'stop', units: ids });
       this.view.ping(p.x, p.y, '#f0c65a');
       this.audio.play('order');
@@ -607,7 +661,7 @@ export class Game {
   attackMoveAt(px: number, py: number, queue: boolean): void {
     const units = this.commandable().map((u) => u.id);
     const p = this.view.pick(px, py);
-    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy') ?? (p && this.airOnly() ? this.foeBuilding(p.x, p.y) : null);
+    const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy' && !UNITS[u.kind].auto) ?? (p && this.airOnly() ? this.foeBuilding(p.x, p.y) : null);
     if (foe) this.send({ t: 'attack', units, target: foe.id, queue });
     else if (p) return this.orderMove(p.x, p.y, true, queue);
     this.audio.play('attack');
@@ -677,6 +731,7 @@ export class Game {
     const units = this.commandable();
     const list: CommandButton[] = [];
     const lack = (c: Cost): boolean => {
+      if (this.hud.free) return false;
       const m = this.me;
       if (!m) return true;
       const code = m.steel < c.steel ? 'noSteel' : m.oil < c.oil ? 'noOil' : m.men < c.men ? 'noMen' : null;
@@ -686,7 +741,10 @@ export class Game {
     if (units.length > 0) {
       const ids = units.map((u) => u.id);
       if (units.every((u) => u.kind === 'worker')) {
-        BUILD_SLOTS.forEach((kind, slot) => {
+        // La douzième case ouvre une seconde page : les autres gardent leur touche.
+        const paged = this.maxAge === 5;
+        const slots = !paged ? BUILD_SLOTS : this.page === 0 ? BUILD_SLOTS.slice(0, 11) : MODERN_SLOTS;
+        slots.forEach((kind, slot) => {
           const d = BUILDINGS[kind];
           if (d.age > this.maxAge) return;
           const early = d.age > this.age ? `Il faut d'abord entrer dans la ${AGES[d.age - 1].name} (quartier général)` : undefined;
@@ -707,17 +765,37 @@ export class Game {
           });
         });
         if (this.maxAge === 1) list.push(this.stopButton(11, ids));
+        if (paged) {
+          list.push({
+            slot: 11,
+            title: this.page === 0 ? 'Drones et défense aérienne' : 'Autres bâtiments',
+            desc: this.page === 0 ? 'Base de drones, brouillage, missiles et batterie antiaérienne.' : 'Revient à la première page.',
+            icon: this.page === 0 ? ICONS.drone : ICONS.back,
+            run: () => {
+              this.page = 1 - this.page;
+              this.audio.play('click');
+              this.refreshCommands();
+            },
+          });
+        }
         return list;
       }
       if (this.airOnly()) {
+        const eyes = units.every((u) => !UNITS[u.kind].weapon);
+        const oneWay = units.every((u) => UNITS[u.kind].flight!.oneWay);
         list.push({
           slot: 0,
-          title: 'Attaquer ou patrouiller',
-          desc: 'Clique sur une cible pour la frapper jusqu’à sa destruction, ou sur un point à surveiller. Les avions rentrent seuls se réarmer.',
+          title: eyes ? 'Observer' : oneWay ? 'Frapper' : 'Attaquer ou patrouiller',
+          desc: eyes
+            ? 'Clique sur un point à surveiller ou sur un ennemi à suivre. Le drone revient seul changer de batterie.'
+            : oneWay
+              ? 'Clique sur la cible, ou sur une zone où chercher une proie. Le drone ne revient pas.'
+              : 'Clique sur une cible pour la frapper jusqu’à sa destruction, ou sur un point à surveiller. Les avions rentrent seuls se réarmer.',
           icon: ICONS.attack,
           active: this.input.mode?.t === 'attack',
           run: () => this.input.setMode({ t: 'attack' }),
         });
+        if (oneWay) return list;
         list.push({ ...this.stopButton(1, ids), title: 'Rentrer à la base', desc: 'Annule la mission. Les chasseurs au sol décollent seuls si un avion ennemi approche.', icon: ICONS.land });
         list.push({
           slot: 2,
@@ -750,8 +828,25 @@ export class Game {
           this.audio.play('order');
         },
       });
+      const pilots = units.filter((u) => UNITS[u.kind].weapon?.launch);
+      if (pilots.length > 0) {
+        const fiber = pilots.every((u) => u.flags & F_FIBER);
+        list.push({
+          slot: 3,
+          title: fiber ? 'Repasser en radio' : 'Passer en fibre optique',
+          desc: fiber
+            ? `Retrouve la portée de ${UNITS.operator.weapon!.range} cases, mais le brouillage fait de nouveau tomber les drones.`
+            : `Le drone déroule un fil : le brouillage ne peut plus rien. Portée réduite à ${FIBER_RANGE} cases et vol plus lent.`,
+          icon: fiber ? ICONS.radio : ICONS.fiber,
+          run: () => {
+            this.send({ t: 'link', units: pilots.map((u) => u.id), fiber: !fiber });
+            this.audio.play('order');
+          },
+        });
+      }
       return list;
     }
+    if (this.view.selected.size === 0) return this.shortcuts();
     const b = this.selectedBuilding();
     if (!b || b.owner !== this.viewer) return list;
     const d = BUILDINGS[b.kind];
@@ -775,12 +870,13 @@ export class Game {
     }
     if (b.built >= 1 && b.kind === 'hq' && this.age < this.maxAge) list.push(this.advanceButton(b, lack));
     if (b.built >= 1 && d.stands) {
+      const pad = b.kind === 'dronepad';
       list.push({
         slot: 4,
-        title: "Choisir l'aviation",
-        desc: 'Sélectionne tous tes avions, en vol ou au sol (touche B).',
-        icon: ICONS.wings,
-        run: () => this.selectPlanes(),
+        title: pad ? 'Choisir les drones' : "Choisir l'aviation",
+        desc: pad ? 'Sélectionne tous tes drones de reconnaissance et longue portée.' : 'Sélectionne tous tes appareils, en vol ou au sol (touche B).',
+        icon: pad ? ICONS.drone : ICONS.wings,
+        run: () => this.selectPlanes(pad ? d.trains : undefined),
       });
     }
     list.push({
@@ -793,6 +889,22 @@ export class Game {
     return list;
   }
 
+  /** Sans sélection : retrouver ses troupes d'un geste, utile surtout au doigt. */
+  private shortcuts(): CommandButton[] {
+    if (this.kind !== 'play') return [];
+    let army = false;
+    let air = false;
+    for (const u of this.view.units.values()) {
+      if (u.owner !== this.viewer || u.kind === 'worker' || UNITS[u.kind].auto) continue;
+      if (UNITS[u.kind].flight) air = true;
+      else army = true;
+    }
+    const list: CommandButton[] = [{ slot: 0, title: 'Quartier général', desc: 'Le choisit et centre la vue sur lui (touche H).', image: this.hud.portrait('hq'), run: () => this.gotoHq() }];
+    if (army) list.push({ slot: 1, title: "Toute l'armée", desc: 'Choisit tous tes combattants au sol (touche G).', icon: ICONS.attack, run: () => this.selectArmy() });
+    if (air) list.push({ slot: 2, title: "Toute l'aviation", desc: 'Choisit tous tes avions et drones (touche B).', icon: ICONS.wings, run: () => this.selectPlanes() });
+    return list;
+  }
+
   private refuse(text: string): void {
     this.hud.toast(text, true);
     this.audio.play('deny');
@@ -800,7 +912,7 @@ export class Game {
 
   /** Passage à l'âge suivant, étudié au quartier général. */
   private advanceButton(b: BuildingView, lack: (c: Cost) => boolean): CommandButton {
-    const next = AGES[this.age];
+    const next = AGES[nextAge(this.age)! - 1];
     const up = AGE_UP[next.id]!;
     const running = [...this.own.values()].find((o) => o.research > 0);
     if (running) {
@@ -820,7 +932,10 @@ export class Game {
     return {
       slot: 4,
       title: `${next.name}, ${next.years}`,
-      desc: `Change d'âge en ${Math.round(up.time / TPS)} s : infanterie rééquipée sur place, nouveaux blindés, avions, radar, défense antiaérienne. Acier et pétrole rentrent plus vite.`,
+      desc:
+        `Change d'âge en ${Math.round(up.time / TPS)} s : infanterie rééquipée sur place, ` +
+        (next.id === 5 ? 'drones et leurs pilotes, brouillage, robots, missiles guidés' : 'nouveaux blindés, avions, radar, défense antiaérienne') +
+        '. Acier et pétrole rentrent plus vite.',
       cost: up.cost,
       icon: ICONS.age,
       locked,
@@ -855,10 +970,13 @@ export class Game {
     const owner = building?.owner ?? units[0]?.owner;
     const empty =
       this.kind === 'play'
-        ? '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
+        ? TOUCH
+          ? '<h2>Aucune sélection</h2><p>Touche une unité, deux fois pour toutes celles du même modèle, puis la carte pour donner l’ordre.</p>'
+          : '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
         : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Les IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
     this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
     this.hud.clock(this.tick);
+    $('unselect').hidden = this.view.selected.size === 0;
     if (this.me) this.hud.stocks(this.me);
     this.hud.idle(this.viewer < 0 ? 0 : this.idleWorkers().length);
     this.refreshCommands();
@@ -877,11 +995,13 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.maxAge > 1 ? this.age : null, airfield: false };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, last: this.maxAge, airfield: false, pilots: 0, jammer: false };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
-      else p.army++;
+      else if (!UNITS[u.kind].auto) p.army++;
+      if (u.kind === 'operator') p.pilots++;
+      if (u.kind === 'jammer') p.jammer = true;
     }
     p.army -= Math.min(3, p.army);
     for (const b of this.view.buildings.values()) {
@@ -890,6 +1010,7 @@ export class Game {
       if (b.kind === 'derrick') p.derrick = true;
       if (b.kind === 'arsenal') p.arsenal = true;
       if (b.kind === 'airfield') p.airfield = true;
+      if (b.kind === 'jamtower') p.jammer = true;
       if (b.kind === 'trench') p.trench++;
     }
     return p;

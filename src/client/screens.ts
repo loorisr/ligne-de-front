@@ -1,5 +1,5 @@
 import { TEAM_COLORS } from '../render/palette';
-import { TPS, type AgeId } from '../sim/data';
+import { AGES, AGE_PATH, MAX_AGE, TPS, type AgeId } from '../sim/data';
 import { MAP_SIZES } from '../sim/map';
 import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
@@ -12,13 +12,20 @@ const LEVELS: { id: Difficulty; name: string; hint: string }[] = [
   { id: 'hard', name: 'Difficile', hint: 'Économie poussée et assauts combinés de fantassins, canons et chars.' },
 ];
 
-type Era = 'first' | 'both' | 'second';
+/** « 1914-1918 » donne 1914 au départ et 1918 à l'arrivée. */
+const year = (age: AgeId, end: boolean): string => {
+  const y = AGES[age - 1].years;
+  return y.includes('-') ? y.split('-')[end ? 1 : 0] : "Aujourd'hui";
+};
 
-const ERAS: { id: Era; name: string; ages: [AgeId, AgeId]; hint: string }[] = [
-  { id: 'first', name: '1914-1918', ages: [1, 1], hint: 'La Grande Guerre seulement : tranchées, mitrailleuses, premiers chars.' },
-  { id: 'both', name: '1914 à 1945', ages: [1, 2], hint: 'Commence dans les tranchées, puis passe à la Guerre mécanisée depuis le quartier général.' },
-  { id: 'second', name: '1936-1945', ages: [2, 2], hint: 'Tout de suite les blindés rapides, les lance-roquettes, les avions et le radar.' },
-];
+const ERA_HINTS: Record<string, string> = {
+  '1-1': 'La Grande Guerre seulement : tranchées, mitrailleuses, premiers chars.',
+  '1-2': 'Commence dans les tranchées, puis passe à la Guerre mécanisée depuis le quartier général.',
+  '1-5': "Des tranchées aux drones, en changeant deux fois d'âge au quartier général.",
+  '2-2': 'Tout de suite les blindés rapides, les lance-roquettes, les avions et le radar.',
+  '2-5': 'Commence avec les blindés et les avions, puis passe à la Guerre des drones.',
+  '5-5': 'Tout de suite les drones, le brouillage, les robots et les missiles guidés.',
+};
 
 type Pact = 'free' | 'teams' | 'war';
 
@@ -40,7 +47,10 @@ interface Prefs {
   pact: Pact;
   level: Difficulty;
   color: number;
-  era: Era;
+  from: AgeId;
+  to: AgeId;
+  /** Mode test : ressources illimitées et construction instantanée pour le joueur. */
+  sandbox: boolean;
 }
 
 const KEY = 'ligne-de-front';
@@ -48,15 +58,18 @@ const KEY = 'ligne-de-front';
 function loadPrefs(): Prefs {
   try {
     const p = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>;
+    const from = AGE_PATH.includes(p.from!) ? p.from! : 1;
     return {
       camps: MAP_SIZES[p.camps ?? 0] ? p.camps! : 2,
       pact: PACTS.some((x) => x.id === p.pact) ? p.pact! : 'free',
       level: LEVELS.some((l) => l.id === p.level) ? p.level! : 'easy',
       color: Number.isInteger(p.color) && p.color! >= 0 && p.color! < TEAM_COLORS.length ? p.color! : 0,
-      era: ERAS.some((e) => e.id === p.era) ? p.era! : 'both',
+      from,
+      to: AGE_PATH.includes(p.to!) && p.to! >= from ? p.to! : MAX_AGE,
+      sandbox: p.sandbox === true,
     };
   } catch {
-    return { camps: 2, pact: 'free', level: 'easy', color: 0, era: 'both' };
+    return { camps: 2, pact: 'free', level: 'easy', color: 0, from: 1, to: MAX_AGE, sandbox: false };
   }
 }
 
@@ -100,16 +113,12 @@ export class Screens {
     }
   }
 
-  private get era(): (typeof ERAS)[number] {
-    return ERAS.find((e) => e.id === this.prefs.era)!;
-  }
-
   demo(): void {
     this.game.start(
       {
         seed: 7,
         size: 96,
-        ages: [this.era.ages[0], this.era.ages[0]],
+        ages: [this.prefs.from, this.prefs.from],
         stress: 170,
         players: [
           { name: 'Ouest', color: 0, ai: null },
@@ -126,9 +135,12 @@ export class Screens {
     this.show(
       `<main class="card side">
         <h1>Ligne de front</h1>
-        <p class="lead">Des tranchées de 1914 aux blindés et aux avions de 1945. Bâtis ta base, modernise ton armée, perce le front.</p>
+        <p class="lead">Des tranchées de 1914 aux drones d'aujourd'hui. Bâtis ta base, modernise ton armée, perce le front.</p>
         <fieldset class="field"><legend>Époque</legend>
-          <div class="seg" id="eras">${ERAS.map((e) => `<button type="button" data-v="${e.id}">${e.name}</button>`).join('')}</div>
+          <div class="span">
+            <b>De</b><div class="seg" id="from" role="group" aria-label="Époque de départ">${AGE_PATH.map((a) => `<button type="button" data-v="${a}">${year(a, false)}</button>`).join('')}</div>
+            <b>à</b><div class="seg" id="to" role="group" aria-label="Dernière époque">${AGE_PATH.map((a) => `<button type="button" data-v="${a}">${year(a, true)}</button>`).join('')}</div>
+          </div>
           <p class="hint" id="era-hint"></p>
         </fieldset>
         <fieldset class="field"><legend>Adversaire</legend>
@@ -150,6 +162,7 @@ export class Screens {
         <div class="field"><label class="t" for="seed">Numéro de carte</label>
           <div class="seg"><input id="seed" inputmode="numeric" maxlength="6" value="${this.seed}" autocomplete="off"><button type="button" id="dice">Autre carte</button></div>
         </div>
+        <label class="check"><input type="checkbox" id="sandbox"${this.prefs.sandbox ? ' checked' : ''}><span><b>Mode test</b><small>Ressources illimitées et construction immédiate, pour toi seul.</small></span></label>
         <button type="button" class="go" id="play">Commencer</button>
         <div class="pair">
           <button type="button" class="alt" id="help">Commandes</button>
@@ -166,12 +179,17 @@ export class Screens {
         if (v) set(v);
         this.syncMenu();
       });
-    pick('eras', (v) => {
-      const from = this.era.ages[0];
-      this.prefs.era = v as Era;
+    const span = (from: AgeId, to: AgeId): void => {
+      const before = this.prefs.from;
+      Object.assign(this.prefs, { from, to });
       // Le décor derrière le menu suit l'époque de départ.
-      if (this.era.ages[0] !== from) this.demo();
-    });
+      if (from !== before) this.demo();
+    };
+    const age = (v: string): AgeId => Number(v) as AgeId;
+    pick('from', (v) => span(age(v), Math.max(age(v), this.prefs.to) as AgeId));
+    pick('to', (v) => span(Math.min(age(v), this.prefs.from) as AgeId, age(v)));
+    const test = document.getElementById('sandbox') as HTMLInputElement;
+    test.addEventListener('change', () => (this.prefs.sandbox = test.checked));
     pick('levels', (v) => (this.prefs.level = v as Difficulty));
     pick('colors', (v) => (this.prefs.color = Number(v)));
     pick('camps', (v) => (this.prefs.camps = Number(v)));
@@ -194,7 +212,7 @@ export class Screens {
       this.launch('stress', {
         seed: this.seed,
         size: 96,
-        ages: [this.era.ages[1], this.era.ages[1]],
+        ages: [this.prefs.to, this.prefs.to],
         stress: 1000,
         players: [
           { name: 'Ouest', color: 0, ai: null },
@@ -220,17 +238,17 @@ export class Screens {
         team: pact === 'teams' ? Math.floor(i / 2) : undefined,
       };
     });
-    return { seed: this.seed, size: MAP_SIZES[camps], ages: this.era.ages, players, diplomacy: pact === 'free' };
+    return { seed: this.seed, size: MAP_SIZES[camps], ages: [this.prefs.from, this.prefs.to], players, diplomacy: pact === 'free', sandbox: human && this.prefs.sandbox };
   }
 
   private syncMenu(): void {
-    const { level, color, camps, pact, era } = this.prefs;
-    for (const [id, v] of Object.entries({ eras: era, levels: level, colors: color, camps, pacts: pact })) {
+    const { level, color, camps, pact, from, to } = this.prefs;
+    for (const [id, v] of Object.entries({ from, to, levels: level, colors: color, camps, pacts: pact })) {
       for (const b of document.querySelectorAll<HTMLElement>(`#${id} button`)) b.setAttribute('aria-pressed', String(b.dataset.v === String(v)));
     }
     document.getElementById('pact-field')!.hidden = camps < 3;
     document.getElementById('pact-hint')!.textContent = PACTS.find((p) => p.id === pact)!.hint(camps);
-    document.getElementById('era-hint')!.textContent = this.era.hint;
+    document.getElementById('era-hint')!.textContent = ERA_HINTS[`${from}-${to}`];
     document.getElementById('level-hint')!.textContent = LEVELS.find((l) => l.id === this.prefs.level)!.hint;
   }
 
@@ -252,7 +270,7 @@ export class Screens {
     this.show(
       `<div class="card mid" role="dialog" aria-label="Pause">
         <h1>Pause</h1>
-        <p class="lead">Carte n° ${this.current?.config.seed ?? ''}. La partie est arrêtée.</p>
+        <p class="lead">Carte n° ${this.current?.config.seed ?? ''}. ${play && this.current?.config.sandbox ? 'Mode test, ressources illimitées.' : 'La partie est arrêtée.'}</p>
         <button type="button" class="go" id="resume">Reprendre</button>
         <button type="button" class="alt" id="help">Commandes</button>
         ${play ? '<button type="button" class="alt" id="giveup">Capituler</button>' : ''}
@@ -297,7 +315,10 @@ export class Screens {
           <dt>Ctrl + 1 à 9</dt><dd>Enregistrer un groupe (ou Alt + chiffre). Le chiffre seul le rappelle, deux fois pour centrer la vue.</dd>
           <dt>N</dt><dd>À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.</dd>
           <dt>Tab, G, B, H</dt><dd>Sapeur inactif suivant, toute l'armée, toute l'aviation, quartier général.</dd>
+          <dt>Au doigt</dt><dd>Toucher une unité la choisit, deux touches rapides prennent toutes celles du même modèle. Toucher la carte donne l'ordre. Glisser déplace la vue, pincer zoome.</dd>
           <dt>Avions</dt><dd>Clic droit sur une cible pour la frapper, ailleurs pour patrouiller. Ils rentrent seuls se réarmer à leur aérodrome, quatre par aérodrome.</dd>
+          <dt>Drones</dt><dd>Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent.</dd>
+          <dt>Brouillage</dt><dd>Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent.</dd>
           <dt>Espace</dt><dd>Aller à la dernière alerte.</dd>
           <dt>Échap, I</dt><dd>Annuler ou mettre en pause, afficher les performances.</dd>
         </dl>

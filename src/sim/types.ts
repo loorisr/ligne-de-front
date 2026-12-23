@@ -25,6 +25,8 @@ export interface GameConfig {
   diplomacy?: boolean;
   /** Âge de départ et dernier âge accessible. Absent : premier âge seulement. */
   ages?: [AgeId, AgeId];
+  /** Mode test : pour les joueurs humains, rien ne coûte et tout se construit aussitôt. */
+  sandbox?: boolean;
   /** Nombre total d'unités pour le test de charge, 0 pour une partie normale. */
   stress?: number;
 }
@@ -59,6 +61,8 @@ export type Command =
   | { t: 'assist'; units: EntityId[]; building: EntityId; queue?: boolean }
   | { t: 'stop'; units: EntityId[] }
   | { t: 'hold'; units: EntityId[] }
+  /** Pilotes de drones : liaison radio ou fibre optique. */
+  | { t: 'link'; units: EntityId[]; fiber: boolean }
   | { t: 'train'; building: EntityId; kind: UnitKind }
   | { t: 'cancelTrain'; building: EntityId; index: number }
   | { t: 'advance'; building: EntityId }
@@ -86,6 +90,7 @@ export type NoticeCode =
   | 'queueFull'
   | 'noStand'
   | 'noBase'
+  | 'jammed'
   | 'underAttack'
   | 'baseUnderAttack'
   | 'built'
@@ -107,7 +112,13 @@ export type SimEvent =
     }
   | { t: 'shell'; x: number; y: number; tx: number; ty: number; ticks: number; heavy: boolean; rocket: boolean; owner: PlayerId }
   | { t: 'bomb'; x: number; y: number; tx: number; ty: number; ticks: number; owner: PlayerId }
-  | { t: 'boom'; x: number; y: number; r: number; heavy: boolean }
+  /** `air` : 1 tiré d'un avion, 2 sur un avion ou un drone, 3 les deux. */
+  | { t: 'missile'; from: EntityId; kind: UnitKind | BuildingKind; target: EntityId; x: number; y: number; tx: number; ty: number; ticks: number; owner: PlayerId; air: number }
+  | { t: 'launch'; from: EntityId; x: number; y: number; owner: PlayerId }
+  /** Une protection active vient de détruire un projectile. */
+  | { t: 'intercept'; by: EntityId; x: number; y: number }
+  /** `air` : l'explosion a lieu en plein ciel. */
+  | { t: 'boom'; x: number; y: number; r: number; heavy: boolean; air?: boolean }
   | { t: 'death'; id: EntityId; kind: UnitKind; x: number; y: number; dx: number; dy: number; owner: PlayerId }
   | { t: 'collapse'; kind: BuildingKind; x: number; y: number; owner: PlayerId }
   | { t: 'trained'; id: EntityId; kind: UnitKind; owner: PlayerId }

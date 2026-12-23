@@ -24,13 +24,15 @@ import {
   WebGLRenderTarget,
   type DataTexture,
 } from 'three';
-import { BUILDINGS, BUILDING_KINDS, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, BUILDING_KINDS, FIBER_RANGE, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
 import { generateMap, type GameMap } from '../sim/map';
 import {
   B,
   B_STRIDE,
   F_CARRYING,
+  F_FIBER,
   F_FLYING,
+  F_JAMMED,
   F_LANDING,
   F_MOVING,
   F_TRENCH,
@@ -112,17 +114,41 @@ interface Corpse {
   t: number;
   /** Altitude restante d'un avion abattu, -1 une fois au sol. */
   alt: number;
+  /** Tombé faute de liaison radio : il chute sans prendre feu. */
+  jammed: boolean;
 }
 
 /** Altitude de croisière, puis en approche. */
 const CRUISE = 3.6;
 const APPROACH = 1.1;
+/** Les drones volent plus bas ; en approche, un drone kamikaze plonge sur sa cible. */
+const LEVEL: Partial<Record<UnitKind, number>> = { fpv: 1.25, recon: 3, kamikaze: 2.7, male: 4.2 };
+const DIVE = 0.25;
+const cruiseOf = (kind: UnitKind): number => LEVEL[kind] ?? CRUISE;
+
+/** Cercle en pointillés de rayon 1 : zone de brouillage. */
+function dashedRing(dashes: number, inner: number): BufferGeometry {
+  const v: number[] = [];
+  for (let i = 0; i < dashes; i++) {
+    for (let k = 0; k < 2; k++) {
+      const a = ((i + k * 0.3) / dashes) * Math.PI * 2;
+      const b = ((i + (k + 1) * 0.3) / dashes) * Math.PI * 2;
+      const at = (r: number, t: number): number[] => [Math.cos(t) * r, 0, Math.sin(t) * r];
+      v.push(...at(inner, a), ...at(1, b), ...at(1, a), ...at(inner, a), ...at(inner, b), ...at(1, b));
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  return g;
+}
 
 const HEAD_HEIGHT: Record<UnitKind, number> = {
   worker: 1.05, rifle: 1.05, mg: 1, cavalry: 1.6, gun: 1.1, tank: 1.35,
   soldier: 1.05, lmg: 0.95, bazooka: 1.1, car: 1.15, medium: 1.25, heavy: 1.5, howitzer: 1.25, flak: 1.35, fighter: 0.95, bomber: 1.1,
+  trooper: 1.05, support: 1.05, atgm: 1, operator: 1.35, robot: 1.1, ifv: 1.25, mbt: 1.35, spg: 1.45, aav: 1.5, jammer: 1.8,
+  jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -162,6 +188,7 @@ export class WorldView {
   private bars!: InstancedMesh;
   private rings!: InstancedMesh;
   private bigRings!: InstancedMesh;
+  private zones!: InstancedMesh;
   private tiles!: InstancedMesh;
   private rally!: Line;
   private range!: Mesh;
@@ -182,9 +209,9 @@ export class WorldView {
   private interval = 50;
   private snapNo = 0;
   /** Altitude des avions disparus dans le dernier état reçu. */
-  private lost = new Map<number, number>();
+  private lost = new Map<number, { alt: number; jammed: boolean }>();
   private lastFrame = 0;
-  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0 };
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0 };
   private tileList: { x: number; y: number; ok: boolean }[] = [];
   private tmp = new Vector3();
   private m4 = new Matrix4();
@@ -251,7 +278,14 @@ export class WorldView {
     this.trenches = Array.from({ length: 16 }, (_, m) => model(`t:${m}`, () => trenchGeometry(m), 16, true, true));
     this.wires = model('wire', wireGeometry, 32);
     this.scaffold = model('scaffold', scaffoldGeometry, 8);
-    this.effects = new Effects(this.material, (x, y) => this.terrain.heightAt(x, y));
+    this.effects = new Effects(
+      this.material,
+      (x, y) => this.terrain.heightAt(x, y),
+      (id) => {
+        const u = this.units.get(id);
+        return u ? { x: u.rx, y: this.terrain.heightAt(u.rx, u.ry) + u.alt + 0.45, z: u.ry } : null;
+      },
+    );
     g.add(this.effects.group);
 
     const overlay = (geo: BufferGeometry, cap: number, opacity: number, depth: boolean, order: number): InstancedMesh => {
@@ -274,6 +308,7 @@ export class WorldView {
     const thin = new RingGeometry(0.965, 1, 56);
     thin.rotateX(-Math.PI / 2);
     this.bigRings = overlay(thin, 32, 0.95, true, 3);
+    this.zones = overlay(dashedRing(44, 0.985), 48, 0.85, false, 4);
     const tile = new PlaneGeometry(0.94, 0.94);
     tile.rotateX(-Math.PI / 2);
     this.tiles = overlay(tile, 128, 0.45, false, 4);
@@ -323,7 +358,7 @@ export class WorldView {
           hp: 1, flags: 0, order: 0,
           rx: x, ry: y, yx: d[o + U.dx], yy: d[o + U.dy],
           phase: (id * 1.7) % 6.28, amp: 0, kick: 0, turret: 0, sink: 0,
-          alt: d[o + U.flags] & F_FLYING ? CRUISE : 0, bank: 0, pitch: 0, ammo: 1, seen: 0,
+          alt: d[o + U.flags] & F_FLYING ? (d[o + U.kind] === FPV ? 0.5 : cruiseOf(UNIT_KINDS[d[o + U.kind]])) : 0, bank: 0, pitch: 0, ammo: 1, seen: 0,
         };
         this.units.set(id, v);
       } else {
@@ -347,7 +382,7 @@ export class WorldView {
     this.lost.clear();
     for (const [id, v] of this.units) {
       if (v.seen === this.snapNo) continue;
-      if (UNITS[v.kind].flight) this.lost.set(id, v.alt);
+      if (UNITS[v.kind].flight) this.lost.set(id, { alt: v.alt, jammed: (v.flags & F_JAMMED) !== 0 });
       this.units.delete(id);
       this.selected.delete(id);
     }
@@ -410,7 +445,7 @@ export class WorldView {
           const big = weapon.type === 'cannon' || weapon.type === 'shell' || weapon.type === 'rocket';
           const u = this.units.get(e.from);
           const up = e.air & 1 ? (u?.alt ?? CRUISE) : 0;
-          const tup = e.air & 2 ? CRUISE : 0;
+          const tup = e.air & 2 ? this.altitudeAt(e.tx, e.ty) : 0;
           this.effects.muzzle(e.x, e.y, (e.tx - e.x) / d, (e.ty - e.y) / d, big, up);
           if (!big && (!weapon.suppress || Math.random() < 0.6)) this.effects.tracer(e.x, e.y, e.tx, e.ty, up, tup);
           if (tup > 0 && weapon.type === 'auto' && up === 0 && Math.random() < 0.5) this.effects.flakBurst(e.tx, e.ty, tup);
@@ -425,14 +460,44 @@ export class WorldView {
         case 'bomb':
           this.effects.bomb(e.x, e.y, CRUISE * 0.8, e.tx, e.ty, (e.ticks * this.interval) / 1000);
           break;
+        case 'missile': {
+          const u = this.units.get(e.from);
+          const b = this.buildings.get(e.from);
+          if (u) u.kick = 1;
+          if (b) b.kick = 1;
+          const up = e.air & 1 ? (u?.alt ?? CRUISE) - 0.3 : b ? 0.7 : 0;
+          this.effects.missile(e.x, e.y, up, e.target, e.tx, e.ty, e.air & 2 ? this.altitudeAt(e.tx, e.ty) : 0, (e.ticks * this.interval) / 1000);
+          break;
+        }
+        case 'launch': {
+          const u = this.units.get(e.from);
+          if (u) u.kick = 1;
+          this.effects.dust(e.x, e.y);
+          break;
+        }
+        case 'intercept': {
+          const u = this.units.get(e.by);
+          const x = u ? (u.x + e.x) / 2 : e.x;
+          const y = u ? (u.y + e.y) / 2 : e.y;
+          this.effects.intercept(x, this.terrain.heightAt(x, y) + 1.1, y);
+          break;
+        }
         case 'boom':
-          this.effects.explosion(e.x, e.y, e.heavy);
+          if (e.air) this.effects.airburst(e.x, this.terrain.heightAt(e.x, e.y) + this.altitudeAt(e.x, e.y) + 0.4, e.y);
+          else this.effects.explosion(e.x, e.y, e.heavy);
           break;
-        case 'death':
-          this.corpses.push({ kind: e.kind, owner: e.owner, x: e.x, y: e.y, dx: e.dx, dy: e.dy, t: 0, alt: this.lost.get(e.id) ?? 0 });
-          if (UNITS[e.kind].armor === 'vehicle') this.effects.explosion(e.x, e.y, true);
-          if (UNITS[e.kind].flight) this.effects.airburst(e.x, this.terrain.heightAt(e.x, e.y) + (this.lost.get(e.id) ?? 0) + 0.4, e.y);
+        case 'death': {
+          const { armor, flight } = UNITS[e.kind];
+          const last = this.lost.get(e.id) ?? { alt: 0, jammed: false };
+          this.corpses.push({ kind: e.kind, owner: e.owner, x: e.x, y: e.y, dx: e.dx, dy: e.dy, t: 0, alt: last.alt, jammed: last.jammed });
+          if (armor === 'vehicle' || armor === 'light') this.effects.explosion(e.x, e.y, armor === 'vehicle');
+          if (flight && !last.jammed) {
+            const h = this.terrain.heightAt(e.x, e.y) + last.alt + 0.4;
+            if (armor === 'drone') this.effects.spark(e.x, h, e.y);
+            else this.effects.airburst(e.x, h, e.y);
+          }
           break;
+        }
         case 'collapse': {
           const def = BUILDINGS[e.kind];
           if (def.passable) this.effects.dust(e.x, e.y);
@@ -441,6 +506,21 @@ export class WorldView {
         }
       }
     }
+  }
+
+  /** Altitude de l'appareil le plus proche de ce point. */
+  private altitudeAt(x: number, y: number): number {
+    let best = CRUISE;
+    let bestD = 2.2;
+    for (const u of this.units.values()) {
+      if (u.alt <= 0) continue;
+      const d = (u.x - x) ** 2 + (u.y - y) ** 2;
+      if (d < bestD) {
+        bestD = d;
+        best = u.alt;
+      }
+    }
+    return best;
   }
 
   private footprintVisible(b: BuildingView): boolean {
@@ -639,15 +719,17 @@ export class WorldView {
     this.updateFog(dt);
     this.updateCamera();
     const alpha = Math.min(1.15, (now - this.snapAt) / this.interval);
-    this.dirty.bars = this.dirty.rings = this.dirty.bigRings = this.dirty.tiles = 0;
+    this.dirty.bars = this.dirty.rings = this.dirty.bigRings = this.dirty.tiles = this.dirty.zones = 0;
     this.drawUnits(alpha, dt);
     this.drawBuildings(dt);
     this.drawMarks(dt);
+    this.drawZones();
     this.effects.update(dt);
     this.finish(this.bars, this.dirty.bars);
     this.finish(this.rings, this.dirty.rings);
     this.finish(this.bigRings, this.dirty.bigRings);
     this.finish(this.tiles, this.dirty.tiles);
+    this.finish(this.zones, this.dirty.zones);
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn = this.renderer.info.render.triangles;
   }
@@ -701,7 +783,7 @@ export class WorldView {
       }
       u.amp += ((moving ? (u.kind === 'cavalry' ? 0.75 : 0.62) : 0) - u.amp) * Math.min(1, dt * 10);
       if (moving) u.phase += dt * (u.kind === 'cavalry' ? 13 : def.speed * 20 * 5.2);
-      u.kick = Math.max(0, u.kick - dt * (def.weapon?.type === 'shell' ? 2.2 : 7));
+      u.kick = Math.max(0, u.kick - dt * (def.weapon?.type === 'shell' ? 2.2 : def.weapon?.type === 'missile' ? 3 : 7));
       u.sink += (((u.flags & F_TRENCH) !== 0 ? 0.16 : 0) - u.sink) * Math.min(1, dt * 8);
       const lx = u.ax * cx + u.ay * cy;
       const lz = -u.ax * cy + u.ay * cx;
@@ -713,7 +795,6 @@ export class WorldView {
         while (diff < -Math.PI) diff += Math.PI * 2;
         u.turret += diff * Math.min(1, dt * 6);
         c = u.turret;
-        if (moving && def.armor === 'vehicle' && Math.random() < dt * 9) this.effects.dust(tx - cx * 0.7, ty - cy * 0.7);
       } else if (u.kind === 'worker') {
         c = (u.flags & F_CARRYING) !== 0 ? 1 : 0;
         const w = (u.flags & F_WORKING) !== 0 ? Math.sin(shared.uTime.value * 7 + u.id) : 0;
@@ -723,7 +804,10 @@ export class WorldView {
       }
       const y = this.terrain.heightAt(tx, ty) - u.sink;
       const t = this.teamRgb[u.owner];
-      const legs = def.armor === 'vehicle' ? 0 : def.weapon?.setup ? u.amp * 0.7 : u.amp;
+      const engine = def.armor === 'vehicle' || def.armor === 'light';
+      if (engine && moving && Math.random() < dt * 9) this.effects.dust(tx - cx * 0.7, ty - cy * 0.7);
+      if (u.flags & F_JAMMED && Math.random() < dt * 14) this.effects.jammed(tx, y + 0.7, ty);
+      const legs = engine ? 0 : def.weapon?.setup ? u.amp * 0.7 : u.amp;
       this.unitModels[u.kind].push(tx, y, ty, cx, cy, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, legs, c, d);
 
       const chosen = this.selected.has(u.id);
@@ -739,22 +823,27 @@ export class WorldView {
     for (const c of this.corpses) {
       const t = this.teamRgb[c.owner];
       const armor = UNITS[c.kind].armor;
-      if (armor === 'aircraft' && c.alt >= 0) {
+      const small = armor === 'drone';
+      if (UNITS[c.kind].flight && c.alt >= 0) {
         // Chute en vrille, traînée noire, puis l'épave au sol.
+        const drift = small ? 1.4 : 3.4;
         c.alt -= dt * (1.2 + c.t * 6);
-        c.x += c.dx * dt * 3.4;
-        c.y += c.dy * dt * 3.4;
+        c.x += c.dx * dt * drift;
+        c.y += c.dy * dt * drift;
         const y = this.terrain.heightAt(c.x, c.y) + Math.max(0, c.alt);
         this.unitModels[c.kind].push(c.x, y, c.y, c.dx, c.dy, 1, 1, 1, t.r, t.g, t.b, 0.6, c.t * 20, 0, 0, 0, -Math.min(0.9, c.t * 1.2), c.t * 3);
-        this.effects.smoke(c.x, y + 0.4, c.y, true, 0.9);
-        if (Math.random() < 0.5) this.effects.fire(c.x, y + 0.4, c.y);
+        if (c.jammed) this.effects.jammed(c.x, y + 0.3, c.y);
+        else if (!small || Math.random() < 0.4) this.effects.smoke(c.x, y + 0.4, c.y, true, small ? 0.45 : 0.9);
+        if (!small && Math.random() < 0.5) this.effects.fire(c.x, y + 0.4, c.y);
         if (c.alt < 0) {
-          c.t = 0;
-          this.effects.explosion(c.x, c.y, true);
+          c.t = small ? 2.5 : 0;
+          if (!small) this.effects.explosion(c.x, c.y, true);
+          else if (c.jammed) this.effects.dust(c.x, c.y);
+          else this.effects.explosion(c.x, c.y, false);
         }
         continue;
       }
-      const heavy = armor === 'vehicle' || armor === 'gun' || armor === 'aircraft';
+      const heavy = armor !== 'infantry' && armor !== 'cavalry';
       const fall = Math.min(1, c.t * 3);
       const sink = Math.max(0, c.t - 5) * 0.25;
       const y = this.terrain.heightAt(c.x, c.y) - sink;
@@ -762,7 +851,7 @@ export class WorldView {
         c.x, y + (heavy ? 0 : 0.08 * fall), c.y, c.dx, c.dy, 1, 1, 1,
         t.r, t.g, t.b, heavy ? 0.28 : 0.8, 0, 0, 0, 0, heavy ? 0.06 : fall * 1.45,
       );
-      if (heavy && c.t < 5 && Math.random() < dt * 8) this.effects.smoke(c.x, y + 0.7, c.y, true);
+      if (heavy && !small && c.t < 5 && Math.random() < dt * 8) this.effects.smoke(c.x, y + 0.7, c.y, true);
     }
     for (const k of UNIT_KINDS) this.unitModels[k].end();
   }
@@ -770,26 +859,34 @@ export class WorldView {
   private drawPlane(u: UnitView, x: number, z: number, cx: number, cz: number, dt: number): void {
     const def = UNITS[u.kind];
     const flying = (u.flags & F_FLYING) !== 0;
-    const goal = !flying ? 0 : (u.flags & F_LANDING) !== 0 ? APPROACH : CRUISE;
+    const high = cruiseOf(u.kind);
+    const dive = def.flight!.oneWay === true;
+    const quad = u.kind === 'fpv' || u.kind === 'recon';
+    const goal = !flying ? 0 : (u.flags & F_LANDING) !== 0 ? (dive ? DIVE : Math.min(APPROACH, high)) : high;
     const before = u.alt;
-    u.alt += (goal - u.alt) * Math.min(1, dt * (goal === CRUISE ? 1.5 : 2.6));
+    u.alt += (goal - u.alt) * Math.min(1, dt * (goal === high ? 1.5 : dive && flying ? 4 : 2.6));
     if (!flying && u.alt < 0.02) u.alt = 0;
     u.kick = Math.max(0, u.kick - dt * (u.kind === 'bomber' ? 1.2 : 7));
     // Écart entre le cap voulu et le cap affiché : l'avion s'incline dans le virage.
     const veer = flying ? cx * u.dy - cz * u.dx : 0;
     u.bank += (Math.max(-0.9, Math.min(0.9, veer * 5)) - u.bank) * Math.min(1, dt * 5);
     const climb = dt > 0 ? (u.alt - before) / dt : 0;
-    const nose = flying ? Math.max(-0.4, Math.min(0.4, climb * 0.12)) + (u.kind === 'bomber' ? u.kick * 0.35 : 0) : 0;
+    // Un quadricoptère pique du nez pour avancer.
+    const lean = quad ? ((u.flags & F_MOVING) !== 0 ? -0.24 : 0) : u.kind === 'bomber' ? u.kick * 0.35 : 0;
+    const nose = flying ? Math.max(dive ? -0.9 : -0.4, Math.min(0.4, climb * (quad ? 0.04 : 0.12))) + lean : 0;
     u.pitch += (nose - u.pitch) * Math.min(1, dt * 6);
     if (flying) u.phase += dt * 31;
     const ground = this.terrain.heightAt(x, z);
     const y = ground + u.alt + (flying ? 0 : 0.1);
     const t = this.teamRgb[u.owner];
-    this.unitModels[u.kind].push(x, y, z, cx, cz, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, 0, 0, 0, u.pitch, u.bank);
+    const lostLink = (u.flags & F_JAMMED) !== 0;
+    if (lostLink && Math.random() < dt * 20) this.effects.jammed(x, y + 0.3, z);
+    const wobble = lostLink ? Math.sin(shared.uTime.value * 23 + u.id) * 0.4 : 0;
+    this.unitModels[u.kind].push(x, y, z, cx, cz, 1, 1, 1, t.r, t.g, t.b, 1, u.phase, 0, 0, 0, u.pitch, u.bank + wobble);
     if (flying && u.hp < 0.5 && Math.random() < dt * 22) this.effects.smoke(x - cx * 0.6, y + 0.4, z - cz * 0.6, true, 0.6);
     const chosen = this.selected.has(u.id);
     if (chosen || this.hovered === u.id) this.ring(x, z, def.radius + 0.25, this.tone(u.owner), chosen ? 1 : 0.6, y + 0.02);
-    if (chosen || this.hovered === u.id || u.hp < 0.999) this.bar(x, y + HEAD_HEIGHT[u.kind], z, 0.55 + def.radius * 0.7, u.hp, u.owner);
+    if (!def.auto && (chosen || this.hovered === u.id || u.hp < 0.999)) this.bar(x, y + HEAD_HEIGHT[u.kind], z, 0.55 + def.radius * 0.7, u.hp, u.owner);
   }
 
   private drawBuildings(dt: number): void {
@@ -884,7 +981,7 @@ export class WorldView {
       const u = this.units.get(id);
       const b = this.buildings.get(id);
       const arm = u ? UNITS[u.kind].weapon : b ? weaponOf(b.kind) : null;
-      const r = b?.kind === 'radar' ? BUILDINGS.radar.sight : b || arm?.setup ? arm?.range : undefined;
+      const r = b?.kind === 'radar' ? BUILDINGS.radar.sight : u && u.flags & F_FIBER ? FIBER_RANGE : b || arm?.setup ? arm?.range : undefined;
       if (r) {
         const x = u ? u.rx : b!.tx + BUILDINGS[b!.kind].w / 2;
         const y = u ? u.ry : b!.ty + BUILDINGS[b!.kind].h / 2;
@@ -893,6 +990,44 @@ export class WorldView {
         this.range.scale.setScalar(r);
       }
     }
+  }
+
+  /** Zones de brouillage : celles qu'on choisit ou qu'on pose, et celles que craint la sélection. */
+  private drawZones(): void {
+    const placing = this.ghostKind !== null && BUILDINGS[this.ghostKind].jam !== undefined;
+    let wary = false;
+    for (const id of this.selected) {
+      const u = this.units.get(id);
+      if (!u || u.owner !== this.viewer) continue;
+      const def = UNITS[u.kind];
+      if (def.radio || def.gps || (def.weapon?.launch && !(u.flags & F_FIBER))) {
+        wary = true;
+        break;
+      }
+    }
+    const show = (id: number, owner: number, x: number, y: number, r: number): void => {
+      const mine = owner === this.viewer;
+      const hostile = this.viewer >= 0 && !mine && (this.relations?.[owner] ?? 'enemy') === 'enemy';
+      if (this.selected.has(id) || this.hovered === id || (placing && mine) || (wary && hostile)) this.zone(x, y, r, hostile ? '#ff6a55' : '#8fd8ff');
+    };
+    for (const u of this.units.values()) {
+      const r = UNITS[u.kind].jam;
+      if (r) show(u.id, u.owner, u.rx, u.ry, r);
+    }
+    for (const b of this.buildings.values()) {
+      const def = BUILDINGS[b.kind];
+      if (def.jam && b.built >= 1) show(b.id, b.owner, b.tx + def.w / 2, b.ty + def.h / 2, def.jam);
+    }
+    if (placing && this.ghost?.visible) this.zone(this.ghost.position.x, this.ghost.position.z, BUILDINGS[this.ghostKind!].jam!, '#8fd8ff');
+  }
+
+  private zone(x: number, y: number, r: number, css: string): void {
+    const n = this.dirty.zones;
+    if (n >= this.zones.instanceMatrix.count) return;
+    this.dirty.zones++;
+    this.m4.makeRotationY(shared.uTime.value * 0.12).scale(this.tmp.set(r, 1, r)).setPosition(x, this.terrain.heightAt(x, y) + 0.14, y);
+    this.zones.setMatrixAt(n, this.m4);
+    this.zones.setColorAt(n, col(css));
   }
 
   private ring(x: number, y: number, r: number, css: string, bright: number, height?: number): void {
@@ -991,7 +1126,7 @@ export class WorldView {
     scene.add(sun, new HemisphereLight('#dfeaf2', '#8a7a5c', 2.2));
     geometry.computeBoundingBox();
     const box = geometry.boundingBox!;
-    const wide = kind === 'trench' || kind === 'wire' ? 1.35 : Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * 0.6;
+    const wide = kind === 'trench' || kind === 'wire' ? 1.35 : Math.max(box.max.x - box.min.x, box.max.z - box.min.z) * (isUnit ? 0.62 : 0.7);
     const tall = Math.max(0, box.min.y) + box.max.y;
     const half = Math.max(wide, tall * 0.62) * 1.06;
     const cam = new OrthographicCamera(-half, half, half, -half, 0.1, 50);
@@ -1029,3 +1164,4 @@ export class WorldView {
 }
 
 const TMP = new Color();
+const FPV = UNIT_KINDS.indexOf('fpv');

@@ -2,7 +2,7 @@ import type { BufferGeometry } from 'three';
 import type { BuildingKind, UnitKind } from '../sim/data';
 import { ModelBuilder, PART } from './builder';
 
-// Teintes tirées des uniformes et du matériel des deux guerres.
+// Teintes tirées des uniformes et du matériel de chaque époque.
 const COAT = '#ffffff';
 const LEATHER = '#5b4028';
 const BOOT = '#33261a';
@@ -21,6 +21,14 @@ const OLIVE = '#737857';
 const OLIVE_DARK = '#565b43';
 const TARMAC = '#6f6a5e';
 const SKY = '#a9b3ae';
+const NATO = '#6d7460';
+const NATO_DARK = '#4a5043';
+const GREY = '#8d928d';
+const GREY_DARK = '#5b6163';
+const COMPOSITE = '#2f3436';
+const JET = '#8f989b';
+const JET_DARK = '#666e72';
+const DRONE = '#c3c7c1';
 
 function soldier(b: ModelBuilder, x: number, z: number, opts: { rifle?: boolean; hat?: 'helmet' | 'cap' | 'pot'; crouch?: number; scale?: number } = {}): void {
   const c = opts.crouch ?? 0;
@@ -83,6 +91,53 @@ function track(b: ModelBuilder, half: number, h: number, z: number, w: number, w
   );
   const span = 2 * half - 0.5;
   for (let i = 0; i < wheels; i++) b.wheel(h * 0.36, w + 0.03, 8, -span / 2 + (span * i) / (wheels - 1), h * 0.4, z, OLIVE_DARK);
+}
+
+/** Soldat d'aujourd'hui : casque moulé, gilet porte-plaques, sac. */
+function modern(b: ModelBuilder, x: number, z: number, opts: { rifle?: boolean; crouch?: number; goggles?: boolean }): void {
+  const c = opts.crouch ?? 0;
+  const leg = 0.3 - c * 0.14;
+  b.box(0.12, leg, 0.12, x, 0, z - 0.09, NATO_DARK, { part: PART.legA, pivot: [x, leg, z - 0.09] });
+  b.box(0.12, leg, 0.12, x, 0, z + 0.09, NATO_DARK, { part: PART.legB, pivot: [x, leg, z + 0.09] });
+  b.box(0.21, 0.13, 0.28, x, leg - 0.03, z, COAT, { team: 0.85 });
+  b.box(0.2, 0.26, 0.28, x + c * 0.05, leg + 0.09, z, COAT, { team: 0.95, rz: -c * 0.35 });
+  b.box(0.235, 0.2, 0.2, x + c * 0.04, leg + 0.12, z, NATO, { rz: -c * 0.35 });
+  const hy = leg + 0.36 - c * 0.03;
+  const hx = x + c * 0.1;
+  b.box(0.13, 0.13, 0.13, hx + 0.01, hy, z, SKIN);
+  b.cyl(0.075, 0.125, 0.12, 8, hx, hy + 0.08, z, NATO, { team: 0.55 });
+  b.box(0.1, 0.07, 0.19, hx - 0.03, hy + 0.05, z, NATO, { team: 0.55 });
+  if (opts.goggles) b.box(0.1, 0.09, 0.17, hx + 0.1, hy + 0.05, z, COMPOSITE);
+  else b.box(0.04, 0.05, 0.05, hx + 0.12, hy + 0.14, z, COMPOSITE);
+  b.box(0.13, 0.24, 0.22, x - 0.17, leg + 0.1, z, NATO_DARK);
+  if (!opts.rifle) return;
+  b.box(0.26, 0.08, 0.08, x + 0.12, leg + 0.2, z - 0.14, COAT, { team: 0.9, rz: 0.15 });
+  b.box(0.2, 0.08, 0.08, x + 0.14, leg + 0.18, z + 0.13, COAT, { team: 0.9, rz: 0.1, ry: 0.4 });
+  b.box(0.42, 0.07, 0.045, x + 0.26, leg + 0.23, z - 0.05, COMPOSITE, { rz: 0.06 });
+  b.box(0.05, 0.11, 0.035, x + 0.26, leg + 0.14, z - 0.05, COMPOSITE, { rz: 0.2 });
+  b.box(0.1, 0.05, 0.04, x + 0.24, leg + 0.3, z - 0.05, DARK);
+  b.tube(0.014, 0.2, 5, x + 0.54, leg + 0.28, z - 0.05, DARK);
+}
+
+/** Quadricoptère : `r` est la distance du centre aux rotors, `charge` ajoute l'explosif. */
+function quad(b: ModelBuilder, x: number, y: number, z: number, r: number, charge: boolean): void {
+  const k = r * Math.SQRT1_2;
+  b.box(r * 0.95, r * 0.32, r * 0.55, x, y, z, charge ? COMPOSITE : DRONE, { team: charge ? 0 : 0.15 });
+  for (const s of [-1, 1]) b.box(r * 2, r * 0.13, r * 0.16, x, y + r * 0.12, z, COMPOSITE, { ry: s * Math.PI * 0.25 });
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const px = x + sx * k;
+      const pz = z + sz * k;
+      b.cyl(r * 0.12, r * 0.12, r * 0.28, 6, px, y + r * 0.15, pz, COMPOSITE);
+      const pivot: [number, number, number] = [px, y, pz];
+      b.box(r * 1.05, r * 0.05, r * 0.14, px, y + r * 0.45, pz, '#c9cdc8', { part: PART.rotor, pivot });
+      b.box(r * 0.14, r * 0.05, r * 1.05, px, y + r * 0.45, pz, '#c9cdc8', { part: PART.rotor, pivot });
+    }
+  }
+  if (!charge) return;
+  b.box(r * 0.5, r * 0.14, r * 0.42, x - r * 0.1, y + r * 0.32, z, COAT, { team: 1 });
+  b.tube(r * 0.17, r * 1.25, 6, x + r * 0.15, y - r * 0.12, z, '#9a7a3f');
+  b.cone(r * 0.17, r * 0.45, 6, x + r * 0.98, y - r * 0.34, z, '#5a4a2c', { rz: -Math.PI / 2 });
 }
 
 const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
@@ -418,6 +473,375 @@ const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
     b.box(0.02, 0.8, 0.07, 0.74, y - 0.4, 0, DARK, { part: PART.prop, pivot });
     b.box(0.02, 0.07, 0.8, 0.74, y - 0.035, 0, DARK, { part: PART.prop, pivot });
   },
+
+  // ---------------------------------------------------------------- aujourd'hui
+  trooper(b) {
+    modern(b, 0, 0, { rifle: true });
+  },
+  support(b) {
+    modern(b, -0.22, -0.14, { crouch: 1 });
+    for (const z of [-0.09, 0.09]) b.box(0.025, 0.24, 0.025, 0.5, 0, z - 0.14, COMPOSITE, { rx: z * 4 });
+    b.box(0.5, 0.09, 0.07, 0.22, 0.24, -0.14, COMPOSITE, { part: PART.recoil });
+    b.tube(0.024, 0.36, 6, 0.62, 0.3, -0.14, STEEL, { part: PART.recoil });
+    b.box(0.14, 0.12, 0.12, 0.2, 0.13, -0.05, NATO);
+    // Second homme : fusil antidrone pointé vers le ciel.
+    modern(b, -0.26, 0.32, {});
+    b.box(0.5, 0.11, 0.08, 0.0, 0.62, 0.32, '#d9dcd6', { rz: 0.75, part: PART.recoil });
+    b.box(0.26, 0.2, 0.06, 0.24, 0.8, 0.32, COMPOSITE, { rz: 0.75, part: PART.recoil });
+    b.tube(0.015, 0.34, 5, 0.38, 1.04, 0.28, COMPOSITE, { rz: 0.75 });
+    b.tube(0.015, 0.34, 5, 0.38, 1.04, 0.36, COMPOSITE, { rz: 0.75 });
+  },
+  atgm(b) {
+    modern(b, -0.24, -0.02, { crouch: 1 });
+    for (const [x, z] of [
+      [0.36, -0.2],
+      [0.36, 0.2],
+      [0.0, 0],
+    ])
+      b.box(0.035, 0.36, 0.035, x, 0, z, COMPOSITE, { rx: -z * 1.6, rz: (x - 0.2) * 1.4 });
+    b.box(0.16, 0.12, 0.16, 0.2, 0.32, 0, NATO_DARK);
+    b.tube(0.085, 0.86, 9, 0.24, 0.52, 0, NATO, { part: PART.recoil });
+    for (const x of [-0.18, 0.66]) b.tube(0.11, 0.08, 9, x, 0.52, 0, COMPOSITE, { part: PART.recoil });
+    b.box(0.2, 0.15, 0.13, 0.22, 0.53, 0.15, COMPOSITE);
+    b.box(0.02, 0.08, 0.08, 0.33, 0.56, 0.15, '#7fb7c4');
+  },
+  operator(b) {
+    modern(b, -0.16, -0.06, { crouch: 0.8, goggles: true });
+    b.box(0.12, 0.05, 0.22, 0.16, 0.42, -0.06, COMPOSITE);
+    // Antenne directionnelle sur trépied
+    for (const [x, z] of [
+      [0.06, 0.34],
+      [-0.12, 0.44],
+      [-0.12, 0.24],
+    ])
+      b.box(0.02, 0.4, 0.02, x, 0, z, COMPOSITE, { rx: -(z - 0.34) * 1.6, rz: (x + 0.06) * 1.6 });
+    b.cyl(0.016, 0.016, 0.85, 5, -0.06, 0.32, 0.34, COMPOSITE);
+    b.box(0.03, 0.17, 0.17, -0.03, 1.02, 0.34, '#d9dcd6');
+    b.cyl(0.01, 0.01, 0.24, 4, -0.06, 1.16, 0.34, COMPOSITE);
+    // Drone prêt sur sa caisse
+    b.box(0.34, 0.2, 0.28, 0.4, 0, 0.3, NATO_DARK);
+    quad(b, 0.4, 0.22, 0.3, 0.13, true);
+  },
+  robot(b) {
+    for (const z of [-0.27, 0.27]) track(b, 0.46, 0.27, z, 0.14, 4);
+    b.box(0.72, 0.16, 0.42, 0, 0.13, 0, NATO_DARK);
+    b.prism(
+      [
+        [-0.42, 0.28],
+        [0.44, 0.28],
+        [0.34, 0.4],
+        [-0.38, 0.4],
+      ],
+      0.52,
+      0,
+      0,
+      0,
+      NATO,
+    );
+    for (const z of [-0.12, 0.12]) b.box(0.03, 0.05, 0.08, 0.42, 0.31, z, '#f1e6b0');
+    b.box(0.02, 0.52, 0.02, -0.34, 0.4, 0.2, COMPOSITE);
+    b.box(0.02, 0.4, 0.02, -0.34, 0.4, -0.2, COMPOSITE);
+    const pivot: [number, number, number] = [0, 0.4, 0];
+    b.cyl(0.12, 0.15, 0.1, 8, 0, 0.4, 0, COMPOSITE, { part: PART.turret, pivot });
+    b.box(0.3, 0.16, 0.24, -0.02, 0.5, 0, NATO, { part: PART.turret, pivot, team: 0.85 });
+    b.box(0.09, 0.12, 0.1, 0.04, 0.66, 0.1, COMPOSITE, { part: PART.turret, pivot });
+    b.box(0.02, 0.06, 0.06, 0.095, 0.69, 0.1, '#7fb7c4', { part: PART.turret, pivot });
+    b.tube(0.022, 0.46, 6, 0.36, 0.58, -0.06, COMPOSITE, { part: PART.barrel, pivot });
+    b.box(0.13, 0.13, 0.1, 0.04, 0.5, -0.17, NATO_DARK, { part: PART.turret, pivot });
+  },
+  ifv(b) {
+    for (const z of [-0.4, 0.4]) track(b, 0.78, 0.34, z, 0.18, 6);
+    b.box(1.42, 0.2, 0.62, 0, 0.12, 0, NATO_DARK);
+    b.prism(
+      [
+        [-0.78, 0.3],
+        [0.5, 0.3],
+        [0.86, 0.42],
+        [0.3, 0.66],
+        [-0.78, 0.7],
+      ],
+      0.96,
+      0,
+      0,
+      0,
+      NATO,
+    );
+    for (const z of [-0.5, 0.5]) for (let i = 0; i < 3; i++) b.box(0.42, 0.22, 0.04, -0.5 + i * 0.45, 0.32, z, NATO, { team: i === 1 ? 0.45 : 0.1 });
+    b.box(0.05, 0.3, 0.6, -0.8, 0.34, 0, NATO_DARK);
+    const pivot: [number, number, number] = [-0.02, 0.68, 0];
+    b.prism(
+      [
+        [-0.3, 0],
+        [0.26, 0],
+        [0.2, 0.2],
+        [-0.26, 0.2],
+      ],
+      0.46,
+      -0.02,
+      0.68,
+      0,
+      NATO,
+      { part: PART.turret, pivot, team: 0.8 },
+    );
+    b.box(0.36, 0.13, 0.12, -0.04, 0.72, 0.31, NATO_DARK, { part: PART.turret, pivot });
+    b.box(0.12, 0.12, 0.12, -0.1, 0.88, -0.1, COMPOSITE, { part: PART.turret, pivot });
+    b.tube(0.028, 0.66, 7, 0.54, 0.79, 0, COMPOSITE, { part: PART.barrel, pivot });
+    b.tube(0.042, 0.08, 7, 0.86, 0.79, 0, STEEL, { part: PART.barrel, pivot });
+    b.box(0.014, 0.55, 0.014, -0.28, 0.86, 0.16, COMPOSITE, { part: PART.turret, pivot });
+  },
+  mbt(b) {
+    for (const z of [-0.5, 0.5]) track(b, 1.0, 0.38, z, 0.24, 7);
+    b.box(1.86, 0.22, 0.78, 0, 0.14, 0, NATO_DARK);
+    b.prism(
+      [
+        [-1.02, 0.36],
+        [0.74, 0.36],
+        [1.04, 0.46],
+        [0.62, 0.62],
+        [-1.0, 0.62],
+      ],
+      1.24,
+      0,
+      0,
+      0,
+      NATO,
+    );
+    for (const z of [-0.64, 0.64]) for (let i = 0; i < 4; i++) b.box(0.46, 0.26, 0.04, -0.72 + i * 0.48, 0.3, z, i % 2 ? NATO : NATO_DARK, { team: i === 3 ? 0.4 : 0.08 });
+    b.box(0.5, 0.04, 0.9, -0.74, 0.62, 0, COMPOSITE);
+    const pivot: [number, number, number] = [0, 0.62, 0];
+    // Tourelle en coin, blindage composite.
+    b.prism(
+      [
+        [-0.64, 0],
+        [0.28, 0],
+        [0.62, 0.1],
+        [0.3, 0.26],
+        [-0.6, 0.28],
+      ],
+      0.84,
+      0,
+      0.62,
+      0,
+      NATO,
+      { part: PART.turret, pivot, team: 0.7 },
+    );
+    b.box(0.24, 0.2, 0.7, -0.72, 0.66, 0, NATO_DARK, { part: PART.turret, pivot });
+    b.box(0.16, 0.12, 0.16, 0.06, 0.88, 0.24, COMPOSITE, { part: PART.turret, pivot });
+    b.box(0.02, 0.06, 0.1, 0.15, 0.91, 0.24, '#7fb7c4', { part: PART.turret, pivot });
+    b.cyl(0.12, 0.13, 0.08, 8, -0.24, 0.88, -0.2, NATO_DARK, { part: PART.turret, pivot });
+    // Protection active : tubes de part et d'autre.
+    for (const s of [-1, 1]) for (let i = 0; i < 3; i++) b.tube(0.035, 0.16, 6, -0.12 + i * 0.1, 0.8, s * 0.46, COMPOSITE, { part: PART.turret, pivot, ry: s * 1.1 });
+    b.tube(0.05, 1.12, 8, 1.04, 0.76, 0, COMPOSITE, { part: PART.barrel, pivot });
+    b.tube(0.072, 0.2, 8, 0.98, 0.76, 0, NATO_DARK, { part: PART.barrel, pivot });
+    b.box(0.014, 0.6, 0.014, -0.6, 0.9, 0.32, COMPOSITE, { part: PART.turret, pivot });
+  },
+  spg(b) {
+    for (const x of [-0.62, -0.2, 0.66]) {
+      for (const z of [-0.33, 0.33]) {
+        b.wheel(0.17, 0.14, 9, x, 0.17, z, DARK);
+        b.wheel(0.08, 0.16, 6, x, 0.17, z, NATO);
+      }
+    }
+    b.box(1.8, 0.1, 0.5, -0.02, 0.22, 0, NATO_DARK);
+    b.prism(
+      [
+        [0.4, 0.3],
+        [0.98, 0.3],
+        [0.98, 0.52],
+        [0.84, 0.78],
+        [0.4, 0.78],
+      ],
+      0.74,
+      0,
+      0,
+      0,
+      NATO,
+      { team: 0.55 },
+    );
+    b.box(0.03, 0.2, 0.6, 0.93, 0.53, 0, '#51636b', { rz: 0.5 });
+    b.box(0.42, 0.26, 0.7, 0.14, 0.32, 0, NATO, { team: 0.2 });
+    b.box(0.34, 0.28, 0.3, -0.62, 0.32, 0, NATO_DARK);
+    b.box(0.4, 0.05, 0.62, -0.96, 0.1, 0, STEEL, { rz: 0.5 });
+    b.tube(0.06, 1.5, 8, 0.02, 0.9, 0, NATO, { rz: 0.3, part: PART.recoil });
+    b.tube(0.085, 0.4, 8, -0.56, 0.72, 0, NATO_DARK, { rz: 0.3, part: PART.recoil });
+    b.tube(0.085, 0.18, 8, 0.74, 1.12, 0, COMPOSITE, { rz: 0.3, part: PART.recoil });
+  },
+  aav(b) {
+    for (const z of [-0.4, 0.4]) track(b, 0.78, 0.34, z, 0.2, 6);
+    b.box(1.44, 0.2, 0.62, 0, 0.12, 0, NATO_DARK);
+    b.prism(
+      [
+        [-0.8, 0.32],
+        [0.62, 0.32],
+        [0.84, 0.42],
+        [0.5, 0.54],
+        [-0.78, 0.54],
+      ],
+      1.0,
+      0,
+      0,
+      0,
+      NATO,
+    );
+    const pivot: [number, number, number] = [-0.04, 0.54, 0];
+    b.box(0.56, 0.32, 0.44, -0.06, 0.54, 0, NATO, { part: PART.turret, pivot, team: 0.75 });
+    for (const s of [-1, 1]) {
+      b.box(0.34, 0.2, 0.13, 0.0, 0.66, s * 0.31, NATO_DARK, { part: PART.turret, pivot, rz: 0.5 });
+      b.tube(0.028, 0.8, 6, 0.42, 0.98, s * 0.31, COMPOSITE, { part: PART.turret, pivot, rz: 0.5 });
+      b.tube(0.045, 0.1, 6, 0.74, 1.16, s * 0.31, STEEL, { part: PART.turret, pivot, rz: 0.5 });
+    }
+    b.box(0.05, 0.22, 0.24, 0.24, 0.66, 0, '#d9dcd6', { part: PART.turret, pivot });
+    const mast: [number, number, number] = [-0.3, 1.0, 0];
+    b.cyl(0.03, 0.04, 0.24, 6, -0.3, 0.86, 0, COMPOSITE);
+    b.box(0.07, 0.2, 0.5, -0.3, 1.06, 0, '#d9dcd6', { part: PART.dish, pivot: mast });
+  },
+  jammer(b) {
+    for (const x of [-0.56, -0.16, 0.6]) {
+      for (const z of [-0.31, 0.31]) {
+        b.wheel(0.17, 0.13, 9, x, 0.17, z, DARK);
+        b.wheel(0.08, 0.15, 6, x, 0.17, z, NATO);
+      }
+    }
+    b.box(1.6, 0.1, 0.5, 0, 0.22, 0, NATO_DARK);
+    b.prism(
+      [
+        [0.36, 0.3],
+        [0.86, 0.3],
+        [0.86, 0.5],
+        [0.72, 0.74],
+        [0.36, 0.74],
+      ],
+      0.7,
+      0,
+      0,
+      0,
+      NATO,
+      { team: 0.55 },
+    );
+    b.box(0.03, 0.18, 0.56, 0.81, 0.51, 0, '#51636b', { rz: 0.5 });
+    b.box(1.02, 0.5, 0.7, -0.26, 0.32, 0, NATO, { team: 0.15 });
+    b.box(0.9, 0.12, 0.72, -0.26, 0.52, 0, NATO_DARK, { team: 0.7 });
+    // Mât et panneaux d'antennes
+    b.cyl(0.035, 0.05, 0.8, 6, -0.4, 0.82, 0, COMPOSITE);
+    const pivot: [number, number, number] = [-0.4, 1.4, 0];
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      b.box(0.04, 0.36, 0.2, -0.4 + Math.cos(a) * 0.14, 1.3, Math.sin(a) * 0.14, '#d9dcd6', { ry: -a, part: PART.dish, pivot });
+    }
+    for (const [x, z] of [
+      [0.06, 0.24],
+      [0.06, -0.24],
+      [-0.68, 0.24],
+      [-0.68, -0.24],
+    ])
+      b.cyl(0.01, 0.016, 0.72, 4, x, 0.82, z, COMPOSITE);
+  },
+  jet(b) {
+    const y = 0.46;
+    b.prism(
+      [
+        [-0.72, -0.1],
+        [0.4, -0.12],
+        [1.02, -0.02],
+        [0.4, 0.1],
+        [-0.72, 0.09],
+      ],
+      0.26,
+      0,
+      y,
+      0,
+      JET,
+    );
+    b.prism(
+      [
+        [0.16, 0.06],
+        [0.62, 0.04],
+        [0.44, 0.18],
+        [0.24, 0.2],
+      ],
+      0.15,
+      0,
+      y,
+      0,
+      '#4f6a74',
+    );
+    for (const s of [-1, 1]) {
+      // Aile en flèche faite de trois lames décalées.
+      b.box(0.72, 0.035, 0.24, -0.06, y - 0.05, s * 0.24, JET);
+      b.box(0.5, 0.032, 0.24, -0.18, y - 0.045, s * 0.46, JET, { team: 0.15 });
+      b.box(0.3, 0.03, 0.22, -0.3, y - 0.04, s * 0.68, COAT, { team: 1 });
+      b.box(0.34, 0.03, 0.2, -0.76, y - 0.02, s * 0.24, JET);
+      b.box(0.3, 0.32, 0.03, -0.66, y + 0.07, s * 0.15, COAT, { team: 0.95, rx: s * 0.28, rz: 0.3 });
+      b.tube(0.03, 0.4, 5, -0.02, y - 0.12, s * 0.46, '#e4e2d8');
+      b.box(0.34, 0.13, 0.1, 0.12, y - 0.1, s * 0.17, JET_DARK);
+      b.box(0.04, 0.2, 0.04, -0.1, y - 0.34, s * 0.2, DARK);
+      b.wheel(0.07, 0.05, 7, -0.1, 0.08, s * 0.2, DARK);
+    }
+    b.tube(0.1, 0.18, 8, -0.76, y - 0.01, 0, COMPOSITE);
+    b.box(0.03, 0.2, 0.03, 0.52, y - 0.34, 0, DARK);
+    b.wheel(0.06, 0.04, 7, 0.52, 0.07, 0, DARK);
+  },
+  male(b) {
+    const y = 0.42;
+    b.tube(0.1, 0.72, 8, 0.12, y, 0, DRONE);
+    b.blob(0.13, 0.5, y + 0.03, 0, DRONE, {}, 0.8);
+    b.blob(0.07, 0.44, y - 0.13, 0, COMPOSITE);
+    // Longues ailes fines, empennage en V inversé et hélice propulsive.
+    b.box(0.24, 0.03, 2.1, 0.08, y + 0.07, 0, DRONE);
+    for (const s of [-1, 1]) {
+      b.box(0.24, 0.034, 0.34, 0.08, y + 0.07, s * 0.92, COAT, { team: 1 });
+      b.box(0.62, 0.03, 0.035, -0.5, y + 0.05, s * 0.2, DRONE);
+      b.box(0.18, 0.03, 0.34, -0.8, y + 0.14, s * 0.12, COAT, { team: 0.95, rx: -s * 0.85 });
+      b.tube(0.03, 0.34, 5, 0.12, y - 0.03, s * 0.34, '#e4e2d8');
+      b.box(0.02, 0.26, 0.02, 0.0, y - 0.36, s * 0.16, DARK);
+      b.wheel(0.06, 0.04, 6, 0.0, 0.07, s * 0.16, DARK);
+    }
+    b.box(0.02, 0.26, 0.02, 0.42, y - 0.36, 0, DARK);
+    b.wheel(0.05, 0.03, 6, 0.42, 0.06, 0, DARK);
+    const pivot: [number, number, number] = [-0.28, y, 0];
+    b.box(0.02, 0.44, 0.05, -0.28, y - 0.22, 0, DARK, { part: PART.prop, pivot });
+    b.box(0.02, 0.05, 0.44, -0.28, y - 0.025, 0, DARK, { part: PART.prop, pivot });
+  },
+  recon(b) {
+    quad(b, 0, 0.16, 0, 0.27, false);
+    b.box(0.2, 0.035, 0.07, 0, 0.3, 0, COAT, { team: 1 });
+    b.blob(0.065, 0.13, 0.12, 0, COMPOSITE);
+    for (const z of [-0.13, 0.13]) {
+      b.box(0.3, 0.02, 0.02, 0, 0, z, COMPOSITE);
+      for (const x of [-0.1, 0.1]) b.box(0.018, 0.17, 0.018, x, 0, z, COMPOSITE);
+    }
+  },
+  kamikaze(b) {
+    const y = 0.24;
+    // Aile delta et moteur à piston à l'arrière.
+    b.prism(
+      [
+        [-0.42, -0.07],
+        [0.34, -0.06],
+        [0.62, 0],
+        [0.34, 0.08],
+        [-0.42, 0.08],
+      ],
+      0.17,
+      0,
+      y,
+      0,
+      DRONE,
+    );
+    for (const s of [-1, 1]) {
+      b.box(0.66, 0.035, 0.17, -0.08, y - 0.03, s * 0.15, DRONE);
+      b.box(0.48, 0.032, 0.17, -0.17, y - 0.03, s * 0.31, DRONE);
+      b.box(0.3, 0.03, 0.17, -0.26, y - 0.03, s * 0.47, COAT, { team: 1 });
+      b.box(0.24, 0.2, 0.025, -0.3, y - 0.08, s * 0.56, COAT, { team: 0.9 });
+      b.box(0.02, 0.14, 0.02, 0.0, 0.04, s * 0.16, DARK);
+    }
+    b.tube(0.06, 0.12, 6, -0.46, y, 0, COMPOSITE);
+    const pivot: [number, number, number] = [-0.54, y, 0];
+    b.box(0.02, 0.4, 0.05, -0.54, y - 0.2, 0, WOOD, { part: PART.prop, pivot });
+  },
+  fpv(b) {
+    quad(b, 0, 0.14, 0, 0.2, true);
+  },
 };
 
 const buildingBuilders: Record<Exclude<BuildingKind, 'trench' | 'wire'>, (b: ModelBuilder) => void> = {
@@ -675,6 +1099,94 @@ const buildingBuilders: Record<Exclude<BuildingKind, 'trench' | 'wire'>, (b: Mod
     b.cyl(0.07, 0.13, 0.12, 8, -0.36, 0.86, 0, STEEL, { part: PART.turret, pivot, team: 0.55 });
     b.box(0.13, 0.12, 0.13, -0.36, 0.75, 0, SKIN, { part: PART.turret, pivot });
     b.box(0.3, 0.2, 0.24, 0.5, 0.44, 0.42, '#59683b', { ry: 0.7 });
+  },
+  dronepad(b) {
+    b.box(3.85, 0.7, 2.85, 0, -0.62, 0, '#7f7c62');
+    b.box(3.6, 0.03, 1.95, 0, 0.08, 0.38, TARMAC);
+    // Six aires de décollage
+    for (const z of [0.05, 1.0]) {
+      for (const x of [-1.25, -0.1, 1.05]) {
+        b.cyl(0.43, 0.43, 0.035, 14, x, 0.085, z, '#d8cda9');
+        b.cyl(0.38, 0.38, 0.04, 14, x, 0.085, z, '#5d5a50');
+        for (const s of [-0.09, 0.09]) b.box(0.24, 0.045, 0.05, x, 0.085, z + s, '#d8cda9');
+        b.box(0.05, 0.045, 0.18, x, 0.085, z, '#d8cda9');
+      }
+    }
+    // Conteneurs-ateliers
+    b.box(1.5, 0.62, 0.66, -1.0, 0.08, -0.98, NATO, { team: 0.55 });
+    b.box(1.5, 0.62, 0.66, 0.62, 0.08, -0.98, GREY, { team: 0.15 });
+    for (let i = 0; i < 6; i++) b.box(0.03, 0.5, 0.68, -1.6 + i * 0.24, 0.13, -0.98, NATO_DARK);
+    b.box(0.5, 0.48, 0.03, 0.4, 0.08, -0.64, '#3c4244');
+    b.box(0.34, 0.3, 0.03, 1.05, 0.24, -0.64, '#7fb7c4');
+    b.box(1.0, 0.3, 0.5, -1.0, 0.7, -1.0, GREY, { team: 0.3 });
+    // Panneaux solaires et antenne de liaison
+    for (const x of [0.3, 0.86]) b.box(0.5, 0.03, 0.5, x, 0.78, -0.98, '#2f4a63', { rx: -0.35 });
+    b.cyl(0.025, 0.035, 1.5, 5, 1.62, 0.08, -1.0, COMPOSITE);
+    b.box(0.05, 0.3, 0.16, 1.62, 1.3, -0.92, '#d9dcd6');
+    b.box(0.05, 0.3, 0.16, 1.62, 1.3, -1.08, '#d9dcd6');
+    b.flag(-1.78, 0.08, 1.25, 1.5, 0.5);
+  },
+  jamtower(b) {
+    b.box(1.85, 0.6, 1.85, 0, -0.54, 0, '#7c7a64');
+    b.box(1.2, 0.56, 0.62, -0.22, 0.06, 0.54, NATO, { team: 0.55 });
+    b.box(0.26, 0.4, 0.03, -0.5, 0.06, 0.86, '#3c4244');
+    b.box(0.3, 0.12, 0.03, 0.06, 0.34, 0.86, '#7fb7c4');
+    b.box(0.4, 0.3, 0.44, 0.62, 0.06, 0.56, GREY_DARK);
+    // Pylône haubané, panneaux dans toutes les directions.
+    for (const [x, z] of [
+      [-0.14, -0.14],
+      [0.14, -0.14],
+      [-0.14, 0.14],
+      [0.14, 0.14],
+    ])
+      b.box(0.045, 2.3, 0.045, x, 0.06, -0.3 + z, STEEL);
+    for (let i = 0; i < 6; i++) {
+      const y = 0.3 + i * 0.36;
+      b.box(0.32, 0.03, 0.03, 0, y, -0.44, STEEL, { rz: i % 2 ? 0.5 : -0.5 });
+      b.box(0.32, 0.03, 0.03, 0, y, -0.16, STEEL, { rz: i % 2 ? -0.5 : 0.5 });
+      b.box(0.03, 0.03, 0.32, 0.14, y, -0.3, STEEL, { rx: i % 2 ? 0.5 : -0.5 });
+    }
+    for (const [h, n, r] of [
+      [1.5, 6, 0.3],
+      [2.05, 6, 0.26],
+    ]) {
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        b.box(0.05, 0.42, 0.2, Math.cos(a) * r, h, -0.3 + Math.sin(a) * r, '#d9dcd6', { ry: -a, team: i % 3 === 0 ? 0.8 : 0 });
+      }
+    }
+    b.cyl(0.012, 0.02, 0.7, 4, 0, 2.36, -0.3, COMPOSITE);
+    b.box(0.07, 0.07, 0.07, 0, 3.02, -0.3, '#e0452f');
+    for (const [x, z, a] of [
+      [0.5, -0.62, 0.62],
+      [-0.5, -0.62, -0.62],
+    ])
+      b.box(0.015, 1.75, 0.015, x, 0.06, z, COMPOSITE, { rz: a });
+  },
+  sam(b) {
+    b.box(1.85, 0.6, 1.85, 0, -0.54, 0, '#7c7a64');
+    for (const [x, z, w, d] of [
+      [0, 0.84, 1.7, 0.16],
+      [0, -0.84, 1.7, 0.16],
+      [-0.84, 0, 0.16, 1.5],
+    ])
+      b.box(w, 0.34, d, x, 0.04, z, SAND);
+    b.box(1.1, 0.16, 0.6, -0.05, 0.12, 0, NATO_DARK);
+    for (const s of [-1, 1]) for (const x of [-0.5, 0.4]) b.box(0.09, 0.09, 0.5, x, 0.08, s * 0.5, STEEL);
+    const pivot: [number, number, number] = [0, 0.3, 0];
+    b.cyl(0.3, 0.34, 0.14, 9, 0, 0.27, 0, NATO, { part: PART.turret, pivot });
+    b.box(0.5, 0.2, 0.5, -0.14, 0.4, 0, NATO_DARK, { part: PART.turret, pivot });
+    // Quatre conteneurs de missiles relevés
+    for (const z of [-0.17, 0.17]) {
+      for (const h of [0, 1]) {
+        const y = 0.84 + h * 0.27;
+        const x = 0.06 - h * 0.17;
+        b.box(1.3, 0.24, 0.28, x, y - 0.12, z, NATO, { part: PART.turret, pivot, rz: 0.62, team: h ? 0.45 : 0.1 });
+        b.box(0.03, 0.2, 0.24, x + 0.55, y + 0.28, z, '#d9dcd6', { part: PART.turret, pivot, rz: 0.62 });
+      }
+    }
+    b.box(0.34, 0.3, 0.3, 0.62, 0.06, 0.52, GREY_DARK);
+    b.box(0.05, 0.4, 0.4, 0.64, 0.4, 0.52, '#d9dcd6', { rz: 0.2 });
   },
 };
 

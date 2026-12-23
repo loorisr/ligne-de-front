@@ -1,4 +1,4 @@
-import { AGE_UP, BUILDINGS, MAX_POP, UNITS, sec, type AgeId, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, MAX_POP, UNITS, sec, type AgeId, type BuildingKind, type UnitKind } from '../sim/data';
 import { distToRect, type Building, type Unit } from '../sim/entities';
 import { lineTiles } from '../sim/geometry';
 import { OVERLAY_TRENCH } from '../sim/map';
@@ -33,6 +33,15 @@ interface Level {
   fighters: number;
   bombers: number;
   heavies: number;
+  /** Délai entre la Guerre mécanisée et le début des économies pour l'âge moderne. */
+  modernAfter: number;
+  /** Pilotes de drones par fusilier. */
+  pilots: number;
+  scouts: number;
+  /** Drones longue portée lancés ensemble. */
+  swarm: number;
+  robots: number;
+  jammers: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -55,6 +64,12 @@ export const LEVELS: Record<Difficulty, Level> = {
     fighters: 1,
     bombers: 1,
     heavies: 0,
+    modernAfter: sec(420),
+    pilots: 0.15,
+    scouts: 1,
+    swarm: 2,
+    robots: 2,
+    jammers: 0,
   },
   normal: {
     period: 24,
@@ -75,6 +90,12 @@ export const LEVELS: Record<Difficulty, Level> = {
     fighters: 2,
     bombers: 2,
     heavies: 1,
+    modernAfter: sec(240),
+    pilots: 0.3,
+    scouts: 1,
+    swarm: 4,
+    robots: 4,
+    jammers: 1,
   },
   hard: {
     period: 12,
@@ -95,6 +116,12 @@ export const LEVELS: Record<Difficulty, Level> = {
     fighters: 3,
     bombers: 5,
     heavies: 3,
+    modernAfter: sec(170),
+    pilots: 0.45,
+    scouts: 2,
+    swarm: 4,
+    robots: 6,
+    jammers: 2,
   },
 };
 
@@ -112,7 +139,13 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   depot: 5,
   hospital: 4,
   flaktower: 3,
+  jamtower: 8,
+  sam: 8,
+  dronepad: 9,
 };
+
+const isFighter = (k: UnitKind): boolean => k === 'fighter' || k === 'jet';
+const isBomber = (k: UnitKind): boolean => k === 'bomber' || k === 'male';
 
 /**
  * Joueur artificiel. Il reçoit les mêmes informations qu'un humain (brouillard
@@ -147,6 +180,17 @@ export class AiBrain {
   /** Dernier avion ennemi aperçu. */
   private airSeen = -99999;
   private sortie = -9999;
+  /** Dernier drone radio ennemi aperçu. */
+  private droneSeen = -99999;
+  private age: AgeId;
+  /** Tic du dernier changement d'âge. */
+  private agedAt = 0;
+  /** Drones déjà perdus au brouillage lors du dernier bilan, et fin du recours à la fibre optique. */
+  private jamLosses = 0;
+  private fiberUntil = 0;
+  private scoutTick = -9999;
+  private scouts = 0;
+  private scoutLost = -9999;
 
   constructor(
     readonly player: PlayerId,
@@ -158,6 +202,7 @@ export class AiBrain {
     this.level = LEVELS[difficulty];
     this.rng = new Rng(seed * 31 + player * 7919 + 5);
     this.wave = this.level.firstWave;
+    this.age = config.ages?.[0] ?? 1;
   }
 
   think(w: World): Command[] {
@@ -167,7 +212,11 @@ export class AiBrain {
     const mine = w.units.filter((u) => u.owner === this.player);
     const workers = mine.filter((u) => u.kind === 'worker');
     const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight);
-    const planes = mine.filter((u) => u.def.flight);
+    const planes = mine.filter((u) => u.def.flight && !u.def.auto);
+    if (w.players[this.player].age !== this.age) {
+      this.age = w.players[this.player].age;
+      this.agedAt = w.tick;
+    }
     const bases = w.solid.filter((b) => b.owner === this.player);
     this.scout(w);
     this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
@@ -175,6 +224,7 @@ export class AiBrain {
     this.recruit(w, workers, army, planes, bases, saving, out);
     this.command(w, army, bases, out);
     if (planes.length > 0) this.fly(w, planes, bases, out);
+    if (this.age === 5) this.electronicWar(w, army, planes, bases, out);
     return out;
   }
 
@@ -183,8 +233,12 @@ export class AiBrain {
     for (const b of w.solid) {
       if (w.isEnemy(this.player, b.owner) && canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner, kind: b.kind });
     }
-    if (w.maxAge > 1 && w.units.some((u) => u.def.flight && !u.landed && w.isEnemy(this.player, u.owner) && canSee(w, this.player, u))) {
-      this.airSeen = w.tick;
+    if (w.maxAge > 1) {
+      for (const u of w.units) {
+        if (!u.def.flight || u.landed || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+        if (u.def.radio) this.droneSeen = w.tick;
+        else this.airSeen = w.tick;
+      }
     }
     const vis = w.players[this.player].vis;
     for (const [id, pos] of this.known) {
@@ -248,6 +302,11 @@ export class AiBrain {
       if (this.level.fortify && count('radar') < 1 && done('airfield') >= 1) plan.push('radar');
       if (count('airfield') < this.level.airfields && done('radar') >= 1) plan.push('airfield');
       if (this.level.fortify && count('derrick') < this.level.derricks + 1 && done('airfield') >= 1) plan.push('derrick');
+      if (p.age === 5) {
+        if (raided && this.level.fortify && count('sam') < 1) plan.unshift('sam');
+        if (count('dronepad') < 1 && done('arsenal') >= 1) plan.unshift('dronepad');
+        if (w.tick - this.droneSeen < sec(240) && count('jamtower') < Math.min(1, this.level.jammers) && done('arsenal') >= 1) plan.unshift('jamtower');
+      }
     }
 
     if (this.level.fortify && !this.dugIn && done('barracks') >= 1 && w.tick > this.level.arsenalAt && p.steel > 160) {
@@ -255,8 +314,8 @@ export class AiBrain {
     }
 
     // Changer d'âge passe avant les bâtiments de confort.
-    const up = AGE_UP[(p.age + 1) as AgeId];
-    if (up && hq?.done && p.age < w.maxAge && w.tick > this.level.advanceAt && done(up.requires) >= 1 && !bases.some((b) => b.research > 0)) {
+    const up = w.nextUp(p);
+    if (up && hq?.done && p.age < w.maxAge && w.tick > (p.age === 1 || this.agedAt === 0 ? this.level.advanceAt : this.agedAt + this.level.modernAfter) && done(up.requires) >= 1 && !bases.some((b) => b.research > 0)) {
       if (p.steel >= up.cost.steel && p.oil >= up.cost.oil) {
         out.push({ t: 'advance', building: hq.id });
       } else {
@@ -505,10 +564,37 @@ export class AiBrain {
         const count = (k: UnitKind): number => planes.filter((u) => u.kind === k).length + queued(k);
         const parked = planes.filter((u) => u.home === b.id).length + b.queue.length;
         if (parked >= b.def.stands!.length || (army.length < 6 && !raided)) continue;
-        const fighters = count('fighter');
-        const bombers = count('bomber');
-        if (fighters < this.level.fighters && (fighters <= bombers || raided)) order(b, 'fighter', reserve);
-        else if (bombers < this.level.bombers) order(b, 'bomber', reserve);
+        const fighters = count('fighter') + count('jet');
+        const bombers = count('bomber') + count('male');
+        if (fighters < this.level.fighters && (fighters <= bombers || raided)) order(b, p.age === 5 ? 'jet' : 'fighter', reserve);
+        else if (bombers < this.level.bombers) order(b, p.age === 5 ? 'male' : 'bomber', reserve);
+      } else if (b.kind === 'dronepad') {
+        const count = (k: UnitKind): number => planes.filter((u) => u.kind === k && (u.landed || k === 'recon')).length + queued(k);
+        if (planes.filter((u) => u.home === b.id).length + b.queue.length >= b.def.stands!.length) continue;
+        if (count('recon') < this.level.scouts) {
+          if (w.tick - this.scoutLost > sec(40)) order(b, 'recon', 0);
+        } else if (army.length >= 6 && count('kamikaze') < this.level.swarm) order(b, 'kamikaze', reserve);
+      } else if (p.age === 5 && b.kind === 'barracks') {
+        if (foot > 30 && machines < foot * 0.7) continue;
+        const troops = has('trooper');
+        let kind: UnitKind = 'trooper';
+        if (has('atgm') < troops * (armor ? 0.6 : 0.15)) kind = 'atgm';
+        else if (has('support') < troops * 0.35) kind = 'support';
+        else if (has('operator') < troops * this.level.pilots) kind = 'operator';
+        if (!order(b, kind, reserve + tankFund) && kind !== 'trooper' && men > 14 && troops < 10) order(b, 'trooper', reserve + tankFund);
+      } else if (p.age === 5) {
+        const drones = w.tick - this.droneSeen < sec(240);
+        const tanks = has('mbt') + has('medium') + has('heavy') * 1.5;
+        let kind: UnitKind = 'mbt';
+        // Un brouilleur ou un antiaérien ne sert que s'il a des blindés à couvrir.
+        if (drones && has('jammer') < Math.min(this.level.jammers, tanks * 0.5)) kind = 'jammer';
+        else if ((raided || drones) && has('aav') + has('flak') < Math.min(this.level.fortify ? 2 : 1, 1 + tanks * 0.25)) kind = 'aav';
+        else if (tanks >= 1 && has('ifv') < tanks * 0.6) kind = 'ifv';
+        else if (has('spg') + has('howitzer') < tanks * 0.5) kind = 'spg';
+        else if (has('robot') < Math.min(this.level.robots, tanks * 1.5)) kind = 'robot';
+        // Quand les hommes manquent, les robots prennent le relais.
+        if (men < 6 && has('robot') < this.level.robots * 2) kind = 'robot';
+        if (!order(b, kind, reserve) && foot >= 10 && machines < foot && oil >= UNITS[kind].cost.oil) tankFund = UNITS[kind].cost.steel;
       } else if (modern && b.kind === 'barracks') {
         // Trop de fantassins pour trop peu de blindés : garder la place et les hommes.
         if (foot > 40 && machines < foot * 0.6) continue;
@@ -582,13 +668,14 @@ export class AiBrain {
       const aid = !threat && dip !== null && this.aidAlly(w, dip, reserve, out);
       if (!threat && !aid) this.garrison(w, reserve, front, out);
       const size = reserve.reduce((n, u) => n + u.def.pop, 0);
-      const heavies = reserve.filter((u) => u.def.armor === 'gun' || u.def.armor === 'vehicle').length;
+      const heavies = reserve.filter((u) => u.def.armor === 'gun' || u.def.armor === 'vehicle' || u.def.armor === 'light').length;
       // À effectif plein, attendre davantage ne sert plus à rien.
       const me = w.players[this.player];
       const crowded = me.pop >= MAX_POP - 6;
       // En 1914, un assaut précoce de fusiliers peut réussir. Face aux mitrailleuses de 1936, non.
       const early = me.age === 1 && w.tick < this.level.arsenalAt + sec(90);
-      const ready = !this.level.combined || early || heavies >= 3 || crowded;
+      // Face aux drones et aux blindés modernes, l'infanterie seule se fait décimer.
+      const ready = me.age === 5 && this.level.fortify ? heavies >= (this.level.combined ? 4 : 3) || crowded : !this.level.combined || early || heavies >= 3 || crowded;
       if (dip) {
         // Un allié a désigné une cible : partir sans attendre la vague complète.
         const eager = dip.strike !== null && size >= Math.max(6, Math.min(this.wave, this.level.maxWave) * 0.55);
@@ -748,9 +835,9 @@ export class AiBrain {
 
   private fly(w: World, planes: Unit[], bases: Building[], out: Command[]): void {
     const ready = planes.filter((u) => u.landed && u.rearm === 0 && u.orders.length === 0 && u.hp >= u.def.hp * 0.5);
-    const bombers = ready.filter((u) => u.kind === 'bomber');
-    const fighters = ready.filter((u) => u.kind === 'fighter');
-    const fleet = planes.filter((u) => u.kind === 'bomber').length;
+    const bombers = ready.filter((u) => isBomber(u.kind));
+    const fighters = ready.filter((u) => isFighter(u.kind));
+    const fleet = planes.filter((u) => isBomber(u.kind)).length;
     // Frapper groupé, pour ne pas offrir les bombardiers un par un à la défense.
     if (bombers.length > 0 && bombers.length >= Math.min(fleet, 3)) {
       const target = this.bombTarget(w, bases);
@@ -771,7 +858,7 @@ export class AiBrain {
     }
     // Fin de l'escorte : les chasseurs reviennent couvrir la base.
     if (w.tick - this.sortie > sec(45)) {
-      const away = planes.filter((u) => u.kind === 'fighter' && u.orders.length > 0).map((u) => u.id);
+      const away = planes.filter((u) => isFighter(u.kind) && u.orders.length > 0).map((u) => u.id);
       if (away.length > 0) out.push({ t: 'stop', units: away });
     }
   }
@@ -779,17 +866,25 @@ export class AiBrain {
   /** D'abord les engins qui menacent la base, sinon le bâtiment connu le plus rentable. */
   private bombTarget(w: World, bases: Building[]): { id: EntityId; x: number; y: number } | null {
     for (const u of w.units) {
-      if ((u.def.armor !== 'vehicle' && u.def.armor !== 'gun') || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      if ((u.def.armor !== 'vehicle' && u.def.armor !== 'gun' && u.def.armor !== 'light') || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
       if (bases.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 13)) return u;
     }
     const field = bases.find((b) => b.kind === 'airfield');
-    if (!field) return null;
+    return field ? this.richTarget(w, field, false) : null;
+  }
+
+  /** Bâtiment ennemi connu le plus rentable à frapper depuis ce point. */
+  private richTarget(w: World, field: Building, gps: boolean): { id: EntityId; x: number; y: number } | null {
     let best: { id: EntityId; x: number; y: number } | null = null;
     let bestS = -Infinity;
     for (const [id, k] of this.known) {
       if (!w.isEnemy(this.player, k.owner)) continue;
       let s = (BOMB_VALUE[k.kind] ?? 0) - Math.sqrt((k.x - field.cx) ** 2 + (k.y - field.cy) ** 2) * 0.05;
-      for (const f of this.known.values()) if (f.kind === 'flaktower' && (f.x - k.x) ** 2 + (f.y - k.y) ** 2 < 100) s -= 4;
+      for (const f of this.known.values()) {
+        const d2 = (f.x - k.x) ** 2 + (f.y - k.y) ** 2;
+        if (f.kind === 'flaktower' && d2 < 100) s -= 4;
+        else if (f.kind === (gps ? 'jamtower' : 'sam') && d2 < 144) s -= 4;
+      }
       if (this.diplomat && k.owner === this.diplomat.foe) s += 3;
       if (s > bestS) {
         bestS = s;
@@ -797,6 +892,50 @@ export class AiBrain {
       }
     }
     return best;
+  }
+
+  /** Âge moderne : éclairer, lancer les essaims, choisir entre radio et fibre optique. */
+  private electronicWar(w: World, army: Unit[], planes: Unit[], bases: Building[], out: Command[]): void {
+    // Trop de drones tombés d'un coup : l'ennemi brouille, passer à la fibre un moment.
+    const { lost } = w.players[this.player];
+    if (this.level.jammers > 0 && lost - this.jamLosses >= 3) this.fiberUntil = w.tick + sec(120);
+    if (lost - this.jamLosses >= 3 || w.tick % sec(60) < this.level.period) this.jamLosses = lost;
+    const fiber = w.tick < this.fiberUntil;
+    const relink = army.filter((u) => u.def.weapon?.launch && u.fiber !== fiber).map((u) => u.id);
+    if (relink.length > 0) out.push({ t: 'link', units: relink, fiber });
+
+    const pad = bases.find((b) => b.kind === 'dronepad' && b.done);
+    const alive = planes.filter((u) => u.kind === 'recon').length;
+    if (alive < this.scouts) this.scoutLost = w.tick;
+    this.scouts = alive;
+    const swarm = planes.filter((u) => u.kind === 'kamikaze' && u.landed && u.rearm === 0 && u.orders.length === 0);
+    if (pad && swarm.length >= this.level.swarm) {
+      const t = this.richTarget(w, pad, true);
+      if (t) out.push({ t: 'attack', units: swarm.map((u) => u.id), target: t.id });
+    }
+
+    if (w.tick - this.scoutTick < sec(6)) return;
+    this.scoutTick = w.tick;
+    const scouts = planes.filter((u) => u.kind === 'recon' && u.rearm === 0 && !u.homing);
+    const home = bases.find((b) => b.kind === 'hq') ?? bases[0];
+    if (scouts.length === 0 || !home) return;
+    const force = army.filter((u) => this.force.has(u.id));
+    const from = force.length > 0 ? force : [this.frontPoint(w, home)];
+    let mx = 0;
+    let my = 0;
+    for (const u of from) {
+      mx += u.x / from.length;
+      my += u.y / from.length;
+    }
+    const goal = this.pickTarget(w, mx, my);
+    const blind = this.known.size === 0;
+    const dx = goal.x - mx;
+    const dy = goal.y - my;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    // Le premier éclaire devant l'armée, le second surveille la base adverse.
+    const ahead = blind && force.length === 0 ? d - 4 : Math.min(d, 9);
+    out.push({ t: 'move', units: [scouts[0].id], x: mx + (dx / d) * ahead, y: my + (dy / d) * ahead });
+    if (scouts.length > 1) out.push({ t: 'move', units: [scouts[1].id], x: goal.x - (dx / d) * 6, y: goal.y - (dy / d) * 6 });
   }
 
   private closest(units: Unit[], x: number, y: number, max: number): Unit | null {

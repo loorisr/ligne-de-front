@@ -2,12 +2,14 @@ import {
   BUILDINGS,
   CARRY_CAPACITY,
   GATHER_TICKS,
+  JAM_FALL,
+  JAM_FALL_FPV,
   REPAIR_HP_PER_STEEL,
   STEEL_YIELD,
   type BuildingKind,
 } from './data';
 import { updatePlane } from './air';
-import { distToRect, type Building, type Entity, type Order, type Unit } from './entities';
+import { distToRect, rangeOf, type Building, type Entity, type Order, type Unit } from './entities';
 import { ACQUIRE_PERIOD, approachRect, canHit, engage, findTarget } from './combat';
 import { inTrench, resetPath, steer } from './movement';
 import type { SteelNode } from './map';
@@ -21,6 +23,11 @@ export function updateUnit(w: World, u: Unit): void {
   u.working = false;
   if (u.cooldown > 0) u.cooldown--;
   if (u.suppress > 0) u.suppress--;
+  if (u.aps > 0) u.aps--;
+  if (u.def.radio) {
+    electronicWar(w, u);
+    if (u.hp <= 0) return;
+  }
   if (u.def.flight) {
     updatePlane(w, u);
     return;
@@ -46,6 +53,23 @@ export function updateUnit(w: World, u: Unit): void {
   }
 }
 
+/** Liaison radio sous un brouilleur ennemi : un drone finit par tomber, un robot tire deux fois moins vite. */
+function electronicWar(w: World, u: Unit): void {
+  if (u.landed || u.fiber || !w.jammed(u)) {
+    if (u.jam > 0) u.jam--;
+    return;
+  }
+  u.jam++;
+  if (!u.def.flight) {
+    u.jam = Math.min(u.jam, 10);
+    if (u.cooldown > 0 && w.tick % 2 === 0) u.cooldown++;
+    return;
+  }
+  if (u.jam < (u.def.auto ? JAM_FALL_FPV : JAM_FALL)) return;
+  u.hp = 0;
+  w.noteJam(u);
+}
+
 /** Termine l'ordre en cours et passe au suivant. */
 export function nextOrder(w: World, u: Unit): void {
   const done = u.orders.shift();
@@ -64,7 +88,7 @@ function autoTarget(w: World, u: Unit, range: number): Entity | null {
   let e = u.target ? w.getEntity(u.target) : null;
   if (e && (e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canHit(wp, e) || !canSee(w, u.owner, e))) e = null;
   if (e && distance(u, e) > range + 0.5) e = null;
-  if ((w.tick + u.id) % ACQUIRE_PERIOD === 0 && (!e || (w.tick + u.id) % (ACQUIRE_PERIOD * 4) === 0)) {
+  if ((w.tick + u.id) % ACQUIRE_PERIOD === 0 && (!e || wp.alert || (w.tick + u.id) % (ACQUIRE_PERIOD * 4) === 0)) {
     e = findTarget(w, u.owner, u.x, u.y, wp, range) ?? e;
   }
   u.target = e ? e.id : 0;
@@ -83,8 +107,9 @@ function distance(u: Unit, e: Entity): number {
 function idle(w: World, u: Unit): void {
   const wp = u.def.weapon;
   if (u.kind === 'worker' || !wp) return;
-  const pinned = u.hold || wp.setup > 0 || inTrench(w, u);
-  const e = autoTarget(w, u, pinned ? wp.range : wp.range + 3);
+  const pinned = u.hold || wp.setup > 0 || u.def.escort || inTrench(w, u);
+  const reach = rangeOf(u);
+  const e = autoTarget(w, u, pinned ? reach : reach + 3);
   if (e) {
     const gx = u.x - u.guardX;
     const gy = u.y - u.guardY;
@@ -108,11 +133,30 @@ function idle(w: World, u: Unit): void {
   }
 }
 
+/** Un ennemi au sol est proche : les véhicules d'accompagnement laissent passer les combattants. */
+function contact(w: World, u: Unit): boolean {
+  if ((w.tick + u.id) % ACQUIRE_PERIOD === 0) {
+    u.chasing = false;
+    w.grid.query(w.units, u.x, u.y, 9, (e) => {
+      if (!u.chasing && !e.def.flight && e.def.weapon && e.kind !== 'worker' && w.isEnemy(u.owner, e.owner) && canSee(w, u.owner, e)) u.chasing = true;
+    });
+  }
+  return u.chasing;
+}
+
 function doMove(w: World, u: Unit, o: Extract<Order, { k: 'move' }>): void {
-  if (o.attack && u.def.weapon && u.kind !== 'worker') {
+  if (o.attack && u.def.escort) {
+    const e = u.def.weapon ? autoTarget(w, u, u.def.weapon.range) : null;
+    if (e) engage(w, u, e, false);
+    if (contact(w, u)) {
+      if (u.hasWp) resetPath(u);
+      return;
+    }
+  } else if (o.attack && u.def.weapon && u.kind !== 'worker') {
     const wp = u.def.weapon;
     // Les armes à mettre en batterie s'arrêtent dès qu'une cible est à portée.
-    const e = autoTarget(w, u, wp.setup > 0 ? wp.range : wp.range + 2.5);
+    const reach = rangeOf(u);
+    const e = autoTarget(w, u, wp.setup > 0 ? reach : reach + 2.5);
     if (e) {
       if (engage(w, u, e, wp.setup === 0)) return;
       u.target = 0;
@@ -135,7 +179,7 @@ function doAttack(w: World, u: Unit, o: Extract<Order, { k: 'attack' }>): void {
     nextOrder(w, u);
     return;
   }
-  const near = distance(u, e) <= u.def.weapon.range;
+  const near = distance(u, e) <= rangeOf(u);
   if (near && !e.isUnit && !canSee(w, u.owner, e)) {
     // À portée sans la voir : avancer jusqu'à la voir.
     approachRect(w, u, e.tx, e.ty, e.def.w, e.def.h);

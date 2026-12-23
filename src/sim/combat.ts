@@ -1,7 +1,7 @@
-import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, type BuildingKind, type DamageType, type UnitKind, type Weapon } from './data';
-import { distToEntity, distToRect, type Building, type Entity, type Unit } from './entities';
+import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, UNITS, type BuildingKind, type DamageType, type UnitKind, type Weapon } from './data';
+import { distToEntity, distToRect, rangeOf, type Building, type Entity, type Unit } from './entities';
 import { inTrench, resetPath, steer } from './movement';
-import type { PlayerId } from './types';
+import type { EntityId, PlayerId } from './types';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -13,6 +13,8 @@ export interface Shell {
   type: DamageType;
   owner: PlayerId;
   land: number;
+  /** Cible suivie par un missile, 0 sinon. */
+  target: EntityId;
 }
 
 export const ACQUIRE_PERIOD = 8;
@@ -32,7 +34,7 @@ function targetScore(wp: Weapon, e: Entity, dist: number): number {
   else score -= Math.min(mult, 1.6) * 1.5;
   if (e.isUnit) {
     if (e.kind === 'worker') score += 2.5;
-    else if (e.def.flight && wp.type === 'auto') score -= 6;
+    else if (e.def.flight && (wp.type === 'auto' || wp.alert)) score -= 6;
   } else {
     score += e.def.weapon ? 1 : 5;
   }
@@ -75,20 +77,29 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
   if (wp.type === 'bomb') {
     tx += w.rng.range(-0.35, 0.35);
     ty += w.rng.range(-0.35, 0.35);
-    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: 'bomb', owner, land: w.tick + BOMB_TICKS });
+    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: 'bomb', owner, land: w.tick + BOMB_TICKS, target: 0 });
     w.emit({ t: 'bomb', x: sx, y: sy, tx, ty, ticks: BOMB_TICKS, owner });
     return;
   }
   const up = e.isUnit && e.def.flight ? 2 : 0;
-  const air = up + (kind === 'fighter' ? 1 : 0);
+  const air = up + (UNITS[kind as UnitKind]?.flight ? 1 : 0);
+  if (wp.launch) {
+    launch(w, wp.launch, sx, sy, dx / (dist || 1), dy / (dist || 1), e, id);
+    return;
+  }
   if (wp.projectileSpeed > 0) {
     const ticks = Math.max(1, Math.round(dist / wp.projectileSpeed));
+    if (wp.guided) {
+      w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: e.id });
+      w.emit({ t: 'missile', from: id, kind, target: e.id, x: sx, y: sy, tx, ty, ticks, owner, air });
+      return;
+    }
     if (wp.spread > 0) {
       const s = wp.spread * dist;
       tx += w.rng.range(-s, s);
       ty += w.rng.range(-s, s);
     }
-    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks });
+    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: 0 });
     w.emit({ t: 'shell', x: sx, y: sy, tx, ty, ticks, heavy: wp.type === 'shell', rocket: wp.type === 'rocket', owner });
     w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner, air });
     return;
@@ -102,14 +113,51 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
   }
 }
 
+/** Un pilote lance un drone, qui part seul vers la cible. */
+function launch(w: World, kind: UnitKind, x: number, y: number, dx: number, dy: number, e: Entity, by: EntityId): void {
+  const pilot = w.getUnit(by);
+  if (!pilot) return;
+  const u = w.spawn(pilot.owner, kind, x + dx * 0.5, y + dy * 0.5);
+  u.dx = u.ax = dx;
+  u.dy = u.ay = dy;
+  u.fiber = pilot.fiber;
+  u.orders.push({ k: 'attack', target: e.id });
+  w.emit({ t: 'launch', from: by, x, y, owner: pilot.owner });
+}
+
+/** Explosion immédiate d'un drone kamikaze. */
+export function detonate(w: World, u: Unit, x: number, y: number): void {
+  const wp = u.def.weapon!;
+  w.shells.push({ x, y, damage: wp.damage, splash: wp.splash, type: wp.type, owner: u.owner, land: w.tick, target: 0 });
+  u.spent = true;
+  u.hp = 0;
+}
+
 export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by: PlayerId): void {
   if (u.hp <= 0) return;
   let d = damage * DAMAGE_TABLE[type][u.def.armor];
   if (inTrench(w, u)) d *= TRENCH_COVER[type];
   u.hp -= d;
+  // Un drone kamikaze est fait pour être perdu : ni alerte, ni victoire au compteur.
+  if (u.def.flight?.oneWay) return;
   w.players[u.owner].hurt[by] += d;
   w.noteAttack(u.owner, u.x, u.y, false);
   if (u.hp <= 0) w.players[by].stats.kills++;
+}
+
+/** Protection active : le blindé visé détruit la roquette ou le missile avant l'impact. */
+function intercepted(w: World, s: Shell): boolean {
+  if (s.type !== 'missile' && s.type !== 'rocket') return false;
+  let by: Unit | null = null;
+  w.grid.query(w.units, s.x, s.y, s.splash + 0.8, (u, d2) => {
+    if (by || !u.def.aps || u.aps > 0 || u.hp <= 0 || !w.isEnemy(s.owner, u.owner)) return;
+    if (Math.sqrt(d2) - u.def.radius <= s.splash) by = u;
+  });
+  const tank = by as Unit | null;
+  if (!tank) return false;
+  tank.aps = tank.def.aps!;
+  w.emit({ t: 'intercept', by: tank.id, x: s.x, y: s.y });
+  return true;
 }
 
 export function landShells(w: World): void {
@@ -119,7 +167,21 @@ export function landShells(w: World): void {
       w.shells[kept++] = s;
       continue;
     }
-    w.emit({ t: 'boom', x: s.x, y: s.y, r: s.splash, heavy: s.type === 'shell' || s.type === 'bomb' });
+    if (s.target) {
+      const e = w.getEntity(s.target);
+      if (e?.isUnit) {
+        s.x = e.x;
+        s.y = e.y;
+        if (e.def.flight) {
+          if (e.landed || e.hp <= 0) continue;
+          hitUnit(w, e, s.damage, s.type, s.owner);
+          w.emit({ t: 'boom', x: s.x, y: s.y, r: s.splash, heavy: false, air: true });
+          continue;
+        }
+      }
+    }
+    if (intercepted(w, s)) continue;
+    w.emit({ t: 'boom', x: s.x, y: s.y, r: s.splash, heavy: s.type === 'shell' || s.type === 'bomb' || s.damage > 200 });
     w.grid.query(w.units, s.x, s.y, s.splash + 0.6, (u, d2) => {
       if (u.def.flight || !w.isEnemy(s.owner, u.owner)) return;
       const d = Math.max(0, Math.sqrt(d2) - u.def.radius);
@@ -143,7 +205,7 @@ export function landShells(w: World): void {
 export function engage(w: World, u: Unit, e: Entity, chase: boolean): boolean {
   const wp = u.def.weapon!;
   const d = distToEntity(u, e);
-  if (d <= wp.range) {
+  if (d <= rangeOf(u)) {
     if (d < wp.minRange) return false;
     if (u.hasWp) resetPath(u);
     const tx = e.isUnit ? e.x : e.cx;

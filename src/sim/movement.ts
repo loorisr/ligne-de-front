@@ -1,4 +1,4 @@
-import { SUPPRESS_SPEED } from './data';
+import { JAM_SPEED, SUPPRESS_SPEED } from './data';
 import type { Unit } from './entities';
 import { DIR_X, DIR_Y } from './flowfield';
 import { OVERLAY_TRENCH, OVERLAY_WIRE } from './map';
@@ -77,6 +77,7 @@ export function steer(
   if (d < 1e-6) return;
   let speed = u.def.speed * map.speedAt(Math.floor(u.y) * map.size + Math.floor(u.x), cls);
   if (u.suppress > 0) speed *= SUPPRESS_SPEED;
+  if (u.jam > 0) speed *= JAM_SPEED;
   const step = Math.min(speed, d);
   u.vx = (dx / d) * step;
   u.vy = (dy / d) * step;
@@ -155,7 +156,7 @@ export function moveUnits(w: World): void {
         const dx = u.x - u.sx;
         const dy = u.y - u.sy;
         const expected = u.def.speed * 20 * 0.12;
-        if (dx * dx + dy * dy < expected * expected && u.suppress === 0) u.stuck++;
+        if (dx * dx + dy * dy < expected * expected && u.suppress === 0 && u.jam === 0) u.stuck++;
         else u.stuck = 0;
       }
       u.sx = u.x;

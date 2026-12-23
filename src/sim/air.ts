@@ -1,5 +1,5 @@
-import { SCRAMBLE_RANGE, sec } from './data';
-import { ACQUIRE_PERIOD, canHit, findTarget, fire } from './combat';
+import { FIBER_SPEED, JAM_DRIFT, SCRAMBLE_RANGE, sec } from './data';
+import { ACQUIRE_PERIOD, canHit, detonate, findTarget, fire } from './combat';
 import { distToEntity, type Building, type Entity, type Unit } from './entities';
 import { nextOrder } from './orders';
 import { canSee } from './visibility';
@@ -28,12 +28,12 @@ function homeOf(w: World, u: Unit): Building | null {
   return b && b.hp > 0 ? b : null;
 }
 
-/** Aérodrome détruit : chercher une place ailleurs. */
+/** Base détruite : chercher une place ailleurs. */
 function rebase(w: World, u: Unit): void {
   let best: Building | null = null;
   let bestD = Infinity;
   for (const b of w.solid) {
-    if (b.owner !== u.owner || b.kind !== 'airfield' || !b.done || b.hp <= 0) continue;
+    if (b.owner !== u.owner || !b.def.stands || !b.def.trains.includes(u.kind) || !b.done || b.hp <= 0) continue;
     const d = (b.cx - u.x) ** 2 + (b.cy - u.y) ** 2;
     if (d >= bestD || freeStand(w, b) < 0) continue;
     best = b;
@@ -75,6 +75,8 @@ function advance(u: Unit, factor = 1): void {
 
 function takeOff(u: Unit): void {
   u.landed = false;
+  // Un drone kamikaze ne reviendra pas : sa place se libère aussitôt.
+  if (u.def.flight!.oneWay) u.home = 0;
   u.homing = false;
   u.pass = 0;
 }
@@ -105,7 +107,7 @@ function parked(w: World, u: Unit): void {
     else nextOrder(w, u);
     return;
   }
-  if (u.hold || u.def.weapon!.hits === 'ground' || (w.tick + u.id) % 10 !== 0) return;
+  if (u.hold || !u.def.weapon || u.def.weapon.hits === 'ground' || (w.tick + u.id) % 10 !== 0) return;
   const raider = nearestRaider(w, u, b);
   if (raider) {
     u.target = raider.id;
@@ -118,7 +120,7 @@ function nearestRaider(w: World, u: Unit, b: Building): Unit | null {
   let best: Unit | null = null;
   let bestD = SCRAMBLE_RANGE * SCRAMBLE_RANGE;
   w.grid.query(w.units, b.cx, b.cy, SCRAMBLE_RANGE, (e, d2) => {
-    if (!e.def.flight || e.landed || e.hp <= 0 || d2 >= bestD || !w.isEnemy(u.owner, e.owner) || !canSee(w, u.owner, e)) return;
+    if (!e.def.flight || e.def.armor === 'drone' || e.landed || e.hp <= 0 || d2 >= bestD || !w.isEnemy(u.owner, e.owner) || !canSee(w, u.owner, e)) return;
     best = e;
     bestD = d2;
   });
@@ -126,7 +128,7 @@ function nearestRaider(w: World, u: Unit, b: Building): Unit | null {
 }
 
 function strikeable(w: World, u: Unit, e: Entity | null): e is Entity {
-  if (!e || e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canHit(u.def.weapon!, e)) return false;
+  if (!e || e.hp <= 0 || !u.def.weapon || !w.isEnemy(u.owner, e.owner) || !canHit(u.def.weapon, e)) return false;
   // Un bâtiment repéré reste où il est, une unité doit rester en vue.
   return !e.isUnit || canSee(w, u.owner, e);
 }
@@ -146,7 +148,11 @@ function strike(w: World, u: Unit, e: Entity): void {
     // Combat tournoyant : virages plus serrés, et on ralentit pour rester dans son sillage.
     turnTo(u, tx, ty, f.turn * 1.4);
     if (d < 3 && u.dx * prey.dx + u.dy * prey.dy > 0.2) speed = Math.min(1, (prey.def.speed / u.def.speed) * (d < 1.6 ? 0.8 : 1));
-  } else if (u.pass > 0) u.pass--;
+  } else if (u.pass > 0) {
+    u.pass--;
+    // Un missile se tire de loin : inutile de survoler la défense.
+    if (wp.guided) turnTo(u, u.x - dx, u.y - dy, f.turn);
+  } else if (wp.guided && d < wp.range * 0.55) u.pass = 34;
   else if (d < 1.1) u.pass = wp.type === 'bomb' ? 18 : 12;
   else {
     // En route, chacun garde sa place dans la formation.
@@ -189,6 +195,10 @@ export function updatePlane(w: World, u: Unit): void {
     return;
   }
   const f = u.def.flight!;
+  if (f.oneWay) {
+    updateKamikaze(w, u);
+    return;
+  }
   if (--u.fuel <= 0) {
     u.hp = 0;
     return;
@@ -224,13 +234,55 @@ export function updatePlane(w: World, u: Unit): void {
   advance(u);
 }
 
+/** Rayon où un drone kamikaze cherche une autre proie si la sienne disparaît. */
+const RETARGET = 8;
+
+/** Aller simple : foncer sur la cible, ou rôder autour du point en attendant d'en trouver une. */
+function updateKamikaze(w: World, u: Unit): void {
+  const f = u.def.flight!;
+  if (--u.fuel <= 0) {
+    u.spent = u.def.auto === true;
+    u.hp = 0;
+    return;
+  }
+  const o = u.orders[0];
+  let e: Entity | null = o?.k === 'attack' ? w.getEntity(o.target) : u.target ? w.getEntity(u.target) : null;
+  if (!strikeable(w, u, e)) {
+    e = null;
+    u.target = 0;
+    if (o && o.k !== 'move') u.orders.shift();
+    const near = o?.k !== 'move' || (o.x - u.x) ** 2 + (o.y - u.y) ** 2 < 100;
+    if (near && (w.tick + u.id) % ACQUIRE_PERIOD === 0) e = findTarget(w, u.owner, u.x, u.y, u.def.weapon!, RETARGET);
+    if (e) u.target = e.id;
+  }
+  const speed = u.fiber ? FIBER_SPEED : 1;
+  if (e) {
+    const tx = e.isUnit ? e.x : e.cx;
+    const ty = e.isUnit ? e.y : e.cy;
+    if (distToEntity(u, e) < 0.25) {
+      // Sans signal satellite, il tombe à côté.
+      const drift = u.def.gps && w.jammed(u) ? JAM_DRIFT : 0;
+      detonate(w, u, u.x + w.rng.range(-drift, drift), u.y + w.rng.range(-drift, drift));
+      return;
+    }
+    // Virage plus serré tout près, sinon il tournerait autour de sa cible.
+    const near = (tx - u.x) ** 2 + (ty - u.y) ** 2 < 9;
+    turnTo(u, tx, ty, f.turn * (near ? 4 : 1));
+  } else if (o?.k === 'move' && (o.x - u.x) ** 2 + (o.y - u.y) ** 2 > 16) {
+    turnTo(u, o.x, o.y, f.turn);
+  } else {
+    turnTo(u, u.x - u.dy, u.y + u.dx, f.turn * 0.6);
+  }
+  advance(u, speed);
+}
+
 function patrol(w: World, u: Unit, x: number, y: number): void {
   const f = u.def.flight!;
   const away = Math.sqrt((x - u.x) ** 2 + (y - u.y) ** 2);
   let e = u.target ? w.getEntity(u.target) : null;
   if (!strikeable(w, u, e) || away > PATROL_LEASH) e = null;
-  if (!e && away < PATROL_LEASH && (w.tick + u.id) % ACQUIRE_PERIOD === 0) {
-    e = findTarget(w, u.owner, u.x, u.y, u.def.weapon!, PATROL_SIGHT);
+  if (!e && u.def.weapon && away < PATROL_LEASH && (w.tick + u.id) % ACQUIRE_PERIOD === 0) {
+    e = findTarget(w, u.owner, u.x, u.y, u.def.weapon, PATROL_SIGHT);
   }
   u.target = e ? e.id : 0;
   if (e) return strike(w, u, e);
