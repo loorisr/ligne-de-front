@@ -6,11 +6,10 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
-| 2 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
-| 3 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+| 1 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
+| 2 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
 
-Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter et les satellites, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites et les leurres, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -34,7 +33,6 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 
 **Déjà dans le jeu** : trois satellites au choix, passages visibles par tous, tirs antisatellites. Ce qui peut s'y ajouter :
 
-- **Leurres** : tromper la photographie avec de faux chars et de fausses batteries.
 - **Débris** : trop de satellites abattus rendent l'orbite dangereuse pour tout le monde.
 - **Partage** : en diplomatie, vendre ses photographies à un autre camp.
 
@@ -64,8 +62,8 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 
 - **Transport de troupes** : fait, avec les blindés et les hélicoptères. À voir ensuite : évacuer les blessés vers l'hôpital, tirer depuis le véhicule, parachutistes, canon accroché sous l'hélicoptère.
 - **Munitions d'artillerie** : des obus comptés, livrés par camion comme le carburant.
-- **Leurres** : faux chars et fausses batteries qui attirent drones et missiles.
-- **Nuit et météo** : vue réduite sans vision thermique, avions cloués au sol par l'orage, boue qui ralentit les roues.
+- **Leurres** : faits, avec le faux char et la fausse batterie. À voir ensuite : faux aérodrome, drones-appâts qui vident les batteries de missiles, fusées éclairantes des hélicoptères contre les missiles.
+- **Nuit et météo**, écartées pour l'instant : vue réduite sans vision thermique, avions cloués au sol par l'orage, boue qui ralentit les roues.
 - **Génie** : ponts, déminage par véhicule, abris profonds.
 - **Drones navals** et **robots de ravitaillement**.
 - **Moral** : une unité encerclée ou écrasée d'obus recule ou se rend.

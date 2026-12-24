@@ -63,11 +63,11 @@ describe('Guerre froide et Guerre de précision', () => {
       expect(hq(w).research).toBe(0);
     }
     expect(trainable('barracks', 3)).toEqual(['assault', 'gpmg', 'rpg', 'manpads', 'spy']);
-    expect(trainable('arsenal', 3)).toEqual(['apc', 'tank60', 'rockets', 'aav', 'truck']);
+    expect(trainable('arsenal', 3)).toEqual(['apc', 'tank60', 'rockets', 'aav', 'truck', 'dummy']);
     expect(trainable('airfield', 3)).toEqual(['mig', 'striker']);
     expect(trainable('heliport', 3)).toEqual(['heli', 'lifter']);
     expect(trainable('barracks', 4)).toEqual(['ranger', 'gpmg', 'atgm', 'manpads', 'sniper', 'spy']);
-    expect(trainable('arsenal', 4)).toEqual(['ifv', 'tank90', 'rockets', 'spg', 'aav', 'truck']);
+    expect(trainable('arsenal', 4)).toEqual(['ifv', 'tank90', 'rockets', 'spg', 'aav', 'truck', 'dummy']);
     expect(trainable('airfield', 4)).toEqual(['jet', 'stealth']);
     expect(trainable('heliport', 4)).toEqual(['gunship', 'lifter']);
   });
@@ -311,5 +311,23 @@ describe('supprimer une unité', () => {
     w.step([as(0, { t: 'disband', units: [planes[1].id] })]);
     w.step([as(0, { t: 'train', building: field.id, kind: 'bomber' })]);
     expect(field.queue.length).toBe(1);
+  });
+});
+
+describe('missiles sol-air', () => {
+  it('ne visent jamais un bâtiment', () => {
+    const w = arena(7, [4, 4]);
+    built(w, 0, 'powerplant', 20, 24);
+    built(w, 0, 'sam', 30, 30);
+    put(w, 0, 'manpads', 36, 32);
+    const depot = built(w, 1, 'depot', 38, 30);
+    let shots = 0;
+    for (let i = 0; i < sec(12); i++) {
+      for (const p of w.players) p.vis.fill(2);
+      w.step();
+      shots += w.events.filter((e) => e.t === 'missile').length;
+    }
+    expect(shots).toBe(0);
+    expect(depot.hp).toBe(depot.def.hp);
   });
 });

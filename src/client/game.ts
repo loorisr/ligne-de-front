@@ -33,22 +33,19 @@ const BUILD_SLOTS: BuildingKind[] = [
   'hospital', 'airfield', 'radar', 'hq',
   'trench', 'wire', 'pillbox', 'flaktower',
 ];
-/** Seconde page, dès que la partie dépasse la Grande Guerre. */
-const MODERN_SLOTS: BuildingKind[] = [
-  'powerplant', 'refinery', 'flaktower', 'heliport',
-  'sam', 'mines', 'satellite', 'silo',
-  'jamtower', 'dronepad', 'datacenter',
-];
+/** Pages suivantes, dès que la partie dépasse la Grande Guerre. */
+const POWER_SLOTS: BuildingKind[] = ['powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter'];
+const GUARD_SLOTS: BuildingKind[] = ['flaktower', 'sam', 'mines', 'dummysam', 'jamtower'];
 /** Ce que chaque âge apporte : chantiers annoncés à l'arrivée, puis résumé du bouton. */
 const AGE_NEWS: Record<number, string> = {
-  2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie et l'aérodrome. Les véhicules ont désormais besoin de carburant",
-  3: "les sapeurs peuvent bâtir l'héliport, la batterie de missiles et des champs de mines",
+  2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie et l'aérodrome. Les véhicules ont désormais besoin de carburant. L'arsenal fabrique de faux chars",
+  3: "les sapeurs peuvent bâtir l'héliport, la batterie de missiles, de fausses batteries et des champs de mines",
   4: 'les sapeurs peuvent bâtir la station satellite et la rampe de missiles de croisière',
   5: 'les sapeurs peuvent bâtir la base de drones, la station de brouillage et le datacenter',
 };
 const AGE_GAINS: Record<number, string> = {
-  2: 'nouveaux blindés, avions, radar, défense antiaérienne, raffinerie, centrale électrique, camions-citernes',
-  3: 'hélicoptères, avions à réaction, lance-roquettes multiples, missiles sol-air, mines',
+  2: 'nouveaux blindés, avions, radar, défense antiaérienne, raffinerie, centrale électrique, camions-citernes, faux chars',
+  3: 'hélicoptères, avions à réaction, lance-roquettes multiples, missiles sol-air, mines, fausses batteries',
   4: "avion furtif, hélicoptère d'attaque, satellites, missiles de croisière, tireur d'élite",
   5: 'drones et leurs pilotes, brouillage, robots, datacenter et cyberattaques',
 };
@@ -58,6 +55,11 @@ const STAND_NOUNS: Partial<Record<BuildingKind, [string, string, string]>> = {
   heliport: ['Héliport plein', 'hélicoptères', 'héliport'],
 };
 const SPEEDS = [1, 1.5, 2, 3];
+/** Noms de bâtiments en une phrase. */
+const listing = (kinds: BuildingKind[]): string => {
+  const text = kinds.map((k) => BUILDINGS[k].name.toLowerCase()).join(', ');
+  return `${text[0].toUpperCase()}${text.slice(1)}.`;
+};
 const AUTOSAVE_MS = 90_000;
 
 const NOTICES: Record<NoticeCode, string> = {
@@ -83,6 +85,11 @@ const NOTICES: Record<NoticeCode, string> = {
   spySeen: 'Notre espion est démasqué : éloigne-le vite',
   spyFound: 'Espion ennemi démasqué',
   spyReady: 'Espion en place : sabote, vole ou écoute',
+  decoyLimit: 'Assez de leurres de cette sorte',
+  decoyFound: "Leurre ennemi reconnu : ce n'est qu'une maquette",
+  decoySeen: "L'ennemi a reconnu un de nos leurres",
+  decoyFooled: "C'était un leurre : tirs gâchés",
+  decoyLost: "Leurre détruit : l'ennemi a gâché ses tirs",
   accord: "On ne s'en prend pas à un allié",
   noCarrier: "Aucun transport à portée : forme un blindé à l'arsenal ou un hélicoptère à l'héliport",
   noRider: 'Aucun soldat à pied à proximité',
@@ -634,11 +641,11 @@ export class Game {
     if (x !== undefined && y !== undefined) {
       this.lastAlert = { x, y, tick: this.tick };
       if (alarm) this.minimap.alert(x, y);
-      if (code === 'built' || code === 'spyReady') this.minimap.alert(x, y, '#fff6dd');
+      if (code === 'built' || code === 'spyReady' || code === 'decoyFound' || code === 'decoyLost') this.minimap.alert(x, y, '#fff6dd');
       if (code === 'dryTank' || code === 'noPower') this.minimap.alert(x, y, '#f0c65a');
     }
     if (code === 'hacked') this.audio.play('static');
-    this.audio.play(alarm ? 'alert' : code === 'built' || code === 'spyReady' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
+    this.audio.play(alarm ? 'alert' : code === 'built' || code === 'spyReady' || code === 'decoyFound' || code === 'decoyLost' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
   }
 
   // ------------------------------------------------------------------ sélection
@@ -715,6 +722,8 @@ export class Game {
     if (found.some((u) => !UNITS[u.kind].flight)) found = found.filter((u) => !UNITS[u.kind].flight);
     // Un espion ne part pas à l'assaut avec les autres.
     if (found.some((u) => u.kind !== 'spy')) found = found.filter((u) => u.kind !== 'spy');
+    // Un leurre reste où on l'a posé.
+    if (found.some((u) => !UNITS[u.kind].mask)) found = found.filter((u) => !UNITS[u.kind].mask);
     const ids = found.map((u) => u.id);
     this.select(add ? [...new Set([...this.commandable().map((u) => u.id), ...ids])] : ids);
     if (ids.length > 0) this.audio.play('click');
@@ -729,7 +738,7 @@ export class Game {
   }
 
   selectArmy(): void {
-    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].flight).map((u) => u.id));
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].mask && !UNITS[u.kind].flight).map((u) => u.id));
   }
 
   /** Tous les appareils, ou seulement certains modèles. Les FPV en vol restent à leurs pilotes. */
@@ -1081,12 +1090,11 @@ export class Game {
     if (units.length > 0) {
       const ids = units.map((u) => u.id);
       if (units.every((u) => u.kind === 'worker')) {
-        // La douzième case ouvre une seconde page : les autres gardent leur touche.
-        const paged = this.maxAge >= 2;
-        const slots = !paged ? BUILD_SLOTS : this.page === 0 ? BUILD_SLOTS.slice(0, 11) : MODERN_SLOTS;
-        slots.forEach((kind, slot) => {
+        // La douzième case tourne les pages : les autres gardent leur touche.
+        const pages = this.buildPages();
+        this.page %= pages.length;
+        pages[this.page].slots.forEach((kind, slot) => {
           const d = BUILDINGS[kind];
-          if (d.age > this.maxAge) return;
           const early = d.age > this.age ? `Il faut d'abord entrer dans la ${AGES[d.age - 1].name} (quartier général)` : undefined;
           const locked = early ?? (d.requires && !this.has(d.requires) ? `Il faut d'abord : ${BUILDINGS[d.requires].name.toLowerCase()}` : undefined);
           list.push({
@@ -1104,15 +1112,17 @@ export class Game {
             },
           });
         });
-        if (!paged) list.push(this.stopButton(11, ids));
+        if (pages.length === 1) list.push(this.stopButton(11, ids));
         else {
+          const last = this.page === pages.length - 1;
+          const next = pages[last ? 0 : this.page + 1];
           list.push({
             slot: 11,
-            title: this.page === 0 ? (this.maxAge >= 3 ? 'Énergie et bâtiments modernes' : 'Énergie et défense antiaérienne') : 'Premiers bâtiments',
-            desc: this.page === 0 ? this.modernList() : 'Revient à la première page.',
-            icon: this.page === 0 ? ICONS.next : ICONS.back,
+            title: next.title,
+            desc: last ? 'Revient à la première page.' : listing(next.slots),
+            icon: last ? ICONS.back : ICONS.next,
             run: () => {
-              this.page = 1 - this.page;
+              this.page = last ? 0 : this.page + 1;
               this.audio.play('click');
               this.refreshCommands();
             },
@@ -1154,6 +1164,7 @@ export class Game {
         return list;
       }
       if (this.spyOnly()) return this.spyButtons(units, ids);
+      if (units.every((u) => UNITS[u.kind].mask)) return [this.stopButton(1, ids)];
       const trucks = units.every((u) => UNITS[u.kind].tanker);
       if (!trucks) list.push({
         slot: 0,
@@ -1521,11 +1532,13 @@ export class Game {
     this.audio.play('order');
   }
 
-  /** Noms des bâtiments de la seconde page accessibles dans cette partie. */
-  private modernList(): string {
-    const names = MODERN_SLOTS.filter((k) => BUILDINGS[k].age <= this.maxAge).map((k) => BUILDINGS[k].name.toLowerCase());
-    const text = names.join(', ');
-    return `${text[0].toUpperCase()}${text.slice(1)}.`;
+  /** Pages de construction utiles dans cette partie. */
+  private buildPages(): { title: string; slots: BuildingKind[] }[] {
+    const open = (list: BuildingKind[]): BuildingKind[] => list.filter((k) => BUILDINGS[k].age <= this.maxAge);
+    if (this.maxAge < 2) return [{ title: 'Bâtiments', slots: open(BUILD_SLOTS) }];
+    const first = { title: 'Premiers bâtiments', slots: BUILD_SLOTS.slice(0, 11) };
+    if (this.maxAge < 3) return [first, { title: 'Énergie et défense antiaérienne', slots: open([...POWER_SLOTS, ...GUARD_SLOTS]) }];
+    return [first, { title: 'Énergie et technologie', slots: open(POWER_SLOTS) }, { title: 'Défenses et leurres', slots: open(GUARD_SLOTS) }];
   }
 
   /** Sans sélection : retrouver ses troupes d'un geste, utile surtout au doigt. */
@@ -1538,6 +1551,7 @@ export class Game {
       if (u.owner !== this.viewer || u.kind === 'worker' || UNITS[u.kind].auto) continue;
       if (UNITS[u.kind].flight) air = true;
       else if (UNITS[u.kind].spy) spy = true;
+      else if (UNITS[u.kind].mask) continue;
       else army = true;
     }
     const list: CommandButton[] = [{ slot: 0, title: 'Quartier général', desc: 'Le choisit et centre la vue sur lui (touche H).', image: this.hud.portrait('hq'), run: () => this.gotoHq() }];
@@ -1656,7 +1670,7 @@ export class Game {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
       else if (UNITS[u.kind].tanker) p.trucks++;
-      else if (UNITS[u.kind].spy) continue;
+      else if (UNITS[u.kind].spy || UNITS[u.kind].mask) continue;
       else if (!UNITS[u.kind].auto) p.army++;
       if (u.kind === 'operator') p.pilots++;
       if (u.kind === 'jammer') p.jammer = true;

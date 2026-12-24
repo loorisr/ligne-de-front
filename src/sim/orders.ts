@@ -19,6 +19,7 @@ import { doInfiltrate, updateInside } from './spy';
 import { dismount, doBoard, doTransport, riding } from './transport';
 import { idleTruck, pump } from './supply';
 import { yieldFactor } from './tech';
+import { exposed } from './decoy';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -118,7 +119,7 @@ function autoTarget(w: World, u: Unit, range: number): Entity | null {
   const wp = u.def.weapon;
   if (!wp) return null;
   let e = u.target ? w.getEntity(u.target) : null;
-  if (e && (e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canHit(wp, e) || !canSee(w, u.owner, e))) e = null;
+  if (e && (e.hp <= 0 || !w.isEnemy(u.owner, e.owner) || !canHit(wp, e) || !canSee(w, u.owner, e) || (wp.launch && exposed(u.owner, e)))) e = null;
   if (e && distance(u, e) > range + 0.5) e = null;
   if ((w.tick + u.id) % ACQUIRE_PERIOD === 0 && (!e || wp.alert || (w.tick + u.id) % (ACQUIRE_PERIOD * 4) === 0)) {
     e = findTarget(w, u.owner, u.x, u.y, wp, range) ?? e;

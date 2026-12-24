@@ -11,6 +11,7 @@ import { OVERLAY_TRENCH } from '../sim/map';
 import { canPlace } from '../sim/orders';
 import { Rng } from '../sim/rng';
 import type { Command, Difficulty, EntityId, GameConfig, PlayerId } from '../sim/types';
+import { exposed, facadeOf, guiseOf } from '../sim/decoy';
 import { canSee, EXPLORED, VISIBLE } from '../sim/visibility';
 import type { World } from '../sim/world';
 import { Diplomat } from './diplomat';
@@ -72,6 +73,9 @@ interface Level {
   data: boolean;
   /** Abat les satellites ennemis. */
   asat: boolean;
+  /** Faux chars devant la ligne de défense, et fausses batteries. */
+  decoys: number;
+  fakes: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -113,6 +117,8 @@ export const LEVELS: Record<Difficulty, Level> = {
     stations: 1,
     data: false,
     asat: false,
+    decoys: 0,
+    fakes: 0,
   },
   normal: {
     period: 24,
@@ -152,6 +158,8 @@ export const LEVELS: Record<Difficulty, Level> = {
     stations: 1,
     data: true,
     asat: true,
+    decoys: 2,
+    fakes: 1,
   },
   hard: {
     period: 12,
@@ -191,6 +199,8 @@ export const LEVELS: Record<Difficulty, Level> = {
     stations: 2,
     data: true,
     asat: true,
+    decoys: 5,
+    fakes: 1,
   },
 };
 
@@ -313,6 +323,12 @@ export class AiBrain {
   private raidTick = -9999;
   /** Dernier changement de satellite. */
   private orbitTick = 0;
+  /** Leurres : faux chars en service, dernières commandes. */
+  private dummies = 0;
+  /** Dernier tic où l'acier suffisait pour former un soldat. */
+  private fundedAt = 0;
+  private dummyTick = 0;
+  private fakeTick = 0;
 
   constructor(
     readonly player: PlayerId,
@@ -333,7 +349,7 @@ export class AiBrain {
     const out: Command[] = [];
     const mine = w.units.filter((u) => u.owner === this.player);
     const workers = mine.filter((u) => u.kind === 'worker');
-    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy);
+    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy && !u.def.mask);
     const spies = mine.filter((u) => u.def.spy);
     const planes = mine.filter((u) => u.def.flight && !u.def.auto);
     if (w.players[this.player].age !== this.age) {
@@ -346,6 +362,7 @@ export class AiBrain {
     let saving = this.economy(w, workers, bases, out);
     saving += this.study(w, workers, army, bases, saving, out);
     this.recruit(w, workers, army, planes, spies, bases, saving, out);
+    if (this.age > 1 && this.level.decoys > 0) this.deceive(w, mine.filter((u) => u.def.mask), out);
     this.command(w, army, bases, out);
     if (planes.length > 0) this.fly(w, planes, bases, out);
     this.airborne(w, army, planes, out);
@@ -359,7 +376,10 @@ export class AiBrain {
   /** Mémorise les bâtiments vus, oublie ceux dont la destruction est constatée. */
   private scout(w: World): void {
     for (const b of w.solid) {
-      if (w.isEnemy(this.player, b.owner) && canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner, kind: b.kind });
+      if (!w.isEnemy(this.player, b.owner)) continue;
+      // Comme un joueur, il croit ce qu'il voit : un leurre compte tant qu'il n'est pas reconnu.
+      if (exposed(this.player, b)) this.known.delete(b.id);
+      else if (canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner, kind: facadeOf(w, this.player, b) });
     }
     if (w.maxAge > 1) {
       for (const u of w.units) {
@@ -390,7 +410,7 @@ export class AiBrain {
     // Chantiers abandonnés et réparations.
     for (const b of w.buildings) {
       if (b.owner !== this.player) continue;
-      const damaged = b.done && !b.def.passable && (b.hp < b.def.hp * 0.75 || b.sabotage > sec(4));
+      const damaged = b.done && !b.def.passable && !b.def.mask && (b.hp < b.def.hp * 0.75 || b.sabotage > sec(4));
       if (b.done && !damaged) continue;
       if (workers.some((u) => u.orders.some((o) => o.k === 'build' && o.building === b.id))) continue;
       const u = this.closest(free, b.cx, b.cy, 40);
@@ -479,6 +499,8 @@ export class AiBrain {
       const wip = bases.reduce((n, b) => n + (b.done || b.def.boost !== undefined ? 0 : (b.def.draw ?? 0)), 0);
       if (p.load + wip + next > p.power && (next > 0 || bases.some((b) => b.done && !lit(b)))) plan.unshift('powerplant');
     }
+    // Rien d'urgent, et de l'acier d'avance : une fausse batterie devant la base.
+    if (p.age >= 3 && this.dugIn && count('dummysam') < this.level.fakes && plan.every((k) => k !== 'sam') && p.steel > 550 && workers.length >= 14 && w.tick - this.lastDefend > sec(30) && w.tick - this.fakeTick > sec(150)) plan.unshift('dummysam');
     if (building >= 2 || plan.length === 0) return 0;
     const kind = plan[0];
     const def = BUILDINGS[kind];
@@ -488,6 +510,7 @@ export class AiBrain {
       return def.cost.steel;
     }
     this.expandTo = null;
+    if (kind === 'dummysam') this.fakeTick = w.tick;
     const spot = this.place(w, kind, home, bases);
     if (!spot) {
       this.explore(w, free, out);
@@ -580,11 +603,18 @@ export class AiBrain {
       const f = this.frontPoint(w, home);
       cx = f.x + this.rng.range(-6, 6);
       cy = f.y + this.rng.range(-6, 6);
+    } else if (kind === 'dummysam') {
+      // Sur un flanc, entre la ligne de défense et la base.
+      const f = this.frontPoint(w, home);
+      const side = this.rng.float() < 0.5 ? 0.5 : -0.5;
+      cx = home.cx + (f.x - home.cx) * 0.8 - (f.y - home.cy) * side;
+      cy = home.cy + (f.y - home.cy) * 0.8 + (f.x - home.cx) * side;
     }
     const toC = map.size / 2;
     let best: [number, number] | null = null;
     let bestS = Infinity;
-    const R = kind === 'depot' ? 6 : kind === 'pillbox' ? 6 : 16;
+    const ahead = kind === 'pillbox' || kind === 'dummysam';
+    const R = kind === 'depot' || ahead ? 6 : 16;
     for (let ty = Math.floor(cy) - R; ty <= cy + R; ty++) {
       for (let tx = Math.floor(cx) - R; tx <= cx + R; tx++) {
         if (!canPlace(w, this.player, kind, tx, ty)) continue;
@@ -592,7 +622,7 @@ export class AiBrain {
         const mx = tx + def.w / 2;
         const my = ty + def.h / 2;
         const d = Math.sqrt((mx - cx) ** 2 + (my - cy) ** 2);
-        if (kind !== 'depot' && kind !== 'pillbox') {
+        if (kind !== 'depot' && !ahead) {
           if (d < 6) continue;
           // Ne pas gêner la récolte.
           if (map.steel.some((n) => n.amount > 0 && distToRect(n.x + 0.5, n.y + 0.5, tx, ty, def.w, def.h) < 3)) continue;
@@ -659,6 +689,24 @@ export class AiBrain {
     if (crew.length === 0) return;
     out.push({ t: 'build', units: crew, kind: 'trench', tiles: line(1, 4) });
     out.push({ t: 'build', units: crew, kind: w.players[this.player].age >= 3 ? 'mines' : 'wire', tiles: line(5, 4), queue: true });
+  }
+
+  /** Faux chars : en ordre lâche devant la ligne de défense, là où l'ennemi les voit en premier. */
+  private deceive(w: World, dummies: Unit[], out: Command[]): void {
+    this.dummies = dummies.length;
+    const home = w.solid.find((b) => b.owner === this.player && b.kind === 'hq') ?? w.solid.find((b) => b.owner === this.player);
+    if (!home) return;
+    const f = this.frontPoint(w, home);
+    const d = Math.sqrt((f.x - home.cx) ** 2 + (f.y - home.cy) ** 2) || 1;
+    const dx = (f.x - home.cx) / d;
+    const dy = (f.y - home.cy) / d;
+    dummies.forEach((u, i) => {
+      if (u.orders.length > 0) return;
+      const side = (i % 2 === 0 ? 1 : -1) * Math.ceil(i / 2) * 3.4;
+      const ahead = 4.5 + (i % 3) * 1.3;
+      const spot = w.map.nearestFree(f.x + dx * ahead - dy * side, f.y + dy * ahead + dx * side);
+      if (spot && (spot[0] + 0.5 - u.x) ** 2 + (spot[1] + 0.5 - u.y) ** 2 > 6) out.push({ t: 'move', units: [u.id], x: spot[0] + 0.5, y: spot[1] + 0.5 });
+    });
   }
 
   /** Améliorations : la plus rentable d'abord, selon l'armée du moment. Renvoie l'acier à mettre de côté. */
@@ -737,7 +785,7 @@ export class AiBrain {
     }
 
     const has = (k: UnitKind): number => army.filter((u) => u.kind === k).length + queued(k);
-    const armor = w.units.some((u) => u.def.armor === 'vehicle' && w.isEnemy(this.player, u.owner) && canSee(w, this.player, u));
+    const armor = w.units.some((u) => u.def.armor === 'vehicle' && w.isEnemy(this.player, u.owner) && canSee(w, this.player, u) && !exposed(this.player, u));
     const home = hq ?? bases[0];
     const modern = p.age > 1;
     const roles = ROLES[p.age];
@@ -785,6 +833,9 @@ export class AiBrain {
       } else if (b.kind === 'barracks' && army.length >= this.level.firstWave && spies.length + queued('spy') < this.level.spies && w.tick > this.level.peace + sec(150) && w.tick - this.spyLost > sec(100) && order(b, 'spy', reserve)) {
         continue;
       } else if (b.kind === 'arsenal' && modern && has('truck') < trucks && order(b, 'truck', 0)) {
+        continue;
+      } else if (b.kind === 'arsenal' && modern && army.length >= 8 && w.tick - this.dummyTick > sec(25) && this.dummies + queued('dummy') < this.level.decoys && b.queue.length === 0 && order(b, 'dummy', reserve + 320)) {
+        this.dummyTick = w.tick;
         continue;
       } else if (roles && b.kind === 'barracks') {
         if (foot > 30 && machines < foot * 0.7) continue;
@@ -847,6 +898,7 @@ export class AiBrain {
     const home = bases.find((b) => b.kind === 'hq') ?? bases[0];
     if (!home) return;
     const front = this.frontPoint(w, home);
+    if (w.players[this.player].steel >= 80) this.fundedAt = w.tick;
     const dip = this.diplomat;
     if (dip && dip.foe === null && this.phase !== 'gather') {
       // Plus personne à combattre pour l'instant : retour à la base.
@@ -863,9 +915,9 @@ export class AiBrain {
     let threat: Unit | null = null;
     let threats = 0;
     for (const u of w.units) {
-      if (u.def.flight || u.def.spy || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      if (u.def.flight || u.def.spy || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u) || exposed(this.player, u)) continue;
       if (!bases.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 11)) continue;
-      threats += u.def.pop;
+      threats += UNITS[guiseOf(w, this.player, u)].pop;
       if (!threat || u.kind !== 'worker') threat = u;
     }
     if (threat && w.tick - this.lastDefend > sec(3)) {
@@ -892,6 +944,8 @@ export class AiBrain {
       // À effectif plein, attendre davantage ne sert plus à rien.
       const me = w.players[this.player];
       const crowded = me.pop >= MAX_POP - 6;
+      // Plus d'acier, plus de renforts : autant jouer son va-tout que d'attendre indéfiniment.
+      const broke = w.tick - this.fundedAt > sec(100) && w.tick > this.level.peace;
       // En 1914, un assaut précoce de fusiliers peut réussir. Face aux mitrailleuses de 1936, non.
       const early = me.age === 1 && w.tick < this.level.arsenalAt + sec(90);
       // Face aux drones et aux blindés modernes, l'infanterie seule se fait décimer.
@@ -899,11 +953,11 @@ export class AiBrain {
       if (dip) {
         // Un allié a désigné une cible : partir sans attendre la vague complète.
         const eager = dip.strike !== null && size >= Math.max(6, Math.min(this.wave, this.level.maxWave) * 0.55);
-        const full = ready && w.tick > this.level.peace && size >= Math.min(this.wave, this.level.maxWave);
+        const full = (ready && w.tick > this.level.peace && size >= Math.min(this.wave, this.level.maxWave)) || (broke && size >= 3);
         if (!threat && !aid && dip.foe !== null && (eager || full)) this.launch(w, reserve, front, out);
         return;
       }
-      if (!threat && ready && w.tick > this.level.peace && size >= Math.min(this.wave, this.level.maxWave)) {
+      if (!threat && ((ready && w.tick > this.level.peace && size >= Math.min(this.wave, this.level.maxWave)) || (broke && size >= 3))) {
         this.launch(w, reserve, front, out);
       }
       return;
@@ -951,9 +1005,9 @@ export class AiBrain {
       if (friends.length === 0 || reserve.length < 4) return false;
       let pop = 0;
       for (const u of w.units) {
-        if (u.kind === 'worker' || u.def.flight || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+        if (u.kind === 'worker' || u.def.flight || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u) || exposed(this.player, u)) continue;
         if (!friends.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 9)) continue;
-        pop += u.def.pop;
+        pop += UNITS[guiseOf(w, this.player, u)].pop;
         spot ??= u;
       }
       if (pop < 4 || !spot) return false;
@@ -1220,7 +1274,7 @@ export class AiBrain {
   /** Engin ennemi qui menace la base. */
   private menace(w: World, bases: Building[]): Unit | null {
     for (const u of w.units) {
-      if ((u.def.armor !== 'vehicle' && u.def.armor !== 'gun' && u.def.armor !== 'light') || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      if ((u.def.armor !== 'vehicle' && u.def.armor !== 'gun' && u.def.armor !== 'light') || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u) || exposed(this.player, u)) continue;
       if (bases.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 13)) return u;
     }
     return null;

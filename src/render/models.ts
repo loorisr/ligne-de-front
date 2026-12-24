@@ -1,6 +1,7 @@
 import type { BufferGeometry } from 'three';
 import type { BuildingKind, UnitKind } from '../sim/data';
 import { ModelBuilder, PART } from './builder';
+import { decoyBuildings, decoyUnits } from './decoys';
 import { energyBuildings, energyUnits } from './energy';
 import { coldBuildings, coldUnits } from './models34';
 import {
@@ -42,6 +43,7 @@ export type SolidKind = Exclude<BuildingKind, 'trench' | 'wire' | 'mines'>;
 const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
   ...coldUnits,
   ...energyUnits,
+  ...decoyUnits,
   worker(b) {
     soldier(b, 0, 0, { hat: 'cap' });
     const pivot: [number, number, number] = [0.05, 0.55, -0.16];
@@ -824,6 +826,7 @@ const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
 const buildingBuilders: Record<SolidKind, (b: ModelBuilder) => void> = {
   ...coldBuildings,
   ...energyBuildings,
+  ...decoyBuildings,
   hq(b) {
     b.box(3.7, 0.7, 3.7, 0, -0.62, 0, '#8d8063');
     // Mairie réquisitionnée : corps central, deux ailes, beffroi.

@@ -59,6 +59,7 @@ import type {
   SimEvent,
 } from './types';
 import { updateVisibility } from './visibility';
+import { burst, decoyCap, decoysOf } from './decoy';
 import { AiBrain } from '../ai/ai';
 
 export interface PlayerStats {
@@ -700,6 +701,7 @@ export class World {
       this.notice(p.id, 'needBuilding', undefined, undefined, def.requires);
       return;
     }
+    if (def.mask && decoysOf(this, p.id, cmd.kind) >= decoyCap(cmd.kind)) return this.notice(p.id, 'decoyLimit');
     const sites: Building[] = [];
     for (const [tx, ty] of cmd.tiles.slice(0, def.line ? 60 : 1)) {
       if (!Number.isInteger(tx) || !Number.isInteger(ty) || !canPlace(this, p.id, cmd.kind, tx, ty)) {
@@ -815,6 +817,7 @@ export class World {
       const coming = this.solid.reduce((n, x) => n + (x.owner === p.id ? x.queue.filter((q) => UNITS[q.kind].spy).length : 0), 0);
       if (have + coming >= SPY_MAX) return this.notice(p.id, 'spyLimit');
     }
+    if (def.mask && decoysOf(this, p.id, kind) >= decoyCap(kind)) return this.notice(p.id, 'decoyLimit');
     if (p.pop + def.pop > MAX_POP) return this.notice(p.id, 'popCap');
     const lack = this.canAfford(p, def.cost);
     if (lack) return this.notice(p.id, lack);
@@ -1050,11 +1053,13 @@ export class World {
 
   damageBuilding(b: Building, amount: number, by: PlayerId): void {
     if (b.hp <= 0) return;
-    if (!b.def.passable) amount *= armorFactor(this.players[b.owner], 'building');
+    if (!b.def.passable && !b.def.mask) amount *= armorFactor(this.players[b.owner], 'building');
     b.hp -= amount;
     this.players[b.owner].hurt[by] += amount;
     if (!b.def.passable) this.noteAttack(b.owner, b.cx, b.cy, true);
-    if (b.hp <= 0 && !b.def.passable) this.players[by].stats.kills++;
+    if (b.hp > 0 || b.def.passable) return;
+    if (b.def.mask) burst(this, b, by);
+    else this.players[by].stats.kills++;
   }
 
   private removeDead(): void {
@@ -1068,7 +1073,7 @@ export class World {
       const p = this.players[u.owner];
       p.pop -= u.def.pop;
       if (u.spent) continue;
-      if (!u.def.auto) p.stats.losses++;
+      if (!u.def.auto && !u.def.mask) p.stats.losses++;
       if (u.def.tanker) blast(this, u.owner, u.x, u.y, u.ammo / u.def.tanker);
       this.emit({ t: 'death', id: u.id, kind: u.kind, x: u.x, y: u.y, dx: u.dx, dy: u.dy, owner: u.owner });
     }
@@ -1200,6 +1205,7 @@ const STRESS_MIX: Record<AgeId, UnitKind[]> = {
 };
 
 const RANK: Record<UnitKind, number> = {
+  dummy: 0,
   tank60: 0,
   tank90: 0,
   apc: 1,

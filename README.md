@@ -7,12 +7,12 @@ Cette version contient cinq âges, une carte générée à partir d'un numéro, 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
-| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
-| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
+| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, faux char, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
+| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles, fausse batterie |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, datacenter |
 
-Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
+Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le faux char, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -87,6 +87,19 @@ Chacune a trois niveaux : le premier dès 1914, le deuxième à partir de la Gue
   - **Saboter** arrête le bâtiment pendant 40 secondes : une centrale coupe le courant, un arsenal ne forme plus rien, une base ne fait plus décoller. Un sapeur le remet en marche trois fois plus vite.
   - **Voler** rapporte un niveau d'amélioration que l'adversaire a de plus dans ce bâtiment. Sinon, 15 % de ses réserves : acier au dépôt, pétrole à la raffinerie ou au derrick, les deux au quartier général.
 - Espionner un partenaire est possible en diplomatie, mais agir contre lui **rompt l'accord**.
+
+## Leurres
+
+| Leurre | Âge | Fait par | Coût | L'ennemi voit |
+| --- | --- | --- | --- | --- |
+| Faux char | dès la Guerre mécanisée | arsenal, six au plus | 35 acier | un char de ton âge |
+| Fausse batterie | dès la Guerre froide | sapeurs, trois au plus | 45 acier | une batterie de missiles |
+
+- Tant qu'il n'est pas reconnu, l'ennemi le traite comme un vrai : ses chars, ses pilotes de drones et ses missiles tirent dessus, ses avions évitent la fausse batterie.
+- Il se trahit dès qu'une troupe au sol s'approche à quatre cases, six pour un espion, sept pour un tireur d'élite. Reconnu, il l'est pour de bon : un œil clignote au-dessus et plus personne ne gâche de tir dessus.
+- Avions, drones et satellites s'y trompent. Seul un **datacenter** distingue la toile de l'acier sur les photographies.
+- N'importe quel tir le crève. Il ne prend pas de place dans l'armée et ne la suit pas quand tu la choisis d'un coup.
+- L'ordinateur s'y laisse prendre comme un joueur, et pose les siens en normal et en difficile.
 
 ## Transport de troupes
 

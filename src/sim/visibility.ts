@@ -1,3 +1,4 @@
+import { expose } from './decoy';
 import { DARK_SIGHT, MINE_SPOT, SPY_EYES, SPY_HUNTERS, SPY_SPOT, SPY_SPOT_GAIN, STEALTH_RADAR, STEALTH_SPOT, TECH_GAIN } from './data';
 import { distToRect, type Entity } from './entities';
 import { commsSight, filming } from './orbit';
@@ -48,17 +49,21 @@ export function updateVisibility(w: World): void {
   };
   const extra = w.players.map((p) => extraSight(p) + commsSight(w, p.id));
   let spies = false;
+  let decoys = false;
   for (const u of w.units) {
     if (u.def.spy) spies = true;
+    if (u.def.mask) decoys = true;
     if (!u.landed && !riding(u)) mark(u.owner, u.x, u.y, u.inside ? SPY_EYES : u.def.sight + extra[u.owner]);
   }
   for (const b of w.buildings) {
     const { sight } = b.def;
+    if (b.def.mask) decoys = true;
     if (sight > 0) mark(b.owner, b.cx, b.cy, !b.done ? Math.min(3, sight) : running(b) ? sight + extra[b.owner] : Math.min(DARK_SIGHT, sight));
   }
   for (const s of w.scans) if (filming(w, s)) mark(s.owner, s.x, s.y, s.r);
   if (w.maxAge > 2) spot(w);
   if (spies) unmask(w);
+  if (decoys) expose(w, w.players.map((p) => sharers(w, p.id)));
 }
 
 /** Bits des camps qui profitent de ce que voit ce joueur : lui et ses alliés. */

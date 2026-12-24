@@ -1,5 +1,6 @@
 import { SABOTAGE_HURT, SABOTAGE_TICKS, SPY_COVER, SPY_PREP, TECH_IDS, TECHS, THEFT_MAX, THEFT_SHARE, sec } from './data';
 import { approachRect } from './combat';
+import { exposed } from './decoy';
 import { distToRect, type Building, type Unit } from './entities';
 import { resetPath } from './movement';
 import { nextOrder } from './orders';
@@ -15,7 +16,7 @@ import type { World } from './world';
 
 /** Un espion peut-il entrer ici ? */
 export function canInfiltrate(w: World, player: PlayerId, b: Building | null): b is Building {
-  return b !== null && b.hp > 0 && b.done && !b.def.passable && b.owner !== player && !w.players[b.owner].defeated;
+  return b !== null && b.hp > 0 && b.done && !b.def.passable && b.owner !== player && !w.players[b.owner].defeated && !exposed(player, b);
 }
 
 export function doInfiltrate(w: World, u: Unit, id: number): void {

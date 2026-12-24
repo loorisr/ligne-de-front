@@ -135,6 +135,12 @@ export type NoticeCode =
   | 'spySeen'
   | 'spyFound'
   | 'spyReady'
+  | 'decoyLimit'
+  /** Leurre : reconnu par nous, reconnu par l'ennemi, détruit par erreur, détruit chez nous. */
+  | 'decoyFound'
+  | 'decoySeen'
+  | 'decoyFooled'
+  | 'decoyLost'
   | 'accord'
   /** Transport : aucun véhicule, aucun soldat, plus de place à bord, nulle part où descendre. */
   | 'noCarrier'
