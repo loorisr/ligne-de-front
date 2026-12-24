@@ -14,7 +14,9 @@ export type Order =
   | { k: 'board'; carrier: EntityId }
   /** Transport : attendre ses passagers ici, ou les déposer là. */
   | { k: 'pick'; x: number; y: number }
-  | { k: 'unload'; x: number; y: number };
+  | { k: 'unload'; x: number; y: number }
+  /** Camion marchand : marché d'un partenaire, ou poste frontière. */
+  | { k: 'trade'; market: EntityId; post: number };
 
 export class Unit {
   readonly isUnit = true;
@@ -50,7 +52,7 @@ export class Unit {
   stuck = 0;
   unreachable = false;
 
-  // Récolte
+  // Récolte, et chargement des camions marchands
   carry = 0;
   returning = false;
   gather = 0;

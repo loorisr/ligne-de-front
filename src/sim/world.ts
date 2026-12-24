@@ -11,8 +11,10 @@ import {
   MAX_POP,
   MAX_QUEUE,
   MEN_CAP,
+  MEN_PRICE,
   MEN_START,
   MEN_TICKS,
+  OIL_PRICE,
   OIL_TICKS,
   REFINERY_GAIN,
   REFINERY_WELLS,
@@ -45,6 +47,7 @@ import { canPlace, nearestNode, updateUnit } from './orders';
 import { Rng } from './rng';
 import { canInfiltrate, mission } from './spy';
 import { blast, running, serveStation, updatePower } from './supply';
+import { calmPrice, cmdTrade, exchange, startTrading, tradersFull } from './trade';
 import { armorFactor, nextLevel, updateStudy, yieldFactor, type TechLevels } from './tech';
 import { cmdBoard, cmdUnload, dropOne, riding, wreck } from './transport';
 import type {
@@ -94,6 +97,8 @@ export interface Player {
   load: number;
   /** Niveau atteint dans chaque amélioration. */
   tech: TechLevels;
+  /** Acier rapporté par les camions marchands, les siens et ceux de ses partenaires. */
+  traded: number;
 }
 
 /** Zone photographiée par un satellite, jusqu'au tic indiqué. Elle avance de (vx, vy) par tic à partir de `from`. */
@@ -135,6 +140,9 @@ export class World {
   readonly harvesters = new Map<EntityId, number>();
   /** Gisements dont la quantité a changé depuis le dernier envoi au client. */
   readonly dirtyNodes = new Set<EntityId>();
+  /** Cours du pétrole et solde d'un volontaire, en acier. Les mêmes pour tous les marchés. */
+  oilPrice = OIL_PRICE;
+  menPrice = MEN_PRICE;
   over = false;
   winners: PlayerId[] = [];
 
@@ -179,6 +187,7 @@ export class World {
       power: 0,
       load: 0,
       tech: {},
+      traded: 0,
     }));
     this.assets = this.players.map(noAssets);
     for (const p of this.players) if (p.free) p.steel = p.oil = 99999;
@@ -562,6 +571,13 @@ export class World {
       case 'asat':
         cmdAsat(this, p, this.getBuilding(cmd.building), cmd.to);
         break;
+      case 'exchange':
+        exchange(this, p, this.getBuilding(cmd.building), cmd.want);
+        break;
+      case 'trade':
+        cmdTrade(this, player, this.ownUnits(player, cmd.units), { market: cmd.market ?? 0, post: cmd.post ?? -1 }, cmd.queue === true);
+        break;
+      case 'mood':
       case 'diplo':
       case 'gift':
       case 'signal':
@@ -818,6 +834,7 @@ export class World {
       if (have + coming >= SPY_MAX) return this.notice(p.id, 'spyLimit');
     }
     if (def.mask && decoysOf(this, p.id, kind) >= decoyCap(kind)) return this.notice(p.id, 'decoyLimit');
+    if (def.trader && tradersFull(this, p.id)) return this.notice(p.id, 'traderLimit');
     if (p.pop + def.pop > MAX_POP) return this.notice(p.id, 'popCap');
     const lack = this.canAfford(p, def.cost);
     if (lack) return this.notice(p.id, lack);
@@ -845,6 +862,7 @@ export class World {
       updateAssets(this);
       updateOrbit(this);
     }
+    if (this.tick % 20 === 0) calmPrice(this);
     this.updateEconomy();
     this.grid.rebuild(this.units);
     if (this.maxAge > 1) for (const b of this.solid) if (b.def.station && b.done && b.hp > 0) serveStation(this, b);
@@ -1012,6 +1030,7 @@ export class World {
     const u = this.spawn(b.owner, kind, best[0] + 0.5, best[1] + 0.5);
     this.players[b.owner].stats.trained++;
     this.emit({ t: 'trained', id: u.id, kind, owner: b.owner });
+    if (u.def.trader) return startTrading(this, u);
     if (b.rally) {
       const node = kind === 'worker' && b.rally.node ? this.getNode(b.rally.node) : null;
       if (node) {
@@ -1151,6 +1170,8 @@ export class World {
     };
     mix(this.tick);
     mix(this.rng.state);
+    mix(this.oilPrice);
+    mix(this.menPrice);
     for (const p of this.players) {
       mix(p.steel);
       mix(p.oil);
@@ -1170,6 +1191,7 @@ export class World {
       if (u.def.flight) mix(u.fuel * 64 + u.ammo);
       if (u.def.engine) mix(u.fuel);
       if (u.def.tanker) mix(u.ammo);
+      if (u.def.trader) mix(u.carry * 2 + (u.returning ? 1 : 0));
       if (this.maxAge > 2) mix(u.jam * 1024 + u.aps * 2 + (u.fiber ? 1 : 0));
       if (u.def.spy) mix(u.inside * 1024 + u.cover + u.prep);
       else if (u.inside) mix(u.inside);
@@ -1245,6 +1267,7 @@ const RANK: Record<UnitKind, number> = {
   aav: 4,
   jammer: 4,
   truck: 5,
+  trader: 5,
   spy: 6,
   operator: 5,
   spg: 5,

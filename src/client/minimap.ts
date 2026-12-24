@@ -98,6 +98,17 @@ export class Minimap {
       g.fillStyle = '#17130f';
       g.fillRect(o.x, o.y, 2, 2);
     }
+    // Postes frontière : connus de tous, même avant d'y être allé.
+    const flag = Math.max(2.6, 4.2 / k);
+    for (const p of view.map.posts) {
+      const [x, y] = [p.x + 0.5 - flag / 2, p.y + 0.5 - flag / 2];
+      g.fillStyle = '#17130f';
+      g.fillRect(x - 0.35 * flag, y - 0.35 * flag, flag * 1.7, flag * 1.7);
+      g.fillStyle = '#fff6dd';
+      g.fillRect(x, y, flag, flag);
+      g.fillStyle = '#3f8a4c';
+      g.fillRect(x + flag / 3, y, flag / 3, flag);
+    }
     const css = config.players.map((p) => TEAM_COLORS[p.color % TEAM_COLORS.length].css);
     for (const b of view.buildings.values()) {
       const def = BUILDINGS[b.kind];

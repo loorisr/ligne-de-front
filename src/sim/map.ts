@@ -25,6 +25,12 @@ export interface OilSpot {
   y: number;
 }
 
+/** Poste frontière : une case neutre au bord de la carte, où tout le monde peut commercer. */
+export interface Post {
+  x: number;
+  y: number;
+}
+
 export interface StartPos {
   /** Coin haut-gauche du QG (4 x 4). */
   x: number;
@@ -45,6 +51,7 @@ export class GameMap {
   readonly steel: SteelNode[] = [];
   readonly oil: OilSpot[] = [];
   readonly starts: StartPos[] = [];
+  readonly posts: Post[] = [];
   /** Change quand un obstacle apparaît ou disparaît : invalide les champs de déplacement. */
   version = 1;
 
@@ -313,6 +320,7 @@ function generateDuel(seed: number, size: number): GameMap {
   addOil(flank.x + 4, flank.y - 4);
 
   ensureReachable(map, setBoth);
+  addPosts(map, 2.5, S - 2.5, [(x, y) => [x, y], (x, y) => [S - x, S - y]]);
   return map;
 }
 
@@ -572,7 +580,45 @@ function generateRing(seed: number, size: number, camps: number): GameMap {
       if (map.inside(cx, cy) && map.occupied[map.idx(cx, cy)] === 0) map.terrain[map.idx(cx, cy)] = v;
     }
   });
+  // Au bord de la carte, entre deux camps voisins.
+  const edge = round ? 58 : C * R2 * 1.93;
+  const [px, py] = local(half[0] * edge, -half[1] * edge);
+  const turned = (t: Turn) => (x: number, y: number): Vec => {
+    const [rx, ry] = rotate([x - C, y - C], t);
+    return [C + rx, C + ry];
+  };
+  addPosts(map, C + px, C + py, turns.map(turned));
   return map;
+}
+
+/**
+ * Pose le premier poste sur la case accessible la plus proche du point voulu, et
+ * les autres à l'image du premier. Ne change rien au terrain.
+ */
+function addPosts(map: GameMap, x0: number, y0: number, images: ((x: number, y: number) => Vec)[]): void {
+  const s = map.starts[0];
+  const seen = floodFill(map, s.x + 2, s.y + 5);
+  for (const image of images) {
+    const first = map.posts[0];
+    const [px, py] = first ? image(first.x + 0.5, first.y + 0.5) : [x0, y0];
+    let best: Post | null = null;
+    let bestD = Infinity;
+    for (let y = 2; y < map.size - 2; y++) {
+      for (let x = 2; x < map.size - 2; x++) {
+        const d = (x + 0.5 - px) * (x + 0.5 - px) + (y + 0.5 - py) * (y + 0.5 - py);
+        if (d >= bestD - 1e-9 || !seen[map.idx(x, y)] || !roomy(map, seen, x, y)) continue;
+        bestD = d;
+        best = { x, y };
+      }
+    }
+    if (best) map.posts.push(best);
+  }
+}
+
+/** Assez de place autour pour que deux camions s'y croisent, loin des gisements. */
+function roomy(map: GameMap, seen: Uint8Array, x: number, y: number): boolean {
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) if (!seen[map.idx(x + dx, y + dy)]) return false;
+  return !map.oil.some((o) => Math.abs(o.x + 0.5 - x) < 5 && Math.abs(o.y + 0.5 - y) < 5) && !map.steel.some((n) => Math.abs(n.x - x) < 4 && Math.abs(n.y - y) < 4);
 }
 
 type Setter = (x: number, y: number, v: number) => void;

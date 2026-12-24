@@ -2,17 +2,17 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, et le dernier âge se joue aussi en orbite et dans les réseaux.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, des camions marchands relient les camps en paix, et le dernier âge se joue aussi en orbite et dans les réseaux.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
-| Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
+| Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, camion marchand, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, marché, hôpital, casemate, tranchée, barbelés |
 | Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, faux char, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
 | Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles, fausse batterie |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, datacenter |
 
-Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le faux char, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
+Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion marchand, le camion-citerne, le faux char, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -100,6 +100,22 @@ Chacune a trois niveaux : le premier dès 1914, le deuxième à partir de la Gue
 - Avions, drones et satellites s'y trompent. Seul un **datacenter** distingue la toile de l'acier sur les photographies.
 - N'importe quel tir le crève. Il ne prend pas de place dans l'armée et ne la suit pas quand tu la choisis d'un coup.
 - L'ordinateur s'y laisse prendre comme un joueur, et pose les siens en normal et en difficile.
+
+## Commerce
+
+Le **marché** (140 acier, après la caserne) sert à deux choses.
+
+**Échanger**, au même cours pour tous les camps :
+
+- vendre ou acheter 50 pétrole, ou engager 5 volontaires contre de l'acier ;
+- chaque vente fait baisser le cours du pétrole, chaque achat le fait monter, puis il revient lentement à la normale. Le marché garde 20 % de commission.
+
+**Former des camions marchands** (80 acier, un homme, dix au plus) :
+
+- Un camion part seul charger au marché d'un allié ou d'un camp en trêve, sinon au **poste frontière** le plus proche. Il y en a un par camp, en terrain neutre, au bord de la carte : le commerce marche donc aussi à deux camps.
+- Plus la route est longue, plus elle rapporte. Un marché partenaire paie 30 % de plus, et son propriétaire touche 35 % du gain.
+- Pour choisir la route : clic droit, ou toucher, sur un marché partenaire ou un poste frontière.
+- Celui qui détruit un camion ennemi ramasse 25 acier et la moitié du chargement. En normal et en difficile, l'ordinateur envoie de petits groupes couper les routes.
 
 ## Transport de troupes
 
@@ -221,8 +237,12 @@ En diplomatie :
 - Une **trêve** dure 5 minutes et peut être prolongée pendant la dernière.
 - Une **alliance** partage la vue, les soins, les réparations et la victoire. Il doit toujours rester au moins un adversaire.
 - **Rompre** un accord laisse 20 secondes de préavis, et tous les camps s'en souviennent.
+- **Négocier** ajoute de l'acier ou du pétrole, donné ou demandé, à une trêve ou à une alliance. L'ordinateur dit parfois son prix par une contre-offre, et réclame un tribut quand il est le plus fort.
+- Un **échange** troque acier et pétrole avec un partenaire, sans la commission du marché. Il reste possible entre alliés d'une même équipe.
+- On peut **demander à un partenaire d'entrer en guerre** contre un autre camp, avec ou sans paiement. Un camp loyal rechigne à trahir sa parole.
+- Ce qu'une IA pense de toi et le nombre d'accords rompus par chacun sont **affichés**.
 - Un **don** d'acier ou de pétrole améliore l'opinion d'une IA. Son caractère (loyal, opportuniste ou belliqueux) est affiché.
-- Les **signaux** demandent à un allié de l'aide, de l'acier, ou d'attaquer un point de la carte.
+- Les **signaux** demandent à un allié de l'aide, de l'acier, du pétrole, ou d'attaquer un point de la carte.
 
 Un joueur éliminé peut observer la suite de la partie.
 

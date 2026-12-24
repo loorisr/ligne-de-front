@@ -18,6 +18,7 @@ import { dataYield, jamPatience } from './orbit';
 import { doInfiltrate, updateInside } from './spy';
 import { dismount, doBoard, doTransport, riding } from './transport';
 import { idleTruck, pump } from './supply';
+import { blocksPost, doTrade } from './trade';
 import { yieldFactor } from './tech';
 import { exposed } from './decoy';
 import { canSee } from './visibility';
@@ -80,6 +81,9 @@ export function updateUnit(w: World, u: Unit): void {
     case 'pick':
     case 'unload':
       doTransport(w, u, o);
+      break;
+    case 'trade':
+      doTrade(w, u, o);
       break;
   }
 }
@@ -407,6 +411,7 @@ export function canPlace(w: World, owner: number, kind: BuildingKind, tx: number
   const def = BUILDINGS[kind];
   const { map } = w;
   const vis = w.players[owner].vis;
+  if (blocksPost(w, kind, tx, ty)) return false;
   for (let y = ty; y < ty + def.h; y++) {
     for (let x = tx; x < tx + def.w; x++) {
       if (!map.free(x, y)) return false;

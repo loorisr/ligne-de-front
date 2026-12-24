@@ -9,7 +9,7 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 | 1 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
 | 2 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
 
-Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites et les leurres, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce et la diplomatie négociée, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -50,7 +50,8 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 ## Par rapport à Age of Empires et à Empire Earth
 
 - **Améliorations** : les huit premières sont faites. À voir ensuite : aviation, drones, et des choix qui s'excluent (vitesse ou blindage).
-- **Marché** : échanger acier et pétrole, à un cours qui se dégrade quand on en abuse.
+- **Commerce** : fait, avec le marché, les camions marchands et les postes frontière. À voir ensuite : trains de marchandises, convois maritimes, taxe laissée au camp qui tient un poste frontière.
+- **Diplomatie** : faite, avec tributs, échanges et entrées en guerre négociées. À voir ensuite : vendre une étude, droit de passage, partage de la vue sans alliance.
 - **Expérience** : une unité qui survit devient plus précise, puis plus résistante.
 - **Nations** : un bonus économique, une unité propre et un défaut pour chacune.
 - **Marine** : ports, destroyers, sous-marins, porte-avions. Il faut d'abord des cartes avec de l'eau navigable. Travail important.

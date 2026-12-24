@@ -1,12 +1,13 @@
-import { power } from './diplomacy';
+import { power, termsOf } from './diplomacy';
 import { BUILDING_KINDS, HACK_TICKS, SABOTAGE_TICKS, SPY_PREP, UNIT_KINDS, UNITS, type AgeId, type BuildingKind, type SatKind, type TechId, type UnitKind } from './data';
 import { distToEntity, type Building, type Unit } from './entities';
 import { inTrench } from './movement';
 import { lootOf } from './spy';
 import { lit, running } from './supply';
 import { nextLevel, type TechLevels } from './tech';
+import { nearestMarket, tradersOf } from './trade';
 import { low, manifest, riding, waiting } from './transport';
-import type { EntityId, Loot, OfferKind, PlayerId, Relation, SimEvent } from './types';
+import type { EntityId, Loot, Mood, OfferKind, PlayerId, Relation, SimEvent, Terms } from './types';
 import { facadeOf, guiseOf } from './decoy';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
 import type { PlayerStats, World } from './world';
@@ -41,7 +42,7 @@ export const F_UNMASKED = 4096;
 /** Hélicoptère au ras du sol, qui charge ou dépose des soldats. */
 export const F_LOW = 8192;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert', 'À bord', 'Va embarquer', 'Attend ses passagers', 'Va débarquer ses passagers'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert', 'À bord', 'Va embarquer', 'Attend ses passagers', 'Va débarquer ses passagers', 'Va charger', 'Rapporte son chargement', 'Attend un marché'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -116,6 +117,10 @@ export interface MyState {
   power: number;
   load: number;
   tech: TechLevels;
+  /** Prix du marché en acier, et camions marchands en service ou commandés. */
+  oilPrice: number;
+  menPrice: number;
+  traders: number;
 }
 
 /** Ce que chacun sait des accords en cours. Les offres ne sont connues que des intéressés. */
@@ -124,7 +129,10 @@ export interface DiploState {
   /** Tics restants avant la fin de la trêve ou la reprise de la guerre, 0 sinon. */
   truceLeft: number[][];
   warIn: number[][];
-  offers: { from: PlayerId; to: PlayerId; kind: OfferKind; left: number }[];
+  offers: ({ from: PlayerId; to: PlayerId; kind: OfferKind; left: number } & Terms)[];
+  /** Ce que chaque camp pense de ce joueur, et accords que chacun a rompus. */
+  moods: Mood[];
+  betrayals: number[];
   power: number[];
   defeated: boolean[];
   ages: AgeId[];
@@ -152,7 +160,7 @@ export interface Snapshot {
   cost: number;
 }
 
-function orderCode(u: Unit): number {
+function orderCode(w: World, u: Unit): number {
   const o = u.orders[0];
   if (riding(u)) return 21;
   if (u.jam > 0) return 11;
@@ -179,6 +187,7 @@ function orderCode(u: Unit): number {
   if (o.k === 'board') return 22;
   if (o.k === 'pick') return 23;
   if (o.k === 'unload') return 24;
+  if (o.k === 'trade') return !nearestMarket(w, u.owner, u.x, u.y) ? 27 : u.returning ? 26 : 25;
   return o.k === 'attack' ? 3 : o.k === 'harvest' ? 4 : 5;
 }
 
@@ -188,7 +197,7 @@ function diploState(w: World, viewer: PlayerId): DiploState {
   const offers: DiploState['offers'] = [];
   d.offers.forEach((row, from) =>
     row.forEach((o, to) => {
-      if (o && (viewer === SPECTATOR || from === viewer || to === viewer)) offers.push({ from, to, kind: o.kind, left: o.until - w.tick });
+      if (o && (viewer === SPECTATOR || from === viewer || to === viewer)) offers.push({ from, to, kind: o.kind, left: o.until - w.tick, ...termsOf(o) });
     }),
   );
   return {
@@ -196,6 +205,8 @@ function diploState(w: World, viewer: PlayerId): DiploState {
     truceLeft: left(d.truceEnd),
     warIn: left(d.warAt),
     offers,
+    moods: w.players.map((p) => (viewer === SPECTATOR ? 2 : d.moods[p.id][viewer])),
+    betrayals: d.betrayals.slice(),
     power: power(w),
     defeated: w.players.map((p) => p.defeated),
     ages: w.players.map((p) => p.age),
@@ -269,7 +280,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.ay] = u.ay;
     units[o + U.hp] = Math.max(0, u.hp / u.def.hp);
     units[o + U.flags] = flags;
-    units[o + U.order] = orderCode(u);
+    units[o + U.order] = orderCode(w, u);
     // Munitions d'un avion, chargement d'un camion-citerne, ou charge de la protection active d'un char.
     units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.tanker ? u.ammo / u.def.tanker : u.def.aps ? 1 - u.aps / u.def.aps : u.def.spy ? 1 - u.prep / SPY_PREP : 1;
     units[o + U.fuel] = u.def.flight ? u.fuel / u.def.flight.fuel : u.def.engine ? Math.min(1, u.fuel / u.def.engine.range) : 0;
@@ -320,12 +331,16 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
         case 'collapse':
           return at(e.x, e.y);
         case 'trained':
+        case 'trade':
           return e.owner === viewer;
+        case 'plunder':
+          return e.by === viewer || e.to === viewer;
         case 'notice':
           return e.player === viewer;
         case 'offer':
         case 'refused':
         case 'gift':
+        case 'sealed':
         case 'say':
           return e.from === viewer || e.to === viewer;
         case 'signal':
@@ -355,7 +370,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     events,
     vis: p && (full || w.tick % 5 === 0) ? p.vis.slice() : null,
     nodes,
-    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age, power: p.power, load: p.load, tech: { ...p.tech } },
+    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age, power: p.power, load: p.load, tech: { ...p.tech }, oilPrice: w.oilPrice, menPrice: w.menPrice, traders: tradersOf(w, viewer) },
     own: all
       ? []
       : w.solid

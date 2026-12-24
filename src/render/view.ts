@@ -203,9 +203,9 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
   assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
-  truck: 1.15, dummy: 1.2, spy: 1.1, halftrack: 1.2, lifter: 1.45,
+  truck: 1.15, dummy: 1.2, spy: 1.1, halftrack: 1.2, lifter: 1.45, trader: 1.15,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8, market: 2.1 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -956,6 +956,8 @@ export class WorldView {
         c = (u.flags & F_CARRYING) !== 0 ? 1 : 0;
         const w = (u.flags & F_WORKING) !== 0 ? Math.sin(shared.uTime.value * 7 + u.id) : 0;
         d = w === 0 ? 0 : 0.35 + w * 0.65;
+      } else if (def.trader) {
+        c = (u.flags & F_CARRYING) !== 0 ? 1 : 0;
       } else if (u.kind === 'cavalry' && moving && Math.random() < dt * 4) {
         this.effects.dust(tx, ty);
       }
