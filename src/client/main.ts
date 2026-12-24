@@ -20,7 +20,7 @@ function start(): void {
   }
   const screens = new Screens(game);
   screens.demo();
-  screens.menu();
+  if (!screens.invited()) screens.menu();
   const loop = (now: number): void => {
     game.frame(now);
     requestAnimationFrame(loop);

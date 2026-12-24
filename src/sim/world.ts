@@ -53,6 +53,7 @@ import { armorFactor, nextLevel, updateStudy, yieldFactor, type TechLevels } fro
 import { cmdBoard, cmdUnload, dropOne, riding, wreck } from './transport';
 import type {
   Command,
+  Difficulty,
   EntityId,
   GameConfig,
   NoticeCode,
@@ -1149,6 +1150,15 @@ export class World {
     for (const p of fallen) p.defeated = true;
     for (const p of fallen) this.ruin(p);
     this.checkVictory();
+  }
+
+  /** Le joueur est parti : une IA prend son camp comme il l'a laissé. */
+  relieve(player: PlayerId, level: Difficulty): void {
+    const p = this.players[player];
+    if (p.setup.ai) return;
+    p.setup.ai = level;
+    const at = this.brains.findIndex((b) => b.player > player);
+    this.brains.splice(at < 0 ? this.brains.length : at, 0, new AiBrain(player, level, this.config));
   }
 
   private defeat(p: Player): void {

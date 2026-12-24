@@ -1114,6 +1114,136 @@ input:focus-visible {
   color: #7c150f;
 }
 
+/* ---------------------------------------------------------------- à plusieurs */
+.invite {
+  margin: 0 0 16px;
+  padding: 10px 14px 12px;
+  background: var(--paper);
+}
+.invite p {
+  margin: 0 0 8px;
+  font: 700 46px/1 var(--head);
+  letter-spacing: 0.14em;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.invite .acts {
+  margin: 0;
+}
+.invite .acts button {
+  flex: 1;
+  min-height: 44px;
+}
+
+.code .seg button {
+  background: var(--ink);
+  color: var(--paper);
+}
+.code {
+  margin-top: 16px;
+}
+.code input {
+  text-transform: uppercase;
+}
+.code input::placeholder {
+  text-transform: none;
+}
+.home a {
+  font: 700 22px/1.2 var(--head);
+}
+.card a {
+  color: inherit;
+}
+.salon h2 {
+  margin: 0 0 6px;
+  font: 700 18px/1.2 var(--head);
+}
+#salon-seats {
+  display: grid;
+  gap: 4px;
+}
+#salon-seats article {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 46px;
+  padding: 0 0 0 12px;
+  background: var(--paper);
+}
+#salon-seats article p {
+  flex: 1;
+  margin: 0;
+  padding: 6px 0;
+}
+#salon-seats article b {
+  font: 700 20px/1.15 var(--head);
+}
+#salon-seats small {
+  font-size: 14px;
+}
+#salon-seats .flag {
+  flex: none;
+  width: 22px;
+  height: 20px;
+}
+#salon-seats .team {
+  align-self: stretch;
+  padding: 0 13px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 600 17px/1.1 var(--head);
+}
+#salon-seats .team.t1 {
+  background: var(--blue-edge);
+}
+#salon-seats .team:disabled {
+  cursor: default;
+}
+.card .lead.bad {
+  color: #7c150f;
+  font-weight: 700;
+}
+.go:disabled {
+  background: var(--blue-deep);
+  cursor: default;
+}
+#salon-why {
+  min-height: 1.35em;
+  text-align: center;
+}
+.alt.sure {
+  background: var(--red);
+}
+/* La partie est arrêtée : le message peut occuper le milieu de l'écran. */
+#hold {
+  position: absolute;
+  left: 50%;
+  top: 34%;
+  width: 380px;
+  max-width: calc(100% - 24px);
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  padding: 14px 18px 16px;
+  background: var(--paper);
+  border: 4px solid var(--ink);
+  text-align: center;
+}
+#hold h2 {
+  margin: 0;
+  font: 700 26px/1.1 var(--head);
+}
+#hold p {
+  margin: 5px 0 0;
+}
+#hold .acts {
+  justify-content: center;
+  margin-top: 11px;
+}
+#hold .acts button {
+  min-height: 44px;
+  padding: 0 22px;
+}
+
 @media (max-width: 980px) {
   #age {
     display: none !important;

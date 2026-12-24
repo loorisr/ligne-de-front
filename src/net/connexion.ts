@@ -5,6 +5,7 @@ import '@fontsource/barlow-condensed/latin-700.css';
 import '@fontsource/stardos-stencil/latin-700.css';
 import './connexion.css';
 import { TPS } from '../sim/data';
+import { cleanCode as clean, freshCode as fresh } from './code';
 import { grade, measure, STALL } from './delays';
 import { Link, type LinkData, type Route } from './link';
 import { digest, probe, PROBE_EVERY, PROBE_TICKS, split } from './probe';
@@ -19,8 +20,6 @@ const VERSION = REF ? digest(REF) : 'essai';
 const PING_EVERY = 200;
 const PING_COUNT = 150;
 const STEPS = PROBE_TICKS / PROBE_EVERY;
-/** Sans I, L, O, 0 ni 1, faciles à confondre. */
-const LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 interface Peer {
   id: string;
@@ -345,13 +344,6 @@ $('join').addEventListener('submit', (e) => {
   box.value = '';
 });
 $('other').addEventListener('input', () => $<HTMLInputElement>('other').setCustomValidity(''));
-
-/** Code valable, ou null. */
-function clean(raw: string): string | null {
-  const c = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  return c.length === 6 && [...c].every((l) => LETTERS.includes(l)) ? c : null;
-}
-const fresh = (): string => [...crypto.getRandomValues(new Uint8Array(6))].map((v) => LETTERS[v % LETTERS.length]).join('');
 
 if (!navigator.share) $('share').hidden = true;
 window.addEventListener('hashchange', () => {
