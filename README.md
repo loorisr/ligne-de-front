@@ -26,6 +26,10 @@ npm run build    # produit dist/index.html, un seul fichier autonome
 
 `dist/index.html` peut être ouvert directement ou déposé sur n'importe quel hébergement de pages.
 
+## Mise en ligne
+
+`.github/workflows/pages.yml` lance les tests et la compilation à chaque envoi. Sur la branche `main`, il met ensuite le jeu en ligne sur GitHub Pages. Il faut une fois pour toutes choisir « GitHub Actions » comme source dans Settings, Pages.
+
 ## Jouer
 
 Le but est de détruire le quartier général, les casernes et les arsenaux adverses.
