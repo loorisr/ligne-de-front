@@ -153,7 +153,8 @@ export type UnitKind =
   | 'kamikaze'
   | 'fpv'
   | 'truck'
-  | 'spy';
+  | 'spy'
+  | 'dummy';
 export type BuildingKind =
   | 'hq'
   | 'depot'
@@ -176,7 +177,8 @@ export type BuildingKind =
   | 'jamtower'
   | 'sam'
   | 'refinery'
-  | 'powerplant';
+  | 'powerplant'
+  | 'dummysam';
 
 export interface UnitDef {
   kind: UnitKind;
@@ -223,6 +225,8 @@ export interface UnitDef {
   seats?: number;
   /** Agent infiltré : ne se repère que de près, entre dans les bâtiments adverses. */
   spy?: boolean;
+  /** Leurre : l'ennemi le prend pour un char de son âge. */
+  mask?: boolean;
 }
 
 export interface BuildingDef {
@@ -257,6 +261,8 @@ export interface BuildingDef {
   boost?: number;
   /** Véhicules et camions-citernes y font le plein. */
   station?: boolean;
+  /** Leurre : l'ennemi le prend pour ce bâtiment. */
+  mask?: BuildingKind;
 }
 
 const perSec = (casesParSeconde: number): number => casesParSeconde / TPS;
@@ -1330,6 +1336,24 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     weapon: null,
     spy: true,
   },
+  dummy: {
+    kind: 'dummy',
+    name: 'Faux char',
+    plural: 'Faux chars',
+    desc: "Char gonflable. L'ennemi le prend pour un vrai et gâche dessus obus, drones et missiles, jusqu'à ce qu'un de ses soldats s'approche. Ne tire pas, ne prend pas de place dans l'armée.",
+    age: 2,
+    hp: 110,
+    speed: perSec(1.4),
+    radius: 0.64,
+    sight: 3,
+    armor: 'vehicle',
+    move: 'foot',
+    cost: { steel: 35, oil: 0, men: 0 },
+    buildTime: sec(7),
+    pop: 0,
+    weapon: null,
+    mask: true,
+  },
 };
 
 export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
@@ -1418,7 +1442,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 240, oil: 0, men: 0 },
     buildTime: sec(42),
     passable: false,
-    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'halftrack', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer', 'truck'],
+    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'halftrack', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer', 'truck', 'dummy'],
     requires: 'barracks',
     weapon: null,
     line: false,
@@ -1713,6 +1737,24 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     weapon: null,
     line: false,
   },
+  dummysam: {
+    kind: 'dummysam',
+    name: 'Fausse batterie',
+    desc: "Maquette de batterie de missiles, en bois et en toile. L'ennemi la prend pour une vraie : ses avions l'évitent, ses missiles la visent, ses troupes viennent la détruire. Se trahit dès qu'un soldat s'approche.",
+    age: 3,
+    hp: 160,
+    w: 2,
+    h: 2,
+    sight: 3,
+    cost: { steel: 45, oil: 0, men: 0 },
+    buildTime: sec(9),
+    passable: false,
+    trains: [],
+    requires: null,
+    weapon: null,
+    line: false,
+    mask: 'sam',
+  },
   trench: {
     kind: 'trench',
     name: 'Tranchée',
@@ -1883,6 +1925,18 @@ export const THEFT_SHARE = 0.15;
 export const THEFT_MAX = { steel: 200, oil: 80 };
 /** Ce que l'espion voit autour du bâtiment où il se cache. */
 export const SPY_EYES = 6;
+
+// ------------------------------------------------------------------ leurres
+
+/** Char que l'ennemi croit voir, selon l'âge du propriétaire. */
+export const MASKS: Record<AgeId, UnitKind> = { 1: 'tank', 2: 'medium', 3: 'tank60', 4: 'tank90', 5: 'mbt' };
+/** Leurres au plus par camp, en jeu ou en fabrication. */
+export const DECOY_MAX: Partial<Record<UnitKind | BuildingKind, number>> = { dummy: 6, dummysam: 3 };
+/** Un leurre se reconnaît à cette distance, par des troupes au sol. D'en haut, il faut un datacenter. */
+export const DECOY_SPOT = 4;
+export const DECOY_HUNTERS: Partial<Record<UnitKind, number>> = { sniper: 7, spy: 6 };
+/** Portée gagnée par niveau d'optiques. */
+export const DECOY_SPOT_GAIN = 0.5;
 
 // ------------------------------------------------------------------ satellites et datacenter
 

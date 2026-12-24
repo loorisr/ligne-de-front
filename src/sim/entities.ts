@@ -84,7 +84,7 @@ export class Unit {
   aps = 0;
   /** Coups déjà partis dans la salve en cours. */
   shots = 0;
-  /** Camps qui ont repéré cet appareil furtif ou cet espion, un bit par camp. */
+  /** Camps qui ont repéré cet appareil furtif ou cet espion, ou reconnu ce leurre, un bit par camp. */
   spotted = 0;
 
   // Espion
@@ -164,7 +164,7 @@ export class Building {
   charge = 0;
   /** Reçoit du courant. Sans effet sur ceux qui s'en passent. */
   powered = true;
-  /** Camps qui ont repéré ce champ de mines, un bit par camp. */
+  /** Camps qui ont repéré ce champ de mines ou reconnu ce leurre, un bit par camp. */
   spotted = 0;
 
   constructor(

@@ -2,6 +2,7 @@ import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, UNITS, type BuildingKind, t
 import { distToEntity, distToRect, rangeOf, type Building, type Entity, type Unit } from './entities';
 import { inTrench, resetPath, steer } from './movement';
 import type { EntityId, PlayerId } from './types';
+import { burst, exposed } from './decoy';
 import { navSpread } from './orbit';
 import { armorFactor, damageFactor, spreadFactor } from './tech';
 import { canSee } from './visibility';
@@ -30,7 +31,7 @@ export function canHit(wp: Weapon, e: Entity): boolean {
 }
 
 /** Plus le score est bas, plus la cible est intéressante. */
-function targetScore(wp: Weapon, e: Entity, dist: number): number {
+function targetScore(owner: PlayerId, wp: Weapon, e: Entity, dist: number): number {
   const armor = e.isUnit ? e.def.armor : 'building';
   const mult = DAMAGE_TABLE[wp.type][armor];
   let score = dist;
@@ -41,8 +42,10 @@ function targetScore(wp: Weapon, e: Entity, dist: number): number {
     else if (e.def.spy) score -= 4;
     else if (e.def.flight && (wp.type === 'auto' || wp.alert)) score -= 6;
   } else {
-    score += e.def.weapon ? 1 : 5;
+    score += e.def.weapon || (e.def.mask && !exposed(owner, e)) ? 1 : 5;
   }
+  // Un leurre reconnu ne vaut plus une balle tant qu'il y a mieux à faire.
+  if (exposed(owner, e)) score += 14;
   return score;
 }
 
@@ -50,19 +53,20 @@ export function findTarget(w: World, owner: PlayerId, x: number, y: number, wp: 
   let best: Entity | null = null;
   let bestScore = Infinity;
   w.grid.query(w.units, x, y, range + 0.6, (e, d2) => {
-    if (e.hp <= 0 || !w.isEnemy(owner, e.owner) || !canHit(wp, e)) return;
+    if (e.hp <= 0 || !w.isEnemy(owner, e.owner) || !canHit(wp, e) || (wp.launch && exposed(owner, e))) return;
     const d = Math.sqrt(d2) - e.def.radius;
     if (d > range || d < wp.minRange) return;
-    const s = targetScore(wp, e, d);
+    const s = targetScore(owner, wp, e, d);
     if (s >= bestScore || !canSee(w, owner, e)) return;
     best = e;
     bestScore = s;
   });
+  if (wp.hits === 'air') return best;
   for (const b of w.solid) {
     if (b.hp <= 0 || !w.isEnemy(owner, b.owner)) continue;
     const d = distToRect(x, y, b.tx, b.ty, b.def.w, b.def.h);
     if (d > range || d < wp.minRange) continue;
-    const s = targetScore(wp, b, d);
+    const s = targetScore(owner, wp, b, d);
     if (s >= bestScore || !canSee(w, owner, b)) continue;
     best = b;
     bestScore = s;
@@ -120,7 +124,7 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
     hitUnit(w, e, damage, wp.type, owner);
     if (wp.suppress && e.def.armor === 'infantry' && !inTrench(w, e)) e.suppress = SUPPRESS_TICKS;
   } else {
-    w.damageBuilding(e, damage * DAMAGE_TABLE[wp.type].building, owner);
+    w.damageBuilding(e, damage * (e.def.mask ? 1 : DAMAGE_TABLE[wp.type].building), owner);
   }
 }
 
@@ -147,14 +151,17 @@ export function detonate(w: World, u: Unit, x: number, y: number): void {
 
 export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by: PlayerId): void {
   if (u.hp <= 0) return;
-  let d = damage * DAMAGE_TABLE[type][u.def.armor] * armorFactor(w.players[u.owner], u.def.armor);
+  // De la toile et du bois : tout la perce.
+  let d = u.def.mask ? damage : damage * DAMAGE_TABLE[type][u.def.armor] * armorFactor(w.players[u.owner], u.def.armor);
   if (inTrench(w, u)) d *= TRENCH_COVER[type];
   u.hp -= d;
   // Un drone kamikaze est fait pour être perdu : ni alerte, ni victoire au compteur.
   if (u.def.flight?.oneWay) return;
   w.players[u.owner].hurt[by] += d;
   w.noteAttack(u.owner, u.x, u.y, false);
-  if (u.hp <= 0 && by !== u.owner) w.players[by].stats.kills++;
+  if (u.hp > 0 || by === u.owner) return;
+  if (u.def.mask) burst(w, u, by);
+  else w.players[by].stats.kills++;
 }
 
 /** Protection active : le blindé visé détruit la roquette ou le missile avant l'impact. */
@@ -205,7 +212,7 @@ export function landShells(w: World): void {
       if (!w.isEnemy(s.owner, b.owner)) continue;
       const d = distToRect(s.x, s.y, b.tx, b.ty, b.def.w, b.def.h);
       if (d > s.splash * 0.6) continue;
-      const mult = b.def.passable ? 0.8 : DAMAGE_TABLE[s.type].building;
+      const mult = b.def.mask ? 1 : b.def.passable ? 0.8 : DAMAGE_TABLE[s.type].building;
       w.damageBuilding(b, s.damage * mult, s.owner);
     }
   }

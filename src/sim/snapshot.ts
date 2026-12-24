@@ -7,6 +7,7 @@ import { lit, running } from './supply';
 import { nextLevel, type TechLevels } from './tech';
 import { low, manifest, riding, waiting } from './transport';
 import type { EntityId, Loot, OfferKind, PlayerId, Relation, SimEvent } from './types';
+import { facadeOf, guiseOf } from './decoy';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
 import type { PlayerStats, World } from './world';
 
@@ -16,9 +17,9 @@ export const SPECTATOR = -1;
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
 export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12, fuel: 13 } as const;
 export const U_STRIDE = 14;
-/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage, `hack` après une cyberattaque. */
-export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11, hack: 12 } as const;
-export const B_STRIDE = 13;
+/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage, `hack` après une cyberattaque, `found` vaut 1 quand l'ennemi a reconnu notre leurre. */
+export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11, hack: 12, found: 13 } as const;
+export const B_STRIDE = 14;
 
 export const F_MOVING = 1;
 export const F_WORKING = 2;
@@ -35,7 +36,7 @@ export const F_JAMMED = 512;
 export const F_FIBER = 1024;
 /** Espion caché dans un bâtiment, ou soldat à bord d'un véhicule. */
 export const F_INSIDE = 2048;
-/** Espion démasqué par un ennemi. */
+/** Espion démasqué par un ennemi, ou leurre reconnu. */
 export const F_UNMASKED = 4096;
 /** Hélicoptère au ras du sol, qui charge ou dépose des soldats. */
 export const F_LOW = 8192;
@@ -247,7 +248,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     if (u.jam > 0) flags |= F_JAMMED;
     if (u.fiber) flags |= F_FIBER;
     if (u.inside) flags |= F_INSIDE;
-    if (u.def.spy && w.players.some((p) => (u.spotted >> p.id) & 1 && w.isEnemy(p.id, u.owner))) flags |= F_UNMASKED;
+    if ((u.def.spy || (u.def.mask && u.owner === viewer)) && w.players.some((p) => (u.spotted >> p.id) & 1 && w.isEnemy(p.id, u.owner))) flags |= F_UNMASKED;
     if (u.def.flight && !u.landed) {
       flags |= F_FLYING;
       if (low(u)) flags |= F_LOW;
@@ -258,7 +259,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
       if (b && (b.cx - u.x) ** 2 + (b.cy - u.y) ** 2 < 30) flags |= F_LANDING;
     }
     units[o + U.id] = u.id;
-    units[o + U.kind] = UNIT_KINDS.indexOf(u.kind);
+    units[o + U.kind] = UNIT_KINDS.indexOf(all ? u.kind : guiseOf(w, viewer, u));
     units[o + U.owner] = u.owner;
     units[o + U.x] = u.x;
     units[o + U.y] = u.y;
@@ -280,7 +281,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     const o = i * B_STRIDE;
     const q = b.queue[0];
     buildings[o + B.id] = b.id;
-    buildings[o + B.kind] = BUILDING_KINDS.indexOf(b.kind);
+    buildings[o + B.kind] = BUILDING_KINDS.indexOf(all ? b.kind : facadeOf(w, viewer, b));
     buildings[o + B.owner] = b.owner;
     buildings[o + B.tx] = b.tx;
     buildings[o + B.ty] = b.ty;
@@ -292,6 +293,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     buildings[o + B.on] = !b.done || lit(b) ? 1 : 0;
     buildings[o + B.sab] = b.sabotage / SABOTAGE_TICKS;
     buildings[o + B.hack] = b.hack / HACK_TICKS;
+    buildings[o + B.found] = b.def.mask && b.owner === viewer && w.players.some((p) => (b.spotted >> p.id) & 1 && w.isEnemy(p.id, b.owner)) ? 1 : 0;
   });
 
   let events = w.events;

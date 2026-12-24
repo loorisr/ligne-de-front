@@ -112,6 +112,8 @@ export interface BuildingView {
   sab: number;
   /** Part de la panne qui reste après une cyberattaque, 0 sinon. */
   hack: number;
+  /** Notre leurre, reconnu par l'ennemi. */
+  found: boolean;
   /** Angle perdu par une antenne pendant qu'elle est à l'arrêt. */
   spin: number;
   /** Faux si le bâtiment n'est plus en vue : dernière image connue. */
@@ -201,9 +203,9 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
   assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
-  truck: 1.15, spy: 1.1, halftrack: 1.2, lifter: 1.45,
+  truck: 1.15, dummy: 1.2, spy: 1.1, halftrack: 1.2, lifter: 1.45,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -438,7 +440,7 @@ export class WorldView {
   remember(list: Remembered[]): void {
     for (const [id, kind, owner, tx, ty, hp, built] of list) {
       if (!BUILDINGS[kind]) continue;
-      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
+      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, found: false, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
     }
     this.trenchDirty = true;
   }
@@ -518,12 +520,14 @@ export class WorldView {
           kind: BUILDING_KINDS[d[o + B.kind]],
           owner: d[o + B.owner],
           tx: d[o + B.tx], ty: d[o + B.ty],
-          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
+          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, found: false, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
         };
         this.buildings.set(id, v);
         this.trenchDirty = true;
       }
       if (v.built < 1 && d[o + B.built] >= 1) this.trenchDirty = true;
+      // Un leurre reconnu change d'apparence.
+      v.kind = BUILDING_KINDS[d[o + B.kind]];
       v.hp = d[o + B.hp];
       v.built = d[o + B.built];
       v.train = d[o + B.train];
@@ -532,6 +536,7 @@ export class WorldView {
       v.on = d[o + B.on] > 0;
       v.sab = d[o + B.sab];
       v.hack = d[o + B.hack];
+      v.found = d[o + B.found] > 0;
       v.live = true;
       v.seen = this.snapNo;
     }
@@ -630,10 +635,11 @@ export class WorldView {
           else this.effects.explosion(e.x, e.y, e.heavy);
           break;
         case 'death': {
-          const { armor, flight } = UNITS[e.kind];
+          const { armor, flight, mask } = UNITS[e.kind];
           const last = this.lost.get(e.id) ?? { alt: 0, jammed: false };
           this.corpses.push({ kind: e.kind, owner: e.owner, x: e.x, y: e.y, dx: e.dx, dy: e.dy, t: 0, alt: last.alt, jammed: last.jammed });
-          if (armor === 'vehicle' || armor === 'light') this.effects.explosion(e.x, e.y, armor === 'vehicle');
+          if (mask) this.effects.dust(e.x, e.y);
+          else if (armor === 'vehicle' || armor === 'light') this.effects.explosion(e.x, e.y, armor === 'vehicle');
           if (flight && !last.jammed) {
             const h = this.terrain.heightAt(e.x, e.y) + last.alt + 0.4;
             if (armor === 'drone') this.effects.spark(e.x, h, e.y);
@@ -864,7 +870,7 @@ export class WorldView {
     const alpha = Math.min(1.15, (now - this.snapAt) / this.interval);
     for (const k in this.dirty) this.dirty[k as keyof typeof this.dirty] = 0;
     this.drawUnits(alpha, dt, now);
-    this.drawBuildings(dt);
+    this.drawBuildings(dt, now);
     this.drawMarks(dt);
     this.drawZones();
     this.drawPasses(Math.min(1, alpha), now);
@@ -971,7 +977,8 @@ export class WorldView {
       this.seatRow(u, y, chosen);
       if (def.tanker && u.flags & F_WORKING) this.drawHoses(u, y);
       // Notre espion est vu, ou un espion ennemi vient d'être démasqué.
-      if (def.spy && (u.flags & F_UNMASKED || (this.viewer >= 0 && this.relations?.[u.owner] === 'enemy')) && now % 700 < 520) this.icon('eyes', tx, y + HEAD_HEIGHT.spy + 0.5, ty, 0.26, '#ffffff');
+      const caught = def.spy ? u.flags & F_UNMASKED || (this.viewer >= 0 && this.relations?.[u.owner] === 'enemy') : def.mask && u.flags & F_UNMASKED;
+      if (caught && now % 700 < 520) this.icon('eyes', tx, y + HEAD_HEIGHT[u.kind] + 0.5, ty, 0.26, '#ffffff');
       if (u.owner === this.viewer && (def.engine || def.tanker)) {
         const level = def.tanker ? u.ammo : u.fuel;
         if (chosen) this.fuelBar(u, y, level);
@@ -1002,6 +1009,13 @@ export class WorldView {
           else if (c.jammed) this.effects.dust(c.x, c.y);
           else this.effects.explosion(c.x, c.y, false);
         }
+        continue;
+      }
+      if (UNITS[c.kind].mask) {
+        // Crevé : la toile s'affaisse en quelques instants.
+        const flat = Math.max(0.1, 1 - c.t * 0.9);
+        const gone = Math.max(0, c.t - 5) * 0.06;
+        this.unitModels[c.kind].push(c.x, this.terrain.heightAt(c.x, c.y) - gone, c.y, c.dx, c.dy, 1 + (1 - flat) * 0.12, flat, 1 + (1 - flat) * 0.16, t.r, t.g, t.b, 0.8, 0, 0, 0, 0);
         continue;
       }
       const heavy = armor !== 'infantry' && armor !== 'cavalry';
@@ -1111,7 +1125,7 @@ export class WorldView {
     mesh.setColorAt(n, col(css));
   }
 
-  private drawBuildings(dt: number): void {
+  private drawBuildings(dt: number, now: number): void {
     for (const k of SOLID_KINDS) this.buildingModels[k].begin();
     this.scaffold.begin();
     for (const b of this.buildings.values()) {
@@ -1144,6 +1158,7 @@ export class WorldView {
         cx, y + 0.02, cy, 1, 0, 1, 1, 1, t.r, t.g, t.b,
         site ? -1 : works ? 1 : 0.62, site ? 0.06 + b.built * roof : 0, site ? 0 : b.spin, b.turret, 0,
       );
+      if (b.found && now % 700 < 520) this.icon('eyes', cx, y + roof + 0.5, cy, 0.34, '#ffffff');
       if (b.live && b.sab > 0) {
         this.icon('flames', cx, y + roof + 0.95, cy, 0.42, '#ffffff');
         if (Math.random() < dt * 10) {

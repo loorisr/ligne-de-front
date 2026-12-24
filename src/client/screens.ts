@@ -510,6 +510,7 @@ export class Screens {
       ['Satellites', "Une station en met un en orbite : observation, navigation ou communications. Celui d'observation photographie une bande entière de la carte. Une bande rouge annonce un passage ennemi : bouge tes troupes, ou abats le satellite depuis la rampe de missiles."],
       ['Missiles, cyberattaque', 'Choisis la rampe ou le datacenter, puis le point visé, sur la carte ou la mini-carte. Une cyberattaque coupe le courant ennemi pendant 20 secondes : éclair vert.'],
       ['Mines', "Invisibles pour l'ennemi tant qu'il n'est pas tout près. Un sapeur les désamorce en marchant dessus."],
+      ['Leurres', "L'arsenal fabrique de faux chars, les sapeurs de fausses batteries. L'ennemi les prend pour des vrais, jusqu'à ce qu'un de ses soldats s'approche à quatre cases. Avions, drones et satellites s'y trompent, sauf si un datacenter analyse les photographies. Un œil clignote au-dessus d'un leurre reconnu."],
       ['Drones', "Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent."],
       ['Brouillage', "Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent. Un datacenter aide aussi tes drones à finir leur course."],
     ];

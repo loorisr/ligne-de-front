@@ -183,6 +183,9 @@ export interface Progress {
   rode: boolean;
 }
 
+/** Leurre ennemi que nous avons reconnu. */
+const FAKE = 'Une maquette : nos troupes ne gâchent plus rien dessus, sauf sur ton ordre.';
+
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
 export function morph(old: Element, next: Element): void {
   if (old.childNodes.length !== next.childNodes.length) {
@@ -423,11 +426,11 @@ export class Hud {
     const f = d.flight;
     const decimal = (n: number): string => String(n).replace('.', ',');
     const state = [mine ? ORDER_LABELS[u.order] : tag];
-    if (mine && u.flags & F_UNMASKED && u.order !== 20) state.push('démasqué !');
+    if (mine && u.flags & F_UNMASKED && u.order !== 20) state.push(d.mask ? "l'ennemi l'a reconnu" : 'démasqué !');
     // Bonus des améliorations étudiées.
     const me = { tech: this.tech };
     const plus = (k: number): string => (mine && k > 1 ? ` <em>+${Math.round((k - 1) * 100)} %</em>` : '');
-    const shield = mine ? Math.round((1 - armorFactor(me, d.armor)) * 100) : 0;
+    const shield = mine && !d.mask ? Math.round((1 - armorFactor(me, d.armor)) * 100) : 0;
     if (mine && w?.launch) state.push(u.flags & F_FIBER ? 'fibre optique' : 'liaison radio');
     if (u.flags & F_TRENCH) state.push('à couvert');
     if (w && w.setup > 0) state.push(u.flags & F_DEPLOYED ? 'en batterie' : 'à mettre en batterie');
@@ -436,7 +439,7 @@ export class Hud {
     const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
       `<div class="sheet${crew.length > 0 ? ' loaded' : ''}"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, true) : ''}${mine && d.tanker ? this.gauge(u.ammo, true) : ''}</div>` +
-      `<div><h2>${esc(d.name)}</h2><p${intel || crew.length > 0 ? ' class="report"' : ''}>${esc(state.join(', '))}</p>${intel ? this.intelBlock(intel) : crew.length > 0 ? this.crewBlock(crew, u.owner) : `<p class="desc">${esc(d.desc)}</p>`}` +
+      `<div><h2>${esc(d.name)}</h2><p${intel || crew.length > 0 ? ' class="report"' : ''}>${esc(state.join(', '))}</p>${intel ? this.intelBlock(intel) : crew.length > 0 ? this.crewBlock(crew, u.owner) : `<p class="desc">${esc(d.mask && !mine ? FAKE : d.desc)}</p>`}` +
       // Caché : la jauge suffit, la place va au rapport.
       (intel ? '<div class="facts">' : `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>`) +
       (d.engine && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">Carburant <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
@@ -515,7 +518,7 @@ export class Hud {
     const broken = b.sab > 0 ? `Saboté, à l'arrêt ${Math.ceil((b.sab * SABOTAGE_TICKS) / TPS)} s` : '';
     const cut = b.hack > 0 ? `Piraté, sans courant ${Math.ceil((b.hack * HACK_TICKS) / TPS)} s` : '';
     const sky = sel.orbit && b.built >= 1 && !broken && !cut ? this.orbitLine(sel.orbit, sel.mine) : '';
-    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : cut ? ', piraté' : dark ? ', sans courant' : '') : broken ? broken : cut ? cut : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : '';
+    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : cut ? ', piraté' : dark ? ', sans courant' : '') : broken ? broken : cut ? cut : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : b.found ? "L'ennemi a reconnu ce leurre" : '';
     const q = sel.own?.queue ?? [];
     const aging = sel.own?.research ?? 0;
     const works = sel.own?.study ?? null;
@@ -530,7 +533,7 @@ export class Hud {
         ? ''
         : sel.intel
         ? this.intelBlock(sel.intel)
-        : `<p class="desc">${esc(d.desc)}</p>`;
+        : `<p class="desc">${esc(d.mask && !sel.mine ? FAKE : d.desc)}</p>`;
     const research = (aging > 0 ? `<p class="study">Passage à l'âge suivant, ${Math.floor(aging * 100)} %${this.meter(aging)}</p>` : '') + (works ? this.studyLine(works) : '');
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
