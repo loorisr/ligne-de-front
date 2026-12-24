@@ -1,5 +1,6 @@
-import { MINE_SPOT, STEALTH_RADAR, STEALTH_SPOT } from './data';
+import { DARK_SIGHT, MINE_SPOT, STEALTH_RADAR, STEALTH_SPOT } from './data';
 import { distToRect, type Entity } from './entities';
+import { running } from './supply';
 import type { PlayerId } from './types';
 import type { World } from './world';
 
@@ -43,7 +44,7 @@ export function updateVisibility(w: World): void {
     }
   };
   for (const u of w.units) if (!u.landed) mark(u.owner, u.x, u.y, u.def.sight);
-  for (const b of w.buildings) mark(b.owner, b.cx, b.cy, b.done ? b.def.sight : Math.min(3, b.def.sight));
+  for (const b of w.buildings) mark(b.owner, b.cx, b.cy, b.done ? (running(b) ? b.def.sight : Math.min(DARK_SIGHT, b.def.sight)) : Math.min(3, b.def.sight));
   for (const s of w.scans) mark(s.owner, s.x, s.y, s.r);
   if (w.maxAge > 2) spot(w);
 }
@@ -71,7 +72,7 @@ function spot(w: World): void {
     });
     for (const b of w.solid) {
       if (b.owner === u.owner || !b.done) continue;
-      const reach = b.kind === 'radar' ? STEALTH_RADAR : STEALTH_SPOT;
+      const reach = b.kind === 'radar' && b.powered ? STEALTH_RADAR : STEALTH_SPOT;
       if (distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < reach) bits |= share[b.owner];
     }
     u.spotted = bits;

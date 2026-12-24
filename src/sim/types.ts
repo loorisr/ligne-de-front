@@ -96,6 +96,8 @@ export type NoticeCode =
   | 'noBase'
   | 'jammed'
   | 'noFuel'
+  | 'dryTank'
+  | 'noPower'
   | 'notReady'
   | 'underAttack'
   | 'baseUnderAttack'

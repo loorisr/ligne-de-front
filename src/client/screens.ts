@@ -499,7 +499,10 @@ export class Screens {
     const rules: [string, string][] = [
       ['Sauvegarde', `Menu, puis Sauvegarder${TOUCH ? '' : ' (ou Ctrl + S)'}. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.`],
       ['Aviation', `${TOUCH ? 'Touche' : 'Clic droit sur'} une cible pour la frapper, ailleurs pour patrouiller. Les appareils rentrent seuls se réarmer et faire le plein, quatre par base.`],
-      ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. S'il n'y en a plus, l'appareil attend au sol."],
+      ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. Sans pétrole, un appareil attend au sol."],
+      ['Véhicules', "Dès 1936, ils font le plein près du quartier général, d'un dépôt, d'un arsenal ou d'une raffinerie. Goutte orange : presque à sec. Un véhicule en panne se traîne, mais tire encore."],
+      ['Camions-citernes', "Sans ordre, ils servent seuls les véhicules à court et rentrent se remplir. Garde-les derrière le front : ils explosent."],
+      ['Courant', "Éclair en haut : demandé / produit. S'il en manque, les derniers bâtiments construits s'éteignent. S'il en reste, l'arsenal va plus vite."],
       ['Satellite, missiles', 'Choisis la station ou la rampe, puis le point visé, sur la carte ou la mini-carte.'],
       ['Mines', "Invisibles pour l'ennemi tant qu'il n'est pas tout près. Un sapeur les désamorce en marchant dessus."],
       ['Drones', "Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent."],

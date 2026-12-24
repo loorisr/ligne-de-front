@@ -1,4 +1,5 @@
 # Compile le jeu à chaque envoi, puis met en ligne la branche main sur GitHub Pages.
+# Tant que le dépôt est privé, la mise en ligne est sautée.
 name: Compiler et mettre en ligne
 
 on:
@@ -21,12 +22,12 @@ jobs:
       - run: npm ci
       - run: npm run build
       - uses: actions/upload-pages-artifact@v5
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && !github.event.repository.private
         with:
           path: dist
 
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10

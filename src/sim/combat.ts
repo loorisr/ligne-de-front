@@ -15,6 +15,8 @@ export interface Shell {
   land: number;
   /** Cible suivie par un missile, 0 sinon. */
   target: EntityId;
+  /** Explosion accidentelle : touche aussi les unités de son propre camp, mais pas les bâtiments. */
+  blind?: boolean;
 }
 
 export const ACQUIRE_PERIOD = 8;
@@ -142,7 +144,7 @@ export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by:
   if (u.def.flight?.oneWay) return;
   w.players[u.owner].hurt[by] += d;
   w.noteAttack(u.owner, u.x, u.y, false);
-  if (u.hp <= 0) w.players[by].stats.kills++;
+  if (u.hp <= 0 && by !== u.owner) w.players[by].stats.kills++;
 }
 
 /** Protection active : le blindé visé détruit la roquette ou le missile avant l'impact. */
@@ -183,11 +185,12 @@ export function landShells(w: World): void {
     if (intercepted(w, s)) continue;
     w.emit({ t: 'boom', x: s.x, y: s.y, r: s.splash, heavy: s.type === 'shell' || s.type === 'bomb' || s.damage > 200 });
     w.grid.query(w.units, s.x, s.y, s.splash + 0.6, (u, d2) => {
-      if (u.def.flight || !w.isEnemy(s.owner, u.owner)) return;
+      if (u.def.flight || !(w.isEnemy(s.owner, u.owner) || (s.blind && u.owner === s.owner))) return;
       const d = Math.max(0, Math.sqrt(d2) - u.def.radius);
       if (d > s.splash) return;
       hitUnit(w, u, s.damage * (1 - 0.55 * (d / s.splash)), s.type, s.owner);
     });
+    if (s.blind) continue;
     for (const b of w.buildings) {
       if (!w.isEnemy(s.owner, b.owner)) continue;
       const d = distToRect(s.x, s.y, b.tx, b.ty, b.def.w, b.def.h);

@@ -7,12 +7,12 @@ Cette version contient cinq âges, une carte générée à partir d'un numéro, 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
-| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, char moyen, char lourd, obusier de 105, canon antiaérien, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne |
+| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
 | Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage |
 
-Plusieurs de ces unités restent formées aux âges suivants, comme le tireur sol-air, l'antiaérien mobile, l'hélicoptère d'attaque ou l'avion furtif.
+Plusieurs de ces unités restent formées aux âges suivants, comme le camion-citerne, le tireur sol-air, l'antiaérien mobile, l'hélicoptère d'attaque ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -28,7 +28,7 @@ npm run build    # produit dist/index.html, un seul fichier autonome
 
 ## Mise en ligne
 
-`.github/workflows/pages.yml` compile le jeu à chaque envoi, sans lancer les tests. Sur la branche `main`, il met ensuite le jeu en ligne sur GitHub Pages. Il faut une fois pour toutes choisir « GitHub Actions » comme source dans Settings, Pages.
+`.github/workflows/pages.yml` compile le jeu à chaque envoi, sans lancer les tests. Sur la branche `main`, il met ensuite le jeu en ligne sur GitHub Pages. Il faut une fois pour toutes choisir « GitHub Actions » comme source dans Settings, Pages. Tant que le dépôt est privé, cette mise en ligne est sautée.
 
 ## Jouer
 
@@ -70,7 +70,23 @@ Le changement d'âge se lance au quartier général. L'infanterie et les hélico
 
 Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, unités, changement d'âge. L'ordinateur, lui, paie et attend comme d'habitude. La limite de population reste en place.
 
-## Carburant
+## Véhicules et camions-citernes
+
+Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, les canons tractés et les robots n'en ont pas.
+
+- **Barre jaune** : ce qui reste. Une goutte orange signale un véhicule presque à sec. En panne, il se traîne à 30 % de sa vitesse, mais tire encore.
+- Le plein se fait tout seul à moins de trois cases d'un **quartier général, dépôt, arsenal ou raffinerie**. Il se paie en pétrole : de 6 (automitrailleuse) à 20 (char lourd) pour un réservoir vide. Le bouton « Aller faire le plein » y conduit la sélection.
+- Le **camion-citerne** (arsenal, 60 pétrole à bord) sert jusqu'à trois véhicules à la fois. Sans ordre, il va de lui-même vers ceux qui manquent de carburant, évite ceux qui sont sous le feu, et rentre se remplir. « Rester sur place » l'en empêche.
+- Un camion chargé **explose** quand il est détruit, et blesse tout le monde autour, amis compris.
+
+## Raffinerie et courant
+
+- La **raffinerie** augmente de moitié la production de trois derricks et remplit les camions deux fois plus vite. Elle explose si elle est détruite.
+- La **centrale électrique** fournit 10 de courant, le quartier général 4. Radar, batterie de missiles et raffinerie en demandent 2 ; station satellite, rampe de missiles, base de drones et station de brouillage en demandent 3.
+- S'il en manque, les bâtiments les plus récents **s'éteignent** : un radar ne voit plus que ses abords, une batterie ne tire plus, les pouvoirs ne se rechargent plus.
+- S'il en reste, chaque arsenal en prend 3 et travaille 25 % plus vite. Frapper la centrale adverse aveugle donc tout son camp.
+
+## Carburant des avions
 
 - Chaque appareil a un réservoir, affiché en jaune. Il rentre seul avant la panne sèche.
 - **Le plein se paie en pétrole** au retour à la base, au prorata de ce qui manque : de 8 (chasseur à hélice, drone armé) à 20 (avion furtif) pour un réservoir vide.

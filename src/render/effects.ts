@@ -327,6 +327,11 @@ export class Effects {
     this.spawn(x + rnd(0.3), y, z + rnd(0.3), 0.1, 1.1, 0, 0.45, 0.6, 0.15, '#ff9238', 0.85, 0, true);
   }
 
+  /** Flamme d'une torchère, au bout de sa cheminée. */
+  flare(x: number, y: number, z: number): void {
+    this.spawn(x + rnd(0.04), y, z + rnd(0.04), 0.35, 0.9, -0.1, 0.4 + Math.random() * 0.2, 0.34, 0.08, Math.random() < 0.4 ? '#ffd27a' : '#ff8a3a', 0.9, 0, true);
+  }
+
   dust(x: number, z: number): void {
     this.spawn(x + rnd(0.2), this.heightAt(x, z) + 0.1, z + rnd(0.2), rnd(0.2), 0.3, rnd(0.2), 0.9, 0.2, 0.75, '#a08a63', 0.3);
   }

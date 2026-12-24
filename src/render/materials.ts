@@ -65,7 +65,7 @@ function bind(shader: WebGLProgramParametersWithUniforms): void {
  * aPart : 0 fixe, 1-2 jambes, 3 tourelle, 4 affût qui recule, 5 canon de tourelle,
  *         6 drapeau, 7 balancier, 8 outil, 9 chargement, 10 hélice, 11 antenne tournante,
  *         12 rotor horizontal.
- * iTeam : couleur du camp + luminosité. iAnim : phase, amplitude, angle ou charge, recul ou outil.
+ * iTeam : couleur du camp + luminosité. iAnim : phase, amplitude (ou décalage de l'antenne), angle ou charge, recul ou outil.
  */
 export function modelMaterial(): MeshLambertMaterial {
   const mat = new MeshLambertMaterial({ vertexColors: true, flatShading: true });
@@ -117,7 +117,7 @@ if (aPart > 0.5) {
   } else if (aPart < 10.5) {
     p.yz = rot(p.yz, iAnim.x);
   } else if (aPart < 11.5) {
-    p.xz = rot(p.xz, uTime * 1.1);
+    p.xz = rot(p.xz, uTime * 1.1 + iAnim.y);
   } else {
     p.xz = rot(p.xz, iAnim.x);
   }

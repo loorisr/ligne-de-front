@@ -1,6 +1,7 @@
 import {
   AGES,
   AGE_UP,
+  BASE_POWER,
   BUILDINGS,
   FIBER_RANGE,
   MAX_POP,
@@ -57,6 +58,8 @@ export const ICONS = {
   back: '<svg viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7v-4.5h10v-5H10z" fill="#5f7a8e"/></svg>',
   fiber: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6" fill="#5f7a8e"/><circle cx="8" cy="12" r="2.2" fill="#efe3c4"/><path d="M8 6h6c6 0 1 9 8 9" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
   radio: '<svg viewBox="0 0 24 24"><path d="M12 11l4 10H8z" fill="#3f5563"/><circle cx="12" cy="9" r="2" fill="#b22d25"/><path d="M7.5 13a6 6 0 010-8M16.5 13a6 6 0 000-8M4.5 15.5a10 10 0 010-13M19.5 15.5a10 10 0 000-13" stroke="#1b2128" stroke-width="1.7" fill="none"/></svg>',
+  fuel: '<svg viewBox="0 0 24 24"><path d="M4 3h9v18H4z" fill="#b22d25"/><path d="M6 5h5v5H6z" fill="#efe3c4"/><path d="M3 21h11v1.500H3z" fill="#1b2128"/><path d="M13 12h2.500v5.500a1.6 1.6 0 003.2 0V9L16 6" stroke="#1b2128" stroke-width="1.7" fill="none"/><path d="M8.5 13c1.3 1.9 2 2.8 2 3.900a2 2 0 01-4 0c0-1.1.7-2 2-3.900z" fill="#f0c65a"/></svg>',
+  tanker: '<svg viewBox="0 0 24 24"><rect x="1" y="6" width="14" height="8.5" rx="3.5" fill="#efe3c4" stroke="#3f5563" stroke-width="1.6"/><path d="M16 8h3.500l3 3.500v4H16z" fill="#3f5563"/><path d="M1 15.500h21.500v2H1z" fill="#3f5563"/><circle cx="5" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="10" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="19" cy="18.5" r="2.3" fill="#1b2128"/><path d="M8 7.500c1.2 1.7 1.8 2.5 1.8 3.500a1.8 1.8 0 01-3.6 0c0-1 .6-1.8 1.8-3.500z" fill="#b22d25"/></svg>',
   demolish: '<svg viewBox="0 0 24 24"><path d="M4 20h16v-6l-4 2-2-5-3 3-3-4-4 4z" fill="#47525b"/><path d="M12 2l1 4 4-2-2 4 4 1-4 2" stroke="#b22d25" stroke-width="1.8" fill="none"/></svg>',
 };
 
@@ -87,6 +90,9 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
   { text: advance(2), done: (h) => h.age >= 2, skip: (h) => h.last < 2 },
   { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.last < 2 },
+  { text: "Dès cet âge, les véhicules brûlent du carburant : forme un camion-citerne à l'arsenal, il les sert tout seul.", done: (h) => h.trucks >= 1, skip: (h) => h.last < 2 },
+  { text: "Bâtis une centrale électrique avant de multiplier radars et missiles : sans courant, ils s'éteignent.", done: (h) => h.powerplant, skip: (h) => h.last < 2 },
+  { text: 'Bâtis une raffinerie : trois derricks y donnent moitié plus de pétrole.', done: (h) => h.refinery, skip: (h) => h.last < 2 },
   { text: advance(3), done: (h) => h.age >= 3, skip: (h) => h.last < 3 },
   { text: 'Bâtis un héliport. Surveille ton pétrole : chaque plein en consomme, et sans pétrole les appareils restent au sol.', done: (h) => h.heliport, skip: (h) => h.last < 3 || h.first > 4 },
   { text: advance(4), done: (h) => h.age >= 4, skip: (h) => h.last < 4 },
@@ -115,6 +121,9 @@ export interface Progress {
   satellite: boolean;
   pilots: number;
   jammer: boolean;
+  trucks: number;
+  powerplant: boolean;
+  refinery: boolean;
 }
 
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
@@ -146,6 +155,10 @@ export class Hud {
   onNarrow: (kind: UnitKind, remove: boolean) => void = () => {};
   /** Mode test : les réserves sont sans limite. */
   free = false;
+  /** Le courant existe à partir du deuxième âge. */
+  electric = false;
+  /** Camp du joueur, -1 pour un spectateur. */
+  viewer = -1;
   private commandKey = '';
   private infoKey = '';
   private buttons: (CommandButton | null)[] = [];
@@ -226,6 +239,12 @@ export class Hud {
     $('oil').textContent = this.free ? '∞' : String(me.oil);
     $('men').textContent = this.free ? '∞' : `${me.men}/${MEN_CAP}`;
     $('pop').textContent = `${me.pop}/${MAX_POP}`;
+    // Le courant ne compte qu'à partir de la Guerre mécanisée.
+    const grid = $('grid');
+    this.electric = me.age >= 2;
+    grid.hidden = !this.electric;
+    grid.classList.toggle('short', me.load > me.power && !this.free);
+    $('power').textContent = `${me.load}/${me.power}`;
   }
 
   flashLack(id: 'steel' | 'oil' | 'men' | 'pop'): void {
@@ -346,9 +365,11 @@ export class Hud {
     const pace = !w ? '' : w.reload >= 2 * TPS ? `<span>Recharge <b>${seconds(w.reload)} s</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span>`;
     const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
-      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${f && mine ? this.gauge(u.fuel, true) : ''}</div>` +
+      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, true) : ''}${mine && d.tanker ? this.gauge(u.ammo, true) : ''}</div>` +
       `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
       `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
+      (d.engine && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">Carburant <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
+      (d.tanker && mine ? `<span class="${u.ammo > 0.1 ? '' : 'dry'}">Citerne <b>${Math.round(u.ammo * d.tanker)}/${d.tanker} pétrole</b></span>` : '') +
       (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (w
         ? `<span>Dégâts <b>${w.damage}</b></span>` +
@@ -367,8 +388,9 @@ export class Hud {
     const cards = [...by.entries()]
       .map(([k, list]) => {
         const hp = list.reduce((n, u) => n + u.hp, 0) / list.length;
-        // Pour les appareils : réservoir le plus bas du groupe.
-        const low = UNITS[k].flight ? list.reduce((n, u) => Math.min(n, u.fuel), 1) : 1;
+        // Réservoir, ou citerne, le plus bas du groupe.
+        const { flight, engine, tanker } = UNITS[k];
+        const low = tanker ? list.reduce((n, u) => Math.min(n, u.ammo), 1) : (flight || engine) && list[0].owner === this.viewer ? list.reduce((n, u) => Math.min(n, u.fuel), 1) : 1;
         return `<button type="button" class="troop" data-kind="${k}" data-tip="${esc(UNITS[k].plural)} : cliquer pour ne garder qu'eux, Maj + clic pour les retirer"><img src="${this.portraits.get(k)}" alt="${esc(UNITS[k].plural)}"><b>${list.length}</b>${low < 1 ? `<s style="width:${Math.round(low * 100)}%"></s>` : ''}<i style="width:${Math.round(hp * 100)}%"></i></button>`;
       })
       .join('');
@@ -379,7 +401,8 @@ export class Hud {
     const b = sel.building!;
     const d = BUILDINGS[b.kind];
     const site = b.built < 1;
-    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) : site ? `En chantier, ${Math.floor(b.built * 100)} %` : '';
+    const dark = !site && !b.on;
+    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (dark ? ', sans courant' : '') : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : '';
     const q = sel.own?.queue ?? [];
     const study = sel.own?.research ?? 0;
     const queue = q.length
@@ -396,7 +419,7 @@ export class Hud {
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.power && sel.mine && !site ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
+      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
     );
   }
 

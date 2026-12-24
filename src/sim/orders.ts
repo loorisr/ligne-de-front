@@ -13,6 +13,7 @@ import { distToRect, rangeOf, type Building, type Entity, type Order, type Unit 
 import { ACQUIRE_PERIOD, approachRect, canHit, engage, findTarget } from './combat';
 import { inTrench, resetPath, steer } from './movement';
 import type { SteelNode } from './map';
+import { idleTruck, pump } from './supply';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -33,8 +34,10 @@ export function updateUnit(w: World, u: Unit): void {
     return;
   }
   const o = u.orders[0];
+  if (u.def.tanker) pump(w, u);
   if (!o) {
-    idle(w, u);
+    if (u.def.tanker) idleTruck(w, u);
+    else idle(w, u);
     return;
   }
   switch (o.k) {

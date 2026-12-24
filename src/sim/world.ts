@@ -13,6 +13,8 @@ import {
   MEN_START,
   MEN_TICKS,
   OIL_TICKS,
+  REFINERY_GAIN,
+  REFINERY_WELLS,
   START_OIL,
   START_STEEL,
   UNITS,
@@ -34,6 +36,7 @@ import { generateMap, OVERLAY_MINE, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, 
 import { Grid, moveUnits, resetPath } from './movement';
 import { canPlace, nearestNode, updateUnit } from './orders';
 import { Rng } from './rng';
+import { blast, running, serveStation, updatePower } from './supply';
 import type {
   Command,
   EntityId,
@@ -75,6 +78,9 @@ export interface Player {
   lost: number;
   /** Mode test : ressources illimitées et construction immédiate. */
   free: boolean;
+  /** Courant produit et courant demandé par ce qui ne marche pas sans. */
+  power: number;
+  load: number;
 }
 
 /** Zone découverte par un satellite, jusqu'au tic indiqué. */
@@ -150,6 +156,8 @@ export class World {
       hurt: config.players.map(() => 0),
       lost: 0,
       free: config.sandbox === true && setup.ai === null,
+      power: 0,
+      load: 0,
     }));
     for (const p of this.players) if (p.free) p.steel = p.oil = 99999;
     this.diplomacy = new Diplomacy(this);
@@ -261,6 +269,7 @@ export class World {
     this.map.version++;
     this.fields.clear();
     this.grid.rebuild(this.units);
+    updatePower(this);
     if (this.maxAge > 2) this.updateJammers();
   }
 
@@ -663,6 +672,7 @@ export class World {
     const b = this.getBuilding(cmd.building);
     const pw = b?.def.power;
     if (!b || !pw || b.owner !== p.id || !b.done || !Number.isFinite(cmd.x) || !Number.isFinite(cmd.y)) return;
+    if (!running(b)) return this.notice(p.id, 'noPower', b.cx, b.cy, b.kind);
     if (b.charge > 0) return this.notice(p.id, 'notReady');
     const S = this.map.size;
     const x = Math.min(Math.max(cmd.x, 0.5), S - 0.5);
@@ -729,8 +739,10 @@ export class World {
       this.pathsDirty = false;
       this.map.version++;
     }
+    if (this.maxAge > 1 && this.tick % 10 === 0) updatePower(this);
     this.updateEconomy();
     this.grid.rebuild(this.units);
+    if (this.maxAge > 1) for (const b of this.solid) if (b.def.station && b.done && b.hp > 0) serveStation(this, b);
     if (this.maxAge > 2) this.updateJammers();
     landShells(this);
     if (this.scans.length > 0) this.scans = this.scans.filter((s) => s.until > this.tick);
@@ -741,7 +753,7 @@ export class World {
       const u = this.units[this.tick % 2 === 0 ? i : n - 1 - i];
       if (u.hp > 0) updateUnit(this, u);
     }
-    for (const b of this.solid) if (b.done && b.hp > 0 && b.def.weapon) updatePillbox(this, b);
+    for (const b of this.solid) if (b.done && b.hp > 0 && b.def.weapon && running(b)) updatePillbox(this, b);
     moveUnits(this);
     if (this.tick % 20 === 0 && !this.config.stress) this.checkDefeat();
     this.removeDead();
@@ -751,7 +763,7 @@ export class World {
   private updateJammers(): void {
     this.jammers.length = 0;
     for (const u of this.units) if (u.def.jam && u.hp > 0) this.jammers.push({ owner: u.owner, x: u.x, y: u.y, r: u.def.jam });
-    for (const b of this.solid) if (b.def.jam && b.done && b.hp > 0) this.jammers.push({ owner: b.owner, x: b.cx, y: b.cy, r: b.def.jam });
+    for (const b of this.solid) if (b.def.jam && b.done && b.hp > 0 && b.powered) this.jammers.push({ owner: b.owner, x: b.cx, y: b.cy, r: b.def.jam });
   }
 
   /** Cette unité est-elle sous le brouillage d'un ennemi ? */
@@ -779,14 +791,35 @@ export class World {
     this.notice(u.owner, 'noFuel', u.x, u.y);
   }
 
+  /** Un véhicule vient de tomber en panne sèche. */
+  noteEmpty(u: Unit): void {
+    const p = this.players[u.owner];
+    if (this.tick - (p.lastNotice.dryTank ?? -9999) < sec(40)) return;
+    p.lastNotice.dryTank = this.tick;
+    this.notice(u.owner, 'dryTank', u.x, u.y);
+  }
+
+  /** Un bâtiment vient de s'éteindre, faute de courant. */
+  noteDark(b: Building): void {
+    const p = this.players[b.owner];
+    if (this.tick - (p.lastNotice.noPower ?? -9999) < sec(20)) return;
+    p.lastNotice.noPower = this.tick;
+    this.notice(b.owner, 'noPower', b.cx, b.cy, b.kind);
+  }
+
   private updateEconomy(): void {
+    // Derricks que les raffineries peuvent encore servir, par camp.
+    const wells = this.players.map(() => 0);
+    if (this.maxAge > 1) for (const b of this.solid) if (b.kind === 'refinery' && b.done && b.hp > 0 && b.powered) wells[b.owner] += REFINERY_WELLS;
     for (const p of this.players) if (this.tick % MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
     for (const b of this.solid) {
       if (!b.done || b.hp <= 0) continue;
       const p = this.players[b.owner];
-      if (b.charge > 0) b.charge--;
+      const on = running(b);
+      if (b.charge > 0 && on) b.charge--;
       if (b.kind === 'derrick') {
         if ((this.tick + b.id) % OIL_TICKS[p.age] === 0) p.oil++;
+        if (wells[b.owner]-- > 0 && (this.tick + b.id) % (OIL_TICKS[p.age] * REFINERY_GAIN) === 0) p.oil++;
       } else if (b.kind === 'hq') {
         if ((this.tick + b.id) % HQ_STEEL_TICKS === 0) p.steel++;
       } else if (b.kind === 'hospital') {
@@ -804,6 +837,9 @@ export class World {
         this.reachAge(p);
       }
       const q = b.queue[0];
+      if (!on) continue;
+      // Avec du courant, un arsenal gagne un tic sur quatre.
+      if (q && b.def.boost && b.powered && p.age > 1 && (this.tick + b.id) % Math.round(1 / b.def.boost) === 0) q.t++;
       // Appareil terminé mais plus de place : il attend dans le hangar.
       if (q && b.def.stands && q.t + 1 >= UNITS[q.kind].buildTime && freeStand(this, b) < 0) continue;
       if (q && ++q.t >= UNITS[q.kind].buildTime) {
@@ -905,6 +941,7 @@ export class World {
       p.pop -= u.def.pop;
       if (u.spent) continue;
       if (!u.def.auto) p.stats.losses++;
+      if (u.def.tanker) blast(this, u.owner, u.x, u.y, u.ammo / u.def.tanker);
       this.emit({ t: 'death', id: u.id, kind: u.kind, x: u.x, y: u.y, dx: u.dx, dy: u.dy, owner: u.owner });
     }
     if (deadUnits) {
@@ -932,6 +969,7 @@ export class World {
         }
         this.map.version++;
       }
+      if (b.kind === 'refinery' && b.done) blast(this, b.owner, b.cx, b.cy, 1.8);
       this.emit({ t: 'collapse', kind: b.kind, x: b.cx, y: b.cy, owner: b.owner });
     }
     if (deadBuildings) {
@@ -996,6 +1034,8 @@ export class World {
       mix(u.cooldown);
       mix(u.orders.length);
       if (u.def.flight) mix(u.fuel * 64 + u.ammo);
+      if (u.def.engine) mix(u.fuel);
+      if (u.def.tanker) mix(u.ammo);
       if (this.maxAge > 2) mix(u.jam * 1024 + u.aps * 2 + (u.fiber ? 1 : 0));
     }
     for (const b of this.buildings) {
@@ -1003,6 +1043,7 @@ export class World {
       mix(b.hp);
       mix(b.progress);
       if (b.def.power) mix(b.charge);
+      if (b.def.draw && this.maxAge > 1) mix(b.powered ? 1 : 0);
     }
     return h >>> 0;
   }
@@ -1060,6 +1101,7 @@ const RANK: Record<UnitKind, number> = {
   flak: 4,
   aav: 4,
   jammer: 4,
+  truck: 5,
   operator: 5,
   spg: 5,
   gun: 5,

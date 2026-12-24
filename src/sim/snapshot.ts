@@ -2,6 +2,7 @@ import { power } from './diplomacy';
 import { BUILDING_KINDS, UNIT_KINDS, UNITS, type AgeId, type UnitKind } from './data';
 import { distToEntity, type Unit } from './entities';
 import { inTrench } from './movement';
+import { running } from './supply';
 import type { EntityId, OfferKind, PlayerId, Relation, SimEvent } from './types';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
 import type { PlayerStats, World } from './world';
@@ -12,9 +13,9 @@ export const SPECTATOR = -1;
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
 export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12, fuel: 13 } as const;
 export const U_STRIDE = 14;
-/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé. */
-export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9 } as const;
-export const B_STRIDE = 10;
+/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant. */
+export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10 } as const;
+export const B_STRIDE = 11;
 
 export const F_MOVING = 1;
 export const F_WORKING = 2;
@@ -30,7 +31,7 @@ export const F_LANDING = 256;
 export const F_JAMMED = 512;
 export const F_FIBER = 1024;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -48,6 +49,9 @@ export interface MyState {
   men: number;
   pop: number;
   age: AgeId;
+  /** Courant produit et courant demandé. */
+  power: number;
+  load: number;
 }
 
 /** Ce que chacun sait des accords en cours. Les offres ne sont connues que des intéressés. */
@@ -91,6 +95,8 @@ function orderCode(u: Unit): number {
     if (u.homing || (!o && !u.target)) return u.home ? 9 : 10;
     return u.target || o?.k === 'attack' ? 3 : 8;
   }
+  if (u.def.tanker && !o) return u.returning ? 15 : u.target || u.working ? 14 : 0;
+  if (u.def.engine && u.fuel <= 0) return 16;
   if (!o) return u.target ? 3 : 0;
   if (o.k === 'move') return o.attack ? 2 : 1;
   return o.k === 'attack' ? 3 : o.k === 'harvest' ? 4 : 5;
@@ -153,9 +159,9 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.hp] = Math.max(0, u.hp / u.def.hp);
     units[o + U.flags] = flags;
     units[o + U.order] = orderCode(u);
-    // Munitions d'un avion, ou charge de la protection active d'un char.
-    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.aps ? 1 - u.aps / u.def.aps : 1;
-    units[o + U.fuel] = u.def.flight ? u.fuel / u.def.flight.fuel : 0;
+    // Munitions d'un avion, chargement d'un camion-citerne, ou charge de la protection active d'un char.
+    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.tanker ? u.ammo / u.def.tanker : u.def.aps ? 1 - u.aps / u.def.aps : 1;
+    units[o + U.fuel] = u.def.flight ? u.fuel / u.def.flight.fuel : u.def.engine ? Math.min(1, u.fuel / u.def.engine.range) : 0;
   });
 
   const known = w.buildings.filter((b) => all || canSee(w, viewer, b));
@@ -173,6 +179,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     buildings[o + B.train] = q ? q.t / UNITS[q.kind].buildTime : 0;
     buildings[o + B.ax] = b.ax;
     buildings[o + B.ay] = b.ay;
+    buildings[o + B.on] = !b.done || running(b) ? 1 : 0;
   });
 
   let events = w.events;
@@ -228,7 +235,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     events,
     vis: p && (full || w.tick % 5 === 0) ? p.vis.slice() : null,
     nodes,
-    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age },
+    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age, power: p.power, load: p.load },
     own: all
       ? []
       : w.solid

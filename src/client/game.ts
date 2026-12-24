@@ -1,4 +1,4 @@
-import { AGES, AGE_UP, BUILDINGS, FIBER_RANGE, nextAge, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type UnitKind } from '../sim/data';
+import { AGES, AGE_UP, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, nextAge, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type UnitKind } from '../sim/data';
 import { F_FIBER, F_FLYING, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
 import type { Command, GameConfig, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
@@ -31,20 +31,21 @@ const BUILD_SLOTS: BuildingKind[] = [
   'hospital', 'airfield', 'radar', 'hq',
   'trench', 'wire', 'pillbox', 'flaktower',
 ];
-/** Seconde page, quand la partie va au moins jusqu'à la Guerre froide. */
+/** Seconde page, dès que la partie dépasse la Grande Guerre. */
 const MODERN_SLOTS: BuildingKind[] = [
-  'heliport', 'sam', 'mines', 'flaktower',
-  'satellite', 'silo', 'jamtower', 'dronepad',
+  'powerplant', 'refinery', 'flaktower', 'heliport',
+  'sam', 'mines', 'satellite', 'silo',
+  'jamtower', 'dronepad',
 ];
 /** Ce que chaque âge apporte : chantiers annoncés à l'arrivée, puis résumé du bouton. */
 const AGE_NEWS: Record<number, string> = {
-  2: "l'arsenal et les chantiers ont de nouveaux modèles",
+  2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie et l'aérodrome. Les véhicules ont désormais besoin de carburant",
   3: "les sapeurs peuvent bâtir l'héliport, la batterie de missiles et des champs de mines",
   4: 'les sapeurs peuvent bâtir la station satellite et la rampe de missiles de croisière',
   5: 'les sapeurs peuvent bâtir la base de drones et la station de brouillage',
 };
 const AGE_GAINS: Record<number, string> = {
-  2: 'nouveaux blindés, avions, radar, défense antiaérienne',
+  2: 'nouveaux blindés, avions, radar, défense antiaérienne, raffinerie, centrale électrique, camions-citernes',
   3: 'hélicoptères, avions à réaction, lance-roquettes multiples, missiles sol-air, mines',
   4: "avion furtif, hélicoptère d'attaque, satellite, missiles de croisière, tireur d'élite",
   5: 'drones et leurs pilotes, brouillage, robots',
@@ -74,6 +75,8 @@ const NOTICES: Record<NoticeCode, string> = {
   nodeEmpty: 'Gisement épuisé, des sapeurs sont inactifs',
   noFuel: 'Plus assez de pétrole pour faire le plein : des appareils restent au sol',
   notReady: 'Pas encore prêt',
+  dryTank: "Véhicule en panne sèche : envoie un camion-citerne ou ramène-le près d'un dépôt",
+  noPower: 'Courant insuffisant : construis une centrale électrique',
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -220,6 +223,8 @@ export class Game {
     $('perf').hidden = !this.perf;
     this.active = kind !== 'demo';
     this.hud.free = kind === 'play' && config.sandbox === true;
+    this.hud.viewer = this.viewer;
+    this.hud.electric = false;
     if (this.hud.free && !from) this.hud.toast("Mode test : ressources illimitées, tout se construit aussitôt. L'ordinateur, lui, joue normalement.", false, 7000);
     this.refreshCommands();
   }
@@ -409,7 +414,7 @@ export class Game {
 
   /** Suit la fin de la partie après une élimination. */
   spectate(): void {
-    this.viewer = -1;
+    this.viewer = this.hud.viewer = -1;
     this.kind = 'watch';
     this.me = null;
     this.ended = false;
@@ -489,14 +494,16 @@ export class Game {
       const [full, craft, base] = STAND_NOUNS[kind]!;
       text = `${full} : ${BUILDINGS[kind].stands!.length} ${craft} au maximum par ${base}`;
     }
+    if (code === 'noPower' && kind) text = `Courant insuffisant, à l'arrêt : ${BUILDINGS[kind].name.toLowerCase()}. Construis une centrale électrique`;
     const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase';
     const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
     if (lack) this.hud.flashLack(lack);
-    this.hud.toast(text, alarm || lack !== null || code === 'badPlace' || code === 'noFuel');
+    this.hud.toast(text, alarm || lack !== null || code === 'badPlace' || code === 'noFuel' || code === 'dryTank' || code === 'noPower');
     if (x !== undefined && y !== undefined) {
       this.lastAlert = { x, y, tick: this.tick };
       if (alarm) this.minimap.alert(x, y);
       if (code === 'built') this.minimap.alert(x, y, '#fff6dd');
+      if (code === 'dryTank' || code === 'noPower') this.minimap.alert(x, y, '#f0c65a');
     }
     this.audio.play(alarm ? 'alert' : code === 'built' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
   }
@@ -850,7 +857,7 @@ export class Game {
       const ids = units.map((u) => u.id);
       if (units.every((u) => u.kind === 'worker')) {
         // La douzième case ouvre une seconde page : les autres gardent leur touche.
-        const paged = this.maxAge >= 3;
+        const paged = this.maxAge >= 2;
         const slots = !paged ? BUILD_SLOTS : this.page === 0 ? BUILD_SLOTS.slice(0, 11) : MODERN_SLOTS;
         slots.forEach((kind, slot) => {
           const d = BUILDINGS[kind];
@@ -872,11 +879,11 @@ export class Game {
             },
           });
         });
-        if (this.maxAge === 1) list.push(this.stopButton(11, ids));
-        if (paged) {
+        if (!paged) list.push(this.stopButton(11, ids));
+        else {
           list.push({
             slot: 11,
-            title: this.page === 0 ? 'Bâtiments modernes' : 'Autres bâtiments',
+            title: this.page === 0 ? (this.maxAge >= 3 ? 'Énergie et bâtiments modernes' : 'Énergie et défense antiaérienne') : 'Premiers bâtiments',
             desc: this.page === 0 ? this.modernList() : 'Revient à la première page.',
             icon: this.page === 0 ? ICONS.next : ICONS.back,
             run: () => {
@@ -917,7 +924,8 @@ export class Game {
         });
         return list;
       }
-      list.push({
+      const trucks = units.every((u) => UNITS[u.kind].tanker);
+      if (!trucks) list.push({
         slot: 0,
         title: "Marche d'attaque",
         desc: 'Avance en combattant tout ce qui se présente. Clique ensuite sur la destination.',
@@ -925,17 +933,27 @@ export class Game {
         active: this.input.mode?.t === 'attack',
         run: () => this.input.toggleMode({ t: 'attack' }),
       });
-      list.push(this.stopButton(1, ids));
+      list.push(trucks ? { ...this.stopButton(1, ids), title: 'Ravitailler les environs', icon: ICONS.tanker, desc: `Sert seul les véhicules à court dans un rayon de ${CLIENT_RANGE} cases et rentre se remplir.` } : this.stopButton(1, ids));
       list.push({
         slot: 2,
-        title: 'Tenir la position',
-        desc: 'Tire sur ce qui passe à portée, sans jamais poursuivre.',
+        title: trucks ? 'Rester sur place' : 'Tenir la position',
+        desc: trucks ? "Ne bouge plus : fait le plein des véhicules qui s'approchent." : 'Tire sur ce qui passe à portée, sans jamais poursuivre.',
         icon: ICONS.hold,
         run: () => {
           this.send({ t: 'hold', units: ids });
           this.audio.play('order');
         },
       });
+      const motors = units.filter((u) => UNITS[u.kind].engine || UNITS[u.kind].tanker);
+      if (motors.length > 0) {
+        list.push({
+          slot: 4,
+          title: trucks ? 'Remplir la citerne' : 'Aller faire le plein',
+          desc: `Conduit ${trucks ? 'les camions' : 'les véhicules'} au plus proche point de ravitaillement : quartier général, dépôt, arsenal ou raffinerie.`,
+          icon: ICONS.fuel,
+          run: () => this.refuel(motors),
+        });
+      }
       const pilots = units.filter((u) => UNITS[u.kind].weapon?.launch);
       if (pilots.length > 0) {
         const fiber = pilots.every((u) => u.flags & F_FIBER);
@@ -1006,6 +1024,8 @@ export class Game {
     const p = BUILDINGS[kind].power!;
     const scan = p.kind === 'scan';
     const wait = Math.ceil((this.own.get(id)?.charge ?? 0) / TPS);
+    const dark = this.view.buildings.get(id)?.on === false;
+    const locked = dark ? 'Pas de courant : construis une centrale électrique' : wait > 0 ? `Prêt dans ${wait} s` : undefined;
     return {
       slot,
       title: scan ? 'Photographier une zone' : 'Tirer un missile de croisière',
@@ -1015,13 +1035,46 @@ export class Game {
       cost: p.cost,
       icon: scan ? ICONS.satellite : ICONS.cruise,
       wait,
-      locked: wait > 0 ? `Prêt dans ${wait} s` : undefined,
+      locked,
       active: this.input.mode?.t === 'power' && this.input.mode.kind === kind,
       run: () => {
-        if (wait > 0) this.refuse(`Prêt dans ${wait} s`);
+        if (locked) this.refuse(locked);
         else if (!lack(p.cost)) this.input.toggleMode({ t: 'power', building: id, kind });
       },
     };
+  }
+
+  /** Envoie chaque véhicule au point de ravitaillement le plus proche, au bord du bâtiment. */
+  private refuel(units: UnitView[]): void {
+    const groups = new Map<BuildingView, UnitView[]>();
+    for (const u of units) {
+      let best: BuildingView | null = null;
+      let bestD = Infinity;
+      for (const b of this.view.buildings.values()) {
+        if (b.owner !== this.viewer || b.built < 1 || !BUILDINGS[b.kind].station) continue;
+        const d = Math.hypot(b.tx + BUILDINGS[b.kind].w / 2 - u.x, b.ty + BUILDINGS[b.kind].h / 2 - u.y);
+        if (d < bestD) {
+          bestD = d;
+          best = b;
+        }
+      }
+      if (best) groups.set(best, [...(groups.get(best) ?? []), u]);
+    }
+    if (groups.size === 0) return this.refuse('Plus aucun point de ravitaillement');
+    for (const [b, list] of groups) {
+      // Un point libre devant la façade tournée vers le groupe.
+      const { w, h } = BUILDINGS[b.kind];
+      const cx = b.tx + w / 2;
+      const cy = b.ty + h / 2;
+      const dx = list.reduce((n, u) => n + u.x, 0) / list.length - cx;
+      const dy = list.reduce((n, u) => n + u.y, 0) / list.length - cy;
+      const k = Math.min((w / 2 + 1.2) / Math.max(0.01, Math.abs(dx)), (h / 2 + 1.2) / Math.max(0.01, Math.abs(dy)));
+      const x = cx + dx * k;
+      const y = cy + dy * k;
+      this.send({ t: 'move', units: list.map((u) => u.id), x, y, attack: false, queue: false });
+      this.view.ping(x, y, '#f0c65a');
+    }
+    this.audio.play('order');
   }
 
   /** Noms des bâtiments de la seconde page accessibles dans cette partie. */
@@ -1151,10 +1204,11 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
+      else if (UNITS[u.kind].tanker) p.trucks++;
       else if (!UNITS[u.kind].auto) p.army++;
       if (u.kind === 'operator') p.pilots++;
       if (u.kind === 'jammer') p.jammer = true;
@@ -1168,6 +1222,8 @@ export class Game {
       if (b.kind === 'airfield') p.airfield = true;
       if (b.kind === 'heliport') p.heliport = true;
       if (b.kind === 'satellite') p.satellite = true;
+      if (b.kind === 'powerplant') p.powerplant = true;
+      if (b.kind === 'refinery') p.refinery = true;
       if (b.kind === 'jamtower') p.jammer = true;
       if (b.kind === 'trench') p.trench++;
     }

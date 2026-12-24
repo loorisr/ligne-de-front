@@ -1,5 +1,6 @@
 import { BUILDINGS, MAX_POP, UNITS, sec, type AgeId, type BuildingKind, type UnitKind } from '../sim/data';
 import { distToRect, type Building, type Unit } from '../sim/entities';
+import { running } from '../sim/supply';
 import { lineTiles } from '../sim/geometry';
 import { OVERLAY_TRENCH } from '../sim/map';
 import { canPlace } from '../sim/orders';
@@ -45,6 +46,8 @@ interface Level {
   swarm: number;
   robots: number;
   jammers: number;
+  /** Camions-citernes au plus. */
+  trucks: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -75,6 +78,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     swarm: 2,
     robots: 2,
     jammers: 0,
+    trucks: 1,
   },
   normal: {
     period: 24,
@@ -103,6 +107,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     swarm: 4,
     robots: 4,
     jammers: 1,
+    trucks: 2,
   },
   hard: {
     period: 12,
@@ -131,10 +136,13 @@ export const LEVELS: Record<Difficulty, Level> = {
     swarm: 4,
     robots: 6,
     jammers: 2,
+    trucks: 3,
   },
 };
 
 type Phase = 'gather' | 'stage' | 'assault';
+
+const thirsty = (u: Unit): boolean => u.def.engine !== undefined && u.fuel < u.def.engine.range * 0.3;
 
 /** Intérêt d'un bâtiment pour nos bombardiers. */
 const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
@@ -154,6 +162,8 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   heliport: 10,
   satellite: 8,
   silo: 10,
+  refinery: 10,
+  powerplant: 11,
 };
 
 /** Qui tient chaque rôle, de la Guerre froide à aujourd'hui. */
@@ -248,6 +258,7 @@ export class AiBrain {
     if (planes.length > 0) this.fly(w, planes, bases, out);
     if (this.age === 5) this.electronicWar(w, army, planes, bases, out);
     if (this.age >= 4) this.powers(w, bases, saving, out);
+    if (this.age > 1) this.refuel(army, bases, out);
     return out;
   }
 
@@ -322,6 +333,7 @@ export class AiBrain {
       const raided = w.tick - this.airSeen < sec(240);
       if (raided && count('flaktower') < (this.level.fortify ? 2 : 1)) plan.unshift('flaktower');
       if (count('airfield') < 1 && done('arsenal') >= 1) plan.push('airfield');
+      if (count('refinery') < 1 && done('derrick') >= Math.min(2, this.level.derricks) && done('arsenal') >= 1) plan.push('refinery');
       if (this.level.fortify && count('radar') < 1 && done('airfield') >= 1) plan.push('radar');
       if (count('airfield') < this.level.airfields && done('radar') >= 1) plan.push('airfield');
       if (this.level.fortify && count('derrick') < this.level.derricks + (p.age >= 3 ? 2 : 1) && done('airfield') >= 1) plan.push('derrick');
@@ -362,6 +374,12 @@ export class AiBrain {
     }
 
     const building = bases.filter((b) => !b.done).length;
+    // Du courant d'abord, pour ce qui est éteint comme pour ce qui va être construit.
+    if (p.age > 1 && done('arsenal') >= 1 && bases.every((b) => b.done || b.kind !== 'powerplant')) {
+      const next = plan.length > 0 && BUILDINGS[plan[0]].boost === undefined ? (BUILDINGS[plan[0]].draw ?? 0) : 0;
+      const wip = bases.reduce((n, b) => n + (b.done || b.def.boost !== undefined ? 0 : (b.def.draw ?? 0)), 0);
+      if (p.load + wip + next > p.power && (next > 0 || bases.some((b) => b.done && !running(b)))) plan.unshift('powerplant');
+    }
     if (building >= 2 || plan.length === 0) return 0;
     const kind = plan[0];
     const def = BUILDINGS[kind];
@@ -591,6 +609,8 @@ export class AiBrain {
     const machines = modern ? weight(false) : 0;
     const shops = modern ? [...bases].sort((a, b) => Number(b.kind === 'arsenal') - Number(a.kind === 'arsenal') || a.id - b.id) : bases;
     let tankFund = 0;
+    const engines = army.filter((u) => u.def.engine).length;
+    const trucks = engines >= 2 ? Math.min(this.level.trucks, Math.ceil(engines / 6)) : 0;
     for (const b of shops) {
       if (!b.done || b.kind === 'hq' || b.def.trains.length === 0) continue;
       if (!b.rally && home && !b.def.stands) {
@@ -618,6 +638,8 @@ export class AiBrain {
         if (count('recon') < this.level.scouts) {
           if (w.tick - this.scoutLost > sec(40)) order(b, 'recon', 0);
         } else if (army.length >= 6 && count('kamikaze') < this.level.swarm) order(b, 'kamikaze', reserve);
+      } else if (b.kind === 'arsenal' && modern && has('truck') < trucks && order(b, 'truck', 0)) {
+        continue;
       } else if (roles && b.kind === 'barracks') {
         if (foot > 30 && machines < foot * 0.7) continue;
         const troops = has(roles.line);
@@ -716,7 +738,7 @@ export class AiBrain {
       const aid = !threat && dip !== null && this.aidAlly(w, dip, reserve, out);
       if (!threat && !aid) this.garrison(w, reserve, front, out);
       const size = reserve.reduce((n, u) => n + u.def.pop, 0);
-      const heavies = reserve.filter((u) => u.def.armor === 'gun' || u.def.armor === 'vehicle' || u.def.armor === 'light').length;
+      const heavies = reserve.filter((u) => u.def.armor === 'gun' || u.def.armor === 'vehicle' || (u.def.armor === 'light' && !u.def.tanker)).length;
       // À effectif plein, attendre davantage ne sert plus à rien.
       const me = w.players[this.player];
       const crowded = me.pop >= MAX_POP - 6;
@@ -757,7 +779,7 @@ export class AiBrain {
       }
       return;
     }
-    const idle = force.filter((u) => u.orders.length === 0 && !u.target);
+    const idle = force.filter((u) => u.orders.length === 0 && !u.target && !u.returning);
     if (idle.length > force.length * 0.4) this.assault(w, idle, out);
     // Les renforts rejoignent l'assaut par paquets.
     if (reserve.length >= 8 && !threat) {
@@ -791,8 +813,27 @@ export class AiBrain {
     return true;
   }
 
+  /** Sans camion pour s'en occuper, un véhicule de réserve presque à sec rentre faire le plein. */
+  private refuel(army: Unit[], bases: Building[], out: Command[]): void {
+    if (army.some((u) => u.def.tanker && !u.returning)) return;
+    for (const u of army) {
+      if (!thirsty(u) || this.force.has(u.id) || u.orders.length > 0) continue;
+      let best: Building | null = null;
+      let bestD = Infinity;
+      for (const b of bases) {
+        if (!b.def.station || !b.done) continue;
+        const d = distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h);
+        if (d < bestD) {
+          bestD = d;
+          best = b;
+        }
+      }
+      if (best && bestD > 2) out.push({ t: 'move', units: [u.id], x: best.cx, y: best.cy });
+    }
+  }
+
   private garrison(w: World, reserve: Unit[], front: { x: number; y: number }, out: Command[]): void {
-    const loose = reserve.filter((u) => u.orders.length === 0);
+    const loose = reserve.filter((u) => u.orders.length === 0 && !u.target && !u.returning && !thirsty(u));
     if (loose.length === 0) return;
     if (Math.abs(reserve.length - this.garrisoned) < 3 && w.tick - this.garrisonTick < sec(25)) return;
     const far = loose.some((u) => (u.x - front.x) ** 2 + (u.y - front.y) ** 2 > 64);

@@ -115,6 +115,12 @@ input:focus-visible {
   width: 24px;
   height: 24px;
 }
+.stock[hidden] {
+  display: none;
+}
+.stock.short b {
+  color: #ffd0c8;
+}
 .stock.lack {
   background: var(--red);
   color: #fff;
@@ -1082,6 +1088,16 @@ input:focus-visible {
   #diplo {
     max-height: calc(100% - 340px);
   }
+  /* Le courant passe sous la barre, trop étroite pour un cinquième compteur. */
+  #grid {
+    position: absolute;
+    left: 8px;
+    top: 48px;
+    height: 32px;
+    padding: 0 9px;
+    border: 0;
+    background: var(--blue);
+  }
   #diplo-btn {
     position: absolute;
     right: 8px;
@@ -1125,6 +1141,14 @@ input:focus-visible {
 @media (prefers-reduced-motion: no-preference) {
   .toast {
     animation: drop 0.16s ease-out;
+  }
+  .stock.short svg {
+    animation: short 0.9s steps(2, jump-none) infinite;
+  }
+  @keyframes short {
+    to {
+      opacity: 0.25;
+    }
   }
   @keyframes drop {
     from {

@@ -63,11 +63,11 @@ describe('Guerre froide et Guerre de précision', () => {
       expect(hq(w).research).toBe(0);
     }
     expect(trainable('barracks', 3)).toEqual(['assault', 'gpmg', 'rpg', 'manpads']);
-    expect(trainable('arsenal', 3)).toEqual(['apc', 'tank60', 'rockets', 'aav']);
+    expect(trainable('arsenal', 3)).toEqual(['apc', 'tank60', 'rockets', 'aav', 'truck']);
     expect(trainable('airfield', 3)).toEqual(['mig', 'striker']);
     expect(trainable('heliport', 3)).toEqual(['heli']);
     expect(trainable('barracks', 4)).toEqual(['ranger', 'gpmg', 'atgm', 'manpads', 'sniper']);
-    expect(trainable('arsenal', 4)).toEqual(['ifv', 'tank90', 'rockets', 'spg', 'aav']);
+    expect(trainable('arsenal', 4)).toEqual(['ifv', 'tank90', 'rockets', 'spg', 'aav', 'truck']);
     expect(trainable('airfield', 4)).toEqual(['jet', 'stealth']);
     expect(trainable('heliport', 4)).toEqual(['gunship']);
   });

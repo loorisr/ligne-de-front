@@ -2,6 +2,7 @@ import { FIBER_SPEED, JAM_DRIFT, SCRAMBLE_RANGE, sec } from './data';
 import { ACQUIRE_PERIOD, canHit, detonate, findTarget, fire } from './combat';
 import { distToEntity, type Building, type Entity, type Unit } from './entities';
 import { nextOrder } from './orders';
+import { running } from './supply';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -89,6 +90,8 @@ function parked(w: World, u: Unit): void {
     return;
   }
   if (u.rearm > 0) {
+    // Une base de drones sans courant ne recharge plus rien.
+    if (!running(b)) return;
     if (--u.rearm === 0 && !refuel(w, u)) u.rearm = 1;
     return;
   }

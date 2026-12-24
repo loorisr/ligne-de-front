@@ -1,7 +1,8 @@
-import { JAM_SPEED, MINE_DAMAGE, MINE_SPLASH, SUPPRESS_SPEED } from './data';
+import { DRY_SPEED, JAM_SPEED, MINE_DAMAGE, MINE_SPLASH, SUPPRESS_SPEED } from './data';
 import type { Unit } from './entities';
 import { DIR_X, DIR_Y } from './flowfield';
 import { OVERLAY_MINE, OVERLAY_TRENCH, OVERLAY_WIRE } from './map';
+import { burn } from './supply';
 import type { World } from './world';
 
 const WP_PERIOD = 10;
@@ -78,6 +79,7 @@ export function steer(
   let speed = u.def.speed * map.speedAt(Math.floor(u.y) * map.size + Math.floor(u.x), cls);
   if (u.suppress > 0) speed *= SUPPRESS_SPEED;
   if (u.jam > 0) speed *= JAM_SPEED;
+  if (u.def.engine && u.fuel <= 0) speed *= DRY_SPEED;
   const step = Math.min(speed, d);
   u.vx = (dx / d) * step;
   u.vy = (dy / d) * step;
@@ -138,6 +140,7 @@ export function moveUnits(w: World): void {
     }
     if (!u.moving) continue;
     displace(w, u, u.vx, u.vy);
+    if (u.def.engine) burn(w, u);
     if (u.def.weapon) u.setup = u.def.weapon.setup;
     const i = Math.floor(u.y) * map.size + Math.floor(u.x);
     if (map.overlay[i] === OVERLAY_MINE) {
@@ -163,7 +166,7 @@ export function moveUnits(w: World): void {
       } else {
         const dx = u.x - u.sx;
         const dy = u.y - u.sy;
-        const expected = u.def.speed * 20 * 0.12;
+        const expected = u.def.speed * 20 * 0.12 * (u.def.engine && u.fuel <= 0 ? DRY_SPEED : 1);
         if (dx * dx + dy * dy < expected * expected && u.suppress === 0 && u.jam === 0) u.stuck++;
         else u.stuck = 0;
       }

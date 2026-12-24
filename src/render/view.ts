@@ -1,4 +1,5 @@
 import {
+  BoxGeometry,
   BufferGeometry,
   Color,
   DirectionalLight,
@@ -24,7 +25,7 @@ import {
   WebGLRenderTarget,
   type DataTexture,
 } from 'three';
-import { BUILDINGS, BUILDING_KINDS, FIBER_RANGE, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, BUILDING_KINDS, FIBER_RANGE, PUMP_RANGE, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
 import { generateMap, type GameMap } from '../sim/map';
 import {
   B,
@@ -100,6 +101,10 @@ export interface BuildingView {
   train: number;
   ax: number;
   ay: number;
+  /** Faux si le bâtiment est arrêté faute de courant. */
+  on: boolean;
+  /** Angle perdu par une antenne pendant qu'elle est à l'arrêt. */
+  spin: number;
   /** Faux si le bâtiment n'est plus en vue : dernière image connue. */
   live: boolean;
   seen: number;
@@ -145,6 +150,32 @@ function dashedRing(dashes: number, inner: number): BufferGeometry {
   return g;
 }
 
+/** Part de réservoir sous laquelle un véhicule est signalé. */
+const LOW_FUEL = 0.25;
+/** Vitesse des antennes tournantes, la même que dans modelMaterial. */
+const DISH_SPEED = 1.1;
+const BOLT: [number, number][] = [[0.12, 0.66], [-0.38, -0.08], [-0.06, -0.08], [-0.14, -0.66], [0.38, 0.1], [0.06, 0.1]];
+const DROP: [number, number][] = [[0, 0.66], [-0.2, 0.28], [-0.36, -0.02], [-0.36, -0.28], [-0.2, -0.5], [0, -0.57], [0.2, -0.5], [0.36, -0.28], [0.36, -0.02], [0.2, 0.28]];
+
+/** Pastille sombre avec un dessin plein au centre, à montrer face à la caméra. */
+function badge(shape: [number, number][], css: string): BufferGeometry {
+  const pos: number[] = [];
+  const colors: number[] = [];
+  const fan = (points: [number, number][], z: number, c: Color): void => {
+    for (let i = 0; i < points.length; i++) {
+      const [a, b] = [points[i], points[(i + 1) % points.length]];
+      pos.push(0, 0, z, a[0], a[1], z, b[0], b[1], z);
+      for (let k = 0; k < 3; k++) colors.push(c.r, c.g, c.b);
+    }
+  };
+  fan(Array.from({ length: 20 }, (_, i) => [Math.cos((i / 20) * Math.PI * 2), Math.sin((i / 20) * Math.PI * 2)] as [number, number]), 0, col('#1a1712'));
+  fan(shape, 0.01, col(css));
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new Float32BufferAttribute(colors, 3));
+  return g;
+}
+
 const HEAD_HEIGHT: Record<UnitKind, number> = {
   worker: 1.05, rifle: 1.05, mg: 1, cavalry: 1.6, gun: 1.1, tank: 1.35,
   soldier: 1.05, lmg: 0.95, bazooka: 1.1, car: 1.15, medium: 1.25, heavy: 1.5, howitzer: 1.25, flak: 1.35, fighter: 0.95, bomber: 1.1,
@@ -152,14 +183,21 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
   assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
+  truck: 1.15,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
   arsenal: [
     [1.3, 2.4, -0.85],
     [1.3, 2, -0.35],
+  ],
+  refinery: [[1.62, 2.75, -1.08]],
+  powerplant: [
+    [-0.62, 2.35, -0.55],
+    [-0.62, 2.35, -0.55],
+    [1.02, 2.6, -1.02],
   ],
 };
 
@@ -204,6 +242,10 @@ export class WorldView {
   private bigRings!: InstancedMesh;
   private zones!: InstancedMesh;
   private tiles!: InstancedMesh;
+  /** Pictogrammes : panne de courant, panne de carburant. */
+  private bolts!: InstancedMesh;
+  private drops!: InstancedMesh;
+  private hoses!: InstancedMesh;
   private rally!: Line;
   private range!: Mesh;
   private ghost: Mesh | null = null;
@@ -225,7 +267,7 @@ export class WorldView {
   /** Altitude des avions disparus dans le dernier état reçu. */
   private lost = new Map<number, { alt: number; jammed: boolean }>();
   private lastFrame = 0;
-  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0 };
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, hoses: 0 };
   private tileList: { x: number; y: number; ok: boolean }[] = [];
   private tmp = new Vector3();
   private m4 = new Matrix4();
@@ -307,7 +349,7 @@ export class WorldView {
     const overlay = (geo: BufferGeometry, cap: number, opacity: number, depth: boolean, order: number): InstancedMesh => {
       const mesh = new InstancedMesh(
         geo,
-        new MeshBasicMaterial({ transparent: true, opacity, depthTest: depth, depthWrite: false }),
+        new MeshBasicMaterial({ transparent: true, opacity, depthTest: depth, depthWrite: false, vertexColors: geo.hasAttribute('color') }),
         cap,
       );
       mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -318,6 +360,9 @@ export class WorldView {
       return mesh;
     };
     this.bars = overlay(new PlaneGeometry(1, 1), 1600, 1, false, 9);
+    this.bolts = overlay(badge(BOLT, '#f6cf4a'), 48, 1, false, 10);
+    this.drops = overlay(badge(DROP, '#f0a03c'), 160, 1, false, 10);
+    this.hoses = overlay(new BoxGeometry(1, 0.05, 0.05), 96, 1, true, 3);
     const ring = new RingGeometry(0.88, 1, 28);
     ring.rotateX(-Math.PI / 2);
     this.rings = overlay(ring, 700, 0.95, true, 3);
@@ -351,7 +396,7 @@ export class WorldView {
   remember(list: Remembered[]): void {
     for (const [id, kind, owner, tx, ty, hp, built] of list) {
       if (!BUILDINGS[kind]) continue;
-      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, live: false, seen: 0, turret: 0, kick: 0 });
+      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
     }
     this.trenchDirty = true;
   }
@@ -432,7 +477,7 @@ export class WorldView {
           kind: BUILDING_KINDS[d[o + B.kind]],
           owner: d[o + B.owner],
           tx: d[o + B.tx], ty: d[o + B.ty],
-          hp: 1, built: 0, train: 0, ax: 1, ay: 0, live: true, seen: 0, turret: 0, kick: 0,
+          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
         };
         this.buildings.set(id, v);
         this.trenchDirty = true;
@@ -443,6 +488,7 @@ export class WorldView {
       v.train = d[o + B.train];
       v.ax = d[o + B.ax];
       v.ay = d[o + B.ay];
+      v.on = d[o + B.on] > 0;
       v.live = true;
       v.seen = this.snapNo;
     }
@@ -756,8 +802,8 @@ export class WorldView {
     this.updateFog(dt);
     this.updateCamera();
     const alpha = Math.min(1.15, (now - this.snapAt) / this.interval);
-    this.dirty.bars = this.dirty.rings = this.dirty.bigRings = this.dirty.tiles = this.dirty.zones = 0;
-    this.drawUnits(alpha, dt);
+    for (const k in this.dirty) this.dirty[k as keyof typeof this.dirty] = 0;
+    this.drawUnits(alpha, dt, now);
     this.drawBuildings(dt);
     this.drawMarks(dt);
     this.drawZones();
@@ -767,6 +813,9 @@ export class WorldView {
     this.finish(this.bigRings, this.dirty.bigRings);
     this.finish(this.tiles, this.dirty.tiles);
     this.finish(this.zones, this.dirty.zones);
+    this.finish(this.bolts, this.dirty.bolts);
+    this.finish(this.drops, this.dirty.drops);
+    this.finish(this.hoses, this.dirty.hoses);
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn = this.renderer.info.render.triangles;
   }
@@ -799,7 +848,7 @@ export class WorldView {
     }
   }
 
-  private drawUnits(alpha: number, dt: number): void {
+  private drawUnits(alpha: number, dt: number, now: number): void {
     for (const k of UNIT_KINDS) this.unitModels[k].begin();
     const turn = 1 - Math.exp(-dt * 12);
     for (const u of this.units.values()) {
@@ -853,6 +902,13 @@ export class WorldView {
       }
       if (chosen || this.hovered === u.id || u.hp < 0.999) {
         this.bar(tx, y + HEAD_HEIGHT[u.kind], ty, 0.55 + def.radius * 0.7, u.hp, u.owner);
+      }
+      if (def.tanker && u.flags & F_WORKING) this.drawHoses(u, y);
+      if (u.owner === this.viewer && (def.engine || def.tanker)) {
+        const level = def.tanker ? u.ammo : u.fuel;
+        if (chosen) this.fuelBar(u, y, level);
+        // Réservoir vide : la goutte clignote. Presque vide : elle reste fixe.
+        if (def.engine && u.fuel < LOW_FUEL && (u.fuel > 0 || now % 900 < 620)) this.icon('drops', tx, y + HEAD_HEIGHT[u.kind] + (chosen ? 0.75 : 0.5), ty, 0.24, u.fuel > 0 ? '#ffffff' : '#ff8d7a');
       }
     }
 
@@ -926,10 +982,49 @@ export class WorldView {
     if (chosen || this.hovered === u.id) this.ring(x, z, def.radius + 0.25, this.tone(u.owner), chosen ? 1 : 0.6, y + 0.02);
     if (!def.auto && (chosen || this.hovered === u.id || u.hp < 0.999)) this.bar(x, y + HEAD_HEIGHT[u.kind], z, 0.55 + def.radius * 0.7, u.hp, u.owner);
     // Jauge de carburant de ses propres appareils, au-dessus de la vie.
-    if (chosen && u.owner === this.viewer) {
-      const h = 0.2 * Math.max(1, this.zoom / 32);
-      this.bar(x, y + HEAD_HEIGHT[u.kind] + h, z, 0.55 + def.radius * 0.7, u.fuel, u.owner, u.fuel > 0.25 ? '#f0c65a' : '#e5642f');
+    if (chosen && u.owner === this.viewer) this.fuelBar(u, y, u.fuel);
+  }
+
+  /** Jauge jaune posée au-dessus de la barre de vie. */
+  private fuelBar(u: UnitView, y: number, level: number): void {
+    const h = 0.2 * Math.max(1, this.zoom / 32);
+    this.bar(u.rx, y + HEAD_HEIGHT[u.kind] + h, u.ry, 0.55 + UNITS[u.kind].radius * 0.7, level, u.owner, level > LOW_FUEL ? '#f0c65a' : '#e5642f');
+  }
+
+  /** Tuyaux tendus entre un camion-citerne et les véhicules qu'il sert. */
+  private drawHoses(u: UnitView, y: number): void {
+    const near: [number, UnitView][] = [];
+    for (const e of this.units.values()) {
+      if (!UNITS[e.kind].engine || e.fuel >= 0.999 || (e.owner !== u.owner && this.relations?.[e.owner] !== 'ally')) continue;
+      const d = (e.rx - u.rx) ** 2 + (e.ry - u.ry) ** 2;
+      if (d < PUMP_RANGE * PUMP_RANGE) near.push([d, e]);
     }
+    near.sort((a, b) => a[0] - b[0]);
+    for (const [d, e] of near.slice(0, 3)) {
+      const n = this.dirty.hoses;
+      if (n >= this.hoses.instanceMatrix.count) return;
+      this.dirty.hoses++;
+      const len = Math.sqrt(d) || 0.01;
+      const from = y + 0.3;
+      const to = this.terrain.heightAt(e.rx, e.ry) + 0.3;
+      const [dx, dy, dz] = [(e.rx - u.rx) / len, (to - from) / len, (e.ry - u.ry) / len];
+      this.m4.set(dx * len, 0, -dz, (u.rx + e.rx) / 2, dy * len, 1, 0, (from + to) / 2, dz * len, 0, dx, (u.ry + e.ry) / 2, 0, 0, 0, 1);
+      this.hoses.setMatrixAt(n, this.m4);
+      this.hoses.setColorAt(n, col('#241f19'));
+    }
+  }
+
+  /** Pictogramme tourné vers la caméra. */
+  private icon(kind: 'bolts' | 'drops', x: number, y: number, z: number, size: number, css: string): void {
+    const mesh = this[kind];
+    const n = this.dirty[kind];
+    if (n >= mesh.instanceMatrix.count) return;
+    this.dirty[kind]++;
+    const s = size * Math.max(1, this.zoom / 30);
+    const e = this.camera.matrixWorld.elements;
+    this.m4.set(e[0] * s, e[4] * s, e[8] * s, x, e[1] * s, e[5] * s, e[9] * s, y, e[2] * s, e[6] * s, e[10] * s, z, 0, 0, 0, 1);
+    mesh.setMatrixAt(n, this.m4);
+    mesh.setColorAt(n, col(css));
   }
 
   private drawBuildings(dt: number): void {
@@ -957,18 +1052,23 @@ export class WorldView {
         while (diff < -Math.PI) diff += Math.PI * 2;
         b.turret += diff * Math.min(1, dt * 7);
       }
+      // Sans courant : bâtiment assombri, antenne immobile.
+      if (!b.on) b.spin -= dt * DISH_SPEED;
       this.buildingModels[b.kind].push(
         cx, y + 0.02, cy, 1, 0, 1, 1, 1, t.r, t.g, t.b,
-        site ? -1 : 1, site ? 0.06 + b.built * roof : 0, 0, b.turret, 0,
+        site ? -1 : b.on ? 1 : 0.62, site ? 0.06 + b.built * roof : 0, site ? 0 : b.spin, b.turret, 0,
       );
+      if (!b.on && b.live) this.icon('bolts', cx, y + roof + 0.95, cy, 0.42, '#ffffff');
       if (site) this.scaffold.push(cx, y, cy, 1, 0, def.w * 0.96, roof * Math.min(1, 0.3 + b.built), def.h * 0.96, 1, 1, 1, 1);
       if (b.live && !site) {
-        const smoking = b.train > 0 || b.kind === 'hq';
+        const smoking = b.train > 0 || b.kind === 'hq' || ((b.kind === 'powerplant' || b.kind === 'refinery') && b.on);
         const chimneys = SMOKE[b.kind];
         if (chimneys && smoking && Math.random() < dt * 3) {
           const [sx, sy, sz] = chimneys[Math.floor(Math.random() * chimneys.length)];
-          this.effects.smoke(cx + sx, y + sy, cy + sz, b.kind === 'arsenal', 0.7);
+          this.effects.smoke(cx + sx, y + sy, cy + sz, b.kind === 'arsenal' || b.kind === 'refinery', b.kind === 'powerplant' ? 1.1 : 0.7);
         }
+        // Torchère de la raffinerie
+        if (b.kind === 'refinery' && b.on && Math.random() < dt * 16) this.effects.flare(cx + 1.62, y + 2.55, cy - 1.08);
         if (b.hp < 0.65 && Math.random() < dt * (b.hp < 0.35 ? 14 : 6)) {
           const sx = cx + (Math.random() - 0.5) * def.w * 0.7;
           const sz = cy + (Math.random() - 0.5) * def.h * 0.7;

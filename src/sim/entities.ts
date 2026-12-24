@@ -50,7 +50,7 @@ export class Unit {
   lastNode: EntityId = 0;
   working = false;
 
-  // Avions
+  // Avions, et aussi carburant des véhicules (fuel) et chargement des camions-citernes (ammo)
   /** Aérodrome d'attache et place occupée. */
   home: EntityId = 0;
   stand = 0;
@@ -92,8 +92,8 @@ export class Unit {
     this.setup = this.def.weapon?.setup ?? 0;
     this.guardX = this.sx = x;
     this.guardY = this.sy = y;
-    this.ammo = this.def.flight?.ammo ?? 0;
-    this.fuel = this.def.flight?.fuel ?? 0;
+    this.ammo = this.def.flight?.ammo ?? this.def.tanker ?? 0;
+    this.fuel = this.def.flight?.fuel ?? this.def.engine?.range ?? 0;
   }
 
   /** Rééquipement au changement d'âge : mêmes hommes, nouvelles armes. */
@@ -134,6 +134,8 @@ export class Building {
   builders = 0;
   /** Tics avant que le pouvoir du bâtiment soit prêt. */
   charge = 0;
+  /** Reçoit du courant. Sans effet sur ceux qui s'en passent. */
+  powered = true;
   /** Camps qui ont repéré ce champ de mines, un bit par camp. */
   spotted = 0;
 

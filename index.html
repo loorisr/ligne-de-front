@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Ligne de front</title>
-    <meta name="claude:search" content="Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires, de la Première Guerre mondiale à la guerre des drones d'aujourd'hui, en cinq âges. On récolte de l'acier, on construit une base, on creuse des tranchées, puis on change d'âge : chars rapides, avions et radar de 39-45, hélicoptères, avions à réaction et mines de la guerre froide, satellite, avion furtif et missiles de croisière des années 1990, et enfin drones FPV, brouillage et robots, contre une à trois IA, avec trêves, alliances et trahisons. Parties sauvegardées, export et import d'un fichier. Un mode test donne des ressources illimitées et une construction immédiate. Vue 3D low-poly posée sur une carte d'état-major en papier. RTS 14-18, 39-45, guerre froide et guerre moderne, drones, robots, avions, hélicoptères, jeu de guerre." />
+    <meta name="claude:search" content="Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires, de la Première Guerre mondiale à la guerre des drones d'aujourd'hui, en cinq âges. On récolte de l'acier, on construit une base, on creuse des tranchées, puis on change d'âge : chars rapides, avions, radar, camions-citernes, raffinerie et centrale électrique de 39-45, hélicoptères, avions à réaction et mines de la guerre froide, satellite, avion furtif et missiles de croisière des années 1990, et enfin drones FPV, brouillage et robots, contre une à trois IA, avec trêves, alliances et trahisons. Parties sauvegardées, export et import d'un fichier. Un mode test donne des ressources illimitées et une construction immédiate. Vue 3D low-poly posée sur une carte d'état-major en papier. RTS 14-18, 39-45, guerre froide et guerre moderne, drones, robots, avions, hélicoptères, jeu de guerre." />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
   </head>
   <body>
@@ -17,7 +17,7 @@
             <svg viewBox="0 0 24 24"><path d="M3 17l3-7h12l3 7z" fill="#5d6a73" /><path d="M6 10h12l1.3 3H4.7z" fill="#93a2ab" /></svg>
             <b id="steel">0</b>
           </div>
-          <div class="stock" data-tip="Pétrole. Produit par les derricks. Sert aux canons, aux chars, aux avions, à leurs pleins de carburant et au changement d'âge.">
+          <div class="stock" data-tip="Pétrole. Produit par les derricks. Sert aux canons, aux chars, aux avions, aux pleins de carburant et au changement d'âge.">
             <svg viewBox="0 0 24 24"><path d="M12 2c4 6 7 9 7 13a7 7 0 01-14 0c0-4 3-7 7-13z" fill="#1d1a16" /><path d="M9 14c0 3 1 4 3 5" stroke="#8c8472" stroke-width="1.6" fill="none" /></svg>
             <b id="oil">0</b>
           </div>
@@ -28,6 +28,10 @@
           <div class="stock" data-tip="Population : unités en vie et en formation, sur le maximum autorisé.">
             <svg viewBox="0 0 24 24"><circle cx="8" cy="7" r="3.4" fill="#6b4a33" /><circle cx="16.5" cy="8" r="2.9" fill="#8d6a4c" /><path d="M2 20c0-6 2-9 6-9s6 3 6 9z" fill="#6b4a33" /><path d="M14.5 20c0-4-.6-6-1.4-7.2 5-2.6 9-.3 9 7.2z" fill="#8d6a4c" /></svg>
             <b id="pop">0</b>
+          </div>
+          <div id="grid" class="stock" hidden data-tip="Courant demandé, sur le courant produit. S'il en manque, les bâtiments les plus récents s'éteignent. S'il en reste, les arsenaux travaillent plus vite.">
+            <svg viewBox="0 0 24 24"><path d="M14 1L4 14h6l-3 9 13-14h-7z" fill="#f0c23a" stroke="#6d5312" stroke-width="1.3" stroke-linejoin="round" /></svg>
+            <b id="power">0</b>
           </div>
         </div>
         <div id="status">

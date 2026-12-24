@@ -148,7 +148,8 @@ export type UnitKind =
   | 'male'
   | 'recon'
   | 'kamikaze'
-  | 'fpv';
+  | 'fpv'
+  | 'truck';
 export type BuildingKind =
   | 'hq'
   | 'depot'
@@ -168,7 +169,9 @@ export type BuildingKind =
   | 'silo'
   | 'dronepad'
   | 'jamtower'
-  | 'sam';
+  | 'sam'
+  | 'refinery'
+  | 'powerplant';
 
 export interface UnitDef {
   kind: UnitKind;
@@ -207,6 +210,10 @@ export interface UnitDef {
   auto?: boolean;
   /** Furtif : ne se repère que de près, ou de plus loin par un radar. */
   stealth?: boolean;
+  /** Véhicule à moteur : cases parcourues avec un plein, et pétrole pour le refaire. */
+  engine?: { range: number; oil: number };
+  /** Camion-citerne : pétrole transporté pour les véhicules. */
+  tanker?: number;
 }
 
 export interface BuildingDef {
@@ -233,6 +240,14 @@ export interface BuildingDef {
   /** Invisible pour l'ennemi, sauf si un de ses sapeurs s'approche. */
   hidden?: boolean;
   power?: Power;
+  /** Courant fourni. */
+  supply?: number;
+  /** Courant nécessaire pour fonctionner. */
+  draw?: number;
+  /** Fonctionne sans courant, mais fabrique plus vite quand il en a. */
+  boost?: number;
+  /** Véhicules et camions-citernes y font le plein. */
+  station?: boolean;
 }
 
 const perSec = (casesParSeconde: number): number => casesParSeconde / TPS;
@@ -453,6 +468,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   car: {
     kind: 'car',
+    engine: { range: 150, oil: 6 },
     name: 'Automitrailleuse',
     plural: 'Automitrailleuses',
     desc: "Très rapide, voit loin. Harcèle les sapeurs et l'artillerie, évite les chars.",
@@ -472,6 +488,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   medium: {
     kind: 'medium',
+    engine: { range: 95, oil: 12 },
     name: 'Char moyen',
     plural: 'Chars moyens',
     desc: 'Rapide et bien armé, fait pour percer puis exploiter. Consomme beaucoup de pétrole.',
@@ -491,6 +508,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   heavy: {
     kind: 'heavy',
+    engine: { range: 65, oil: 20 },
     name: 'Char lourd',
     plural: 'Chars lourds',
     desc: 'Lent, cher, presque imprenable de face. Craint les roquettes et les bombes.',
@@ -672,6 +690,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   apc: {
     kind: 'apc',
+    engine: { range: 135, oil: 8 },
     name: 'Blindé léger',
     plural: 'Blindés légers',
     desc: "Rapide, armé d'un canon automatique. Balaie l'infanterie, craint les roquettes.",
@@ -691,6 +710,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   tank60: {
     kind: 'tank60',
+    engine: { range: 105, oil: 13 },
     name: 'Char principal',
     plural: 'Chars principaux',
     desc: 'Un seul modèle remplace les chars moyens et lourds : mobile, bien armé, fabriqué en série.',
@@ -710,6 +730,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   rockets: {
     kind: 'rockets',
+    engine: { range: 140, oil: 9 },
     name: 'Lance-roquettes multiple',
     plural: 'Lance-roquettes multiples',
     desc: "Douze roquettes d'un coup sur une zone, puis un long rechargement. Dévastateur contre un groupe, imprécis contre une cible seule.",
@@ -835,6 +856,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   tank90: {
     kind: 'tank90',
+    engine: { range: 85, oil: 16 },
     name: 'Char composite',
     plural: 'Chars composites',
     desc: "Blindage composite et vision thermique : il repère et touche l'ennemi avant d'être vu.",
@@ -1019,6 +1041,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   ifv: {
     kind: 'ifv',
+    engine: { range: 135, oil: 9 },
     name: 'Véhicule de combat',
     plural: 'Véhicules de combat',
     desc: "Canon automatique rapide contre l'infanterie, les robots et les drones. Accompagne les chars.",
@@ -1037,6 +1060,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   mbt: {
     kind: 'mbt',
+    engine: { range: 95, oil: 15 },
     name: 'Char de combat',
     plural: 'Chars de combat',
     desc: "Rapide, puissant, et sa protection active détruit une roquette ou un missile toutes les 10 secondes. Les drones, eux, passent par-dessus.",
@@ -1056,6 +1080,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   spg: {
     kind: 'spg',
+    engine: { range: 140, oil: 9 },
     name: 'Canon automoteur',
     plural: 'Canons automoteurs',
     desc: "Obus de précision à très longue portée, puis repart aussitôt. Un drone d'observation doit voir l'objectif.",
@@ -1083,6 +1108,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   aav: {
     kind: 'aav',
+    engine: { range: 130, oil: 8 },
     name: 'Antiaérien mobile',
     plural: 'Antiaériens mobiles',
     desc: "Radar et canons jumelés sur chenilles. Nettoie le ciel de tout ce qui vole, ne tire pas au sol.",
@@ -1102,6 +1128,7 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   jammer: {
     kind: 'jammer',
+    engine: { range: 140, oil: 7 },
     name: 'Brouilleur mobile',
     plural: 'Brouilleurs mobiles',
     desc: "Coupe la radio ennemie autour de lui : les drones FPV et de reconnaissance tombent, les robots se figent presque. Sans arme.",
@@ -1213,11 +1240,33 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     radio: true,
     auto: true,
   },
+
+  // ---------------------------------------------------------- de 1936 à aujourd'hui
+  truck: {
+    kind: 'truck',
+    name: 'Camion-citerne',
+    plural: 'Camions-citernes',
+    desc: 'Fait le plein des véhicules proches. Sans ordre, il va seul vers ceux qui en manquent et rentre se remplir. Explose s\'il est détruit.',
+    age: 2,
+    hp: 120,
+    speed: perSec(2.7),
+    radius: 0.55,
+    sight: 6,
+    armor: 'light',
+    move: 'wheel',
+    cost: { steel: 90, oil: 40, men: 1 },
+    buildTime: sec(16),
+    pop: 1,
+    weapon: null,
+    escort: true,
+    tanker: 60,
+  },
 };
 
 export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   hq: {
     kind: 'hq',
+    station: true,
     name: 'Quartier général',
     desc: "Forme les sapeurs, reçoit l'acier et assure un petit ravitaillement.",
     age: 1,
@@ -1235,6 +1284,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   depot: {
     kind: 'depot',
+    station: true,
     name: 'Dépôt',
     desc: "Point de livraison de l'acier. À placer près d'un gisement.",
     age: 1,
@@ -1286,6 +1336,9 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   arsenal: {
     kind: 'arsenal',
+    draw: 3,
+    boost: 0.25,
+    station: true,
     name: 'Arsenal',
     desc: 'Fabrique les canons et les véhicules.',
     age: 1,
@@ -1296,7 +1349,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 240, oil: 0, men: 0 },
     buildTime: sec(42),
     passable: false,
-    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer'],
+    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer', 'truck'],
     requires: 'barracks',
     weapon: null,
     line: false,
@@ -1360,6 +1413,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   radar: {
     kind: 'radar',
+    draw: 2,
     name: 'Station radar',
     desc: "Voit très loin à la ronde : avions qui approchent et cibles pour l'artillerie.",
     age: 2,
@@ -1435,6 +1489,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   satellite: {
     kind: 'satellite',
+    draw: 3,
     name: 'Station satellite',
     desc: "Un satellite photographie n'importe quel point de la carte : tout ce qui s'y trouve apparaît quelques secondes, avions furtifs et mines compris.",
     age: 4,
@@ -1453,6 +1508,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   silo: {
     kind: 'silo',
+    draw: 3,
     name: 'Rampe de missiles',
     desc: 'Lance un missile de croisière sur un point déjà exploré de la carte, aussi loin soit-il.',
     age: 4,
@@ -1471,6 +1527,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   dronepad: {
     kind: 'dronepad',
+    draw: 3,
     name: 'Base de drones',
     desc: "Fabrique et recharge six drones : reconnaissance et longue portée. Les pilotes de FPV, eux, sortent de la caserne.",
     age: 5,
@@ -1496,6 +1553,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   jamtower: {
     kind: 'jamtower',
+    draw: 3,
     name: 'Station de brouillage',
     desc: 'Coupe la radio des drones et des robots ennemis à 12 cases à la ronde, et dévie les drones longue portée.',
     age: 5,
@@ -1514,6 +1572,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   sam: {
     kind: 'sam',
+    draw: 2,
     name: 'Batterie de missiles',
     desc: "Missiles sol-air de très longue portée. Redoutable contre les avions, gaspillée sur les petits drones.",
     age: 3,
@@ -1527,6 +1586,43 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     trains: [],
     requires: 'arsenal',
     weapon: weapon({ type: 'missile', damage: 110, reload: sec(3.4), range: 17, projectileSpeed: 1.1, splash: 0.5, hits: 'air', guided: true }),
+    line: false,
+  },
+  refinery: {
+    kind: 'refinery',
+    draw: 2,
+    station: true,
+    name: 'Raffinerie',
+    desc: 'Trois derricks donnent moitié plus de pétrole. Les véhicules y font le plein, les camions-citernes deux fois plus vite. Explose si elle est détruite.',
+    age: 2,
+    hp: 750,
+    w: 4,
+    h: 3,
+    sight: 7,
+    cost: { steel: 210, oil: 0, men: 0 },
+    buildTime: sec(30),
+    passable: false,
+    trains: [],
+    requires: 'derrick',
+    weapon: null,
+    line: false,
+  },
+  powerplant: {
+    kind: 'powerplant',
+    supply: 10,
+    name: 'Centrale électrique',
+    desc: 'Alimente radars, missiles, satellite, drones, brouillage et raffinerie. Le courant en trop accélère les arsenaux.',
+    age: 2,
+    hp: 800,
+    w: 3,
+    h: 3,
+    sight: 7,
+    cost: { steel: 180, oil: 0, men: 0 },
+    buildTime: sec(28),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: null,
     line: false,
   },
   trench: {
@@ -1671,6 +1767,28 @@ export const FIBER_RANGE = 10;
 export const FIBER_SPEED = 0.8;
 /** Les chasseurs au sol réagissent à un avion ennemi dans ce rayon. */
 export const SCRAMBLE_RANGE = 22;
+/** Courant du groupe électrogène du quartier général. */
+export const BASE_POWER = 4;
+/** Un radar sans courant ne voit plus que ses abords. */
+export const DARK_SIGHT = 7;
+/** Derricks qu'une raffinerie peut servir, et tics de plus entre deux barils supplémentaires (2 : moitié plus de pétrole). */
+export const REFINERY_WELLS = 3;
+export const REFINERY_GAIN = 2;
+/** Vitesse d'un véhicule en panne sèche. */
+export const DRY_SPEED = 0.3;
+/** Le plein se fait par petites doses, tous les tant de tics. */
+export const PUMP_PERIOD = 10;
+/** Distance entre un camion-citerne et le véhicule servi. */
+export const PUMP_RANGE = 2.8;
+/** Distance au bord d'un bâtiment où l'on fait le plein, et pétrole versé dans une citerne à chaque dose. */
+export const STATION_RANGE = 3;
+export const STATION_FLOW = 5;
+/** Un camion sans ordre sert les véhicules dans ce rayon, et rentre se remplir sous cette charge. */
+export const CLIENT_RANGE = 24;
+export const LOW_LOAD = 6;
+/** Explosion d'une citerne pleine. */
+export const TRUCK_BLAST = 70;
+export const BLAST_RADIUS = 2;
 /** Ravitaillement du QG : évite de rester bloqué sans acier. */
 export const HQ_STEEL_TICKS = sec(1.2);
 /** 1 acier rend ce nombre de points de structure. */
