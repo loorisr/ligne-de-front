@@ -165,14 +165,18 @@ export function updatePower(w: World): void {
     let made = 0;
     let used = 0;
     const own = w.solid.filter((b) => b.owner === p.id && b.done && b.hp > 0);
-    for (const b of own) if (b.sabotage <= 0) made += b.def.supply ?? (b.kind === 'hq' ? BASE_POWER : 0);
+    for (const b of own) if (b.sabotage <= 0 && b.hack <= 0) made += b.def.supply ?? (b.kind === 'hq' ? BASE_POWER : 0);
     for (const vital of [true, false]) {
       for (const b of own) {
         const draw = b.def.draw ?? 0;
         if (draw === 0 || (b.def.boost === undefined) !== vital) continue;
+        if (b.hack > 0) {
+          b.powered = false;
+          continue;
+        }
         const on = p.free || used + draw <= made;
         if (on) used += draw;
-        else if (vital && b.powered) w.noteDark(b);
+        else if (vital && b.powered && !own.some((x) => x.hack > 0)) w.noteDark(b);
         b.powered = on;
       }
     }

@@ -1,4 +1,4 @@
-import type { AgeId, BuildingKind, TechId, UnitKind } from './data';
+import type { AgeId, BuildingKind, SatKind, TechId, UnitKind } from './data';
 
 export type PlayerId = number;
 export type EntityId = number;
@@ -90,8 +90,12 @@ export type Command =
   | { t: 'demolish'; building: EntityId }
   /** Supprime ses propres unités. */
   | { t: 'disband'; units: EntityId[] }
-  /** Déclenche le pouvoir d'un bâtiment (satellite, missile de croisière). */
+  /** Déclenche le pouvoir d'un bâtiment (satellite, missile de croisière, cyberattaque). */
   | { t: 'power'; building: EntityId; x: number; y: number }
+  /** Change le satellite d'une station. */
+  | { t: 'orbit'; building: EntityId; sat: SatKind }
+  /** Une rampe de missiles abat un satellite de ce camp. */
+  | { t: 'asat'; building: EntityId; to: PlayerId }
   | { t: 'diplo'; to: PlayerId; act: DiploAct }
   | { t: 'gift'; to: PlayerId; steel: number; oil: number }
   | { t: 'signal'; kind: SignalKind; x: number; y: number }
@@ -118,6 +122,10 @@ export type NoticeCode =
   | 'dryTank'
   | 'noPower'
   | 'notReady'
+  /** Aucun satellite à abattre dans ce camp. */
+  | 'noSat'
+  /** Une cyberattaque coupe notre courant. */
+  | 'hacked'
   | 'underAttack'
   | 'baseUnderAttack'
   | 'built'
@@ -153,8 +161,12 @@ export type SimEvent =
   /** `air` : 1 tiré d'un avion, 2 sur un avion ou un drone, 3 les deux. */
   | { t: 'missile'; from: EntityId; kind: UnitKind | BuildingKind; target: EntityId; x: number; y: number; tx: number; ty: number; ticks: number; owner: PlayerId; air: number }
   | { t: 'launch'; from: EntityId; kind: UnitKind; x: number; y: number; owner: PlayerId }
-  /** Un satellite photographie la zone. */
-  | { t: 'scan'; x: number; y: number; r: number; owner: PlayerId }
+  /** Un satellite va balayer cette bande. Annoncé à tous. */
+  | { t: 'pass'; x: number; y: number; tx: number; ty: number; r: number; owner: PlayerId }
+  /** Un satellite vient d'être abattu depuis ce point. */
+  | { t: 'asat'; x: number; y: number; owner: PlayerId; to: PlayerId; sat: SatKind }
+  /** Cyberattaque : `n` bâtiments privés de courant. */
+  | { t: 'hack'; x: number; y: number; r: number; n: number; owner: PlayerId }
   /** Une protection active vient de détruire un projectile. */
   | { t: 'intercept'; by: EntityId; x: number; y: number }
   /** `air` : l'explosion a lieu en plein ciel. */

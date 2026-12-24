@@ -161,7 +161,7 @@ describe('mines', () => {
 });
 
 describe('satellite, missile de croisière et avion furtif', () => {
-  it('le satellite découvre une zone, puis se recharge', () => {
+  it('le satellite photographie une bande, puis se recharge', () => {
     const w = arena(7, [4, 4]);
     rich(w);
     const sat = built(w, 0, 'satellite', 20, 40);
@@ -169,15 +169,20 @@ describe('satellite, missile de croisière et avion furtif', () => {
     run(w, 10);
     expect(canSee(w, 0, foe)).toBe(false);
     const oil = w.players[0].oil;
-    run(w, 10, [as(0, { t: 'power', building: sat.id, x: 71, y: 69 })]);
+    w.step([as(0, { t: 'power', building: sat.id, x: 71, y: 69 })]);
     expect(w.players[0].oil).toBe(oil - BUILDINGS.satellite.power!.cost.oil);
-    expect(canSee(w, 0, foe)).toBe(true);
+    let shot = 0;
+    for (let i = 0; i < sec(36); i++) {
+      w.step();
+      if (canSee(w, 0, foe)) shot++;
+    }
+    expect(shot).toBeGreaterThan(sec(2));
+    expect(shot).toBeLessThan(sec(5));
     expect(canSee(w, 1, hq(w, 0))).toBe(false);
     w.step([as(0, { t: 'power', building: sat.id, x: 20, y: 70 })]);
     expect(w.events.some((e) => e.t === 'notice' && e.code === 'notReady')).toBe(true);
-    run(w, sec(14));
     expect(canSee(w, 0, foe)).toBe(false);
-    run(w, sec(50));
+    run(w, sec(36));
     expect(takeSnapshot(w, 0, true).own.find((b) => b.id === sat.id)!.charge).toBe(0);
   });
 

@@ -3,6 +3,7 @@ import type { Unit } from './entities';
 import { DIR_X, DIR_Y } from './flowfield';
 import { OVERLAY_MINE, OVERLAY_TRENCH, OVERLAY_WIRE } from './map';
 import { burn } from './supply';
+import { navSpeed } from './orbit';
 import { motorized, speedFactor } from './tech';
 import type { World } from './world';
 
@@ -81,7 +82,7 @@ export function steer(
   if (u.suppress > 0) speed *= SUPPRESS_SPEED;
   if (u.jam > 0) speed *= JAM_SPEED;
   if (u.def.engine && u.fuel <= 0) speed *= DRY_SPEED;
-  if (motorized(u.def.armor)) speed *= speedFactor(w.players[u.owner]);
+  if (motorized(u.def.armor)) speed *= speedFactor(w.players[u.owner]) * navSpeed(w, u.owner);
   const step = Math.min(speed, d);
   u.vx = (dx / d) * step;
   u.vy = (dy / d) * step;

@@ -99,6 +99,7 @@ export class Input {
     this.lineFrom = null;
     this.game.view.canvas.classList.toggle('aim', m !== null);
     this.game.view.aim = null;
+    this.game.view.aimBand = null;
     if (!m) this.game.view.setGhost(null, []);
     this.game.hud.mode(m && this.hint(m));
     this.game.refreshCommands();
@@ -123,7 +124,7 @@ export class Input {
     if (m.t === 'infiltrate') return `Espion : ${click} le bâtiment ennemi où entrer ${cancel}`;
     if (m.t === 'board') return `Embarquement : ${click} le véhicule où monter, ou ailleurs pour le plus proche ${cancel}`;
     if (m.t === 'unload') return `Débarquement : ${click} l'endroit où déposer les soldats ${cancel}`;
-    if (m.t === 'power') return `${m.kind === 'satellite' ? 'Satellite' : 'Missile de croisière'} : ${click} la zone visée, sur la carte ou la mini-carte ${cancel}`;
+    if (m.t === 'power') return `${m.kind === 'satellite' ? `Satellite : ${click} un point à survoler` : `${m.kind === 'silo' ? 'Missile de croisière' : 'Cyberattaque'} : ${click} la zone visée`}, sur la carte ou la mini-carte ${cancel}`;
     const { name, line } = BUILDINGS[m.kind];
     if (line) return `${name} : ${TOUCH ? 'pose le doigt' : 'maintiens le clic'} et trace une ligne ${cancel}`;
     if (m.kind === 'derrick') return `Derrick : ${click} une flaque de pétrole ${cancel}`;
@@ -480,8 +481,11 @@ export class Input {
     }
     if (this.mode?.t === 'power') {
       const p = this.mouse.overView && this.mouse.inside ? view.pick(this.mouse.x, this.mouse.y) : null;
-      const scan = this.mode.kind === 'satellite';
-      view.aim = p && { ...p, r: scan ? BUILDINGS.satellite.power!.radius : UNITS.cruise.weapon!.splash, css: scan ? '#d9f2c4' : '#ff6a55' };
+      const { kind, radius } = BUILDINGS[this.mode.kind].power!;
+      if (kind === 'scan') {
+        const band = p && this.game.bandTo(this.mode.building, p.x, p.y);
+        view.aimBand = band && { ...band, css: '#d9f2c4' };
+      } else view.aim = p && { ...p, r: kind === 'cyber' ? radius : UNITS.cruise.weapon!.splash, css: kind === 'cyber' ? '#8fd8ff' : '#ff6a55' };
     }
     if (this.mouse.overView && this.mouse.inside && !this.drag?.box && !this.pan) {
       view.hovered = this.game.hitAt(this.mouse.x, this.mouse.y)?.id ?? 0;

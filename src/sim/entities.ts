@@ -1,4 +1,4 @@
-import { BUILDINGS, FIBER_RANGE, UNITS, type BuildingDef, type BuildingKind, type TechId, type UnitDef, type UnitKind } from './data';
+import { BUILDINGS, FIBER_RANGE, UNITS, type BuildingDef, type BuildingKind, type SatKind, type TechId, type UnitDef, type UnitKind } from './data';
 import type { EntityId, PlayerId } from './types';
 
 export type Order =
@@ -153,6 +153,11 @@ export class Building {
   studied = 0;
   /** Tics de panne qui restent après un sabotage. */
   sabotage = 0;
+  /** Tics sans courant qui restent après une cyberattaque. */
+  hack = 0;
+  /** Satellite de cette station, et tics avant qu'il soit en service. */
+  sat: SatKind = 'watch';
+  down = 0;
   /** Ouvriers au travail pendant ce tic. */
   builders = 0;
   /** Tics avant que le pouvoir du bâtiment soit prêt. */

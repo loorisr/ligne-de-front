@@ -6,12 +6,11 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Datacenter et satellites | moyen | Donne de la profondeur au dernier âge et un usage au courant en trop |
-| 2 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
-| 3 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
-| 4 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+| 1 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
+| 2 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
+| 3 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
 
-Déjà faits : les améliorations à rechercher, l'espion et le transport de troupes, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter et les satellites, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -25,20 +24,19 @@ Déjà faits : les améliorations à rechercher, l'espion et le transport de tro
 
 ### Datacenter
 
-Aujourd'hui seulement. Grand bâtiment coûteux, gourmand en courant (6, soit plus de la moitié d'une centrale) et facile à repérer.
+**Déjà dans le jeu** : il accélère les études et les drones, guide les FPV brouillés et lance des cyberattaques. Ce qui peut s'y ajouter :
 
 - **Analyse d'images** : ce que voit un drone de reconnaissance reste marqué quelques secondes de plus pour les pilotes et l'artillerie.
-- **Guidage autonome** : les drones FPV finissent leur course même brouillés, avec une précision réduite.
-- **Cyberattaque** : coupe le courant d'un quartier adverse 15 secondes, puis longue recharge. Un datacenter adverse en réduit la durée.
-- Sans courant, tout s'arrête aussitôt. C'est la contrepartie : frapper la centrale coûte encore plus cher à l'adversaire.
+- **Essaim** : plusieurs drones se partagent les cibles sans pilote.
+- **Pare-feu** : une amélioration à étudier contre les cyberattaques.
 
 ### Satellites
 
-**Déjà dans le jeu** : la station satellite photographie un cercle de 10 cases pendant 12 secondes, une fois par minute. Ce qui peut s'y ajouter :
+**Déjà dans le jeu** : trois satellites au choix, passages visibles par tous, tirs antisatellites. Ce qui peut s'y ajouter :
 
-- **Trois satellites au choix** par station : observation (l'actuel), communications (portée et résistance au brouillage des drones), navigation (missiles et obus plus précis).
-- **Passage en orbite** : le satellite balaie la carte sur une bande, à un moment visible par tous. On peut cacher ses troupes ou poser des leurres avant.
-- **Missile antisatellite** : prive l'ennemi de son satellite pendant quelques minutes.
+- **Leurres** : tromper la photographie avec de faux chars et de fausses batteries.
+- **Débris** : trop de satellites abattus rendent l'orbite dangereuse pour tout le monde.
+- **Partage** : en diplomatie, vendre ses photographies à un autre camp.
 
 ### Missile intercontinental
 

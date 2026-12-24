@@ -507,10 +507,11 @@ export class Screens {
       ['Espion', `Formé à la caserne, deux au plus. ${TOUCH ? 'Touche' : 'Clic droit sur'} un bâtiment ennemi pour y entrer : tu vois ce qui s'y prépare, puis tu peux saboter ou voler. Évite les sapeurs, les tireurs d'élite, les autres espions et les abords du quartier général.`],
       ['Transport de troupes', `Semi-chenillé, blindés légers et hélicoptère de transport emmènent quatre à huit soldats à pied. ${TOUCH ? 'Choisis les soldats, « Embarquer », puis touche le véhicule.' : 'Choisis les soldats, puis clic droit sur le véhicule.'} Ils descendent seuls au contact pendant une marche d'attaque, ou là où tu les déposes.`],
       ['Bâtiment saboté', "Flamme orange : tout y est à l'arrêt. Un sapeur le remet en marche plus vite."],
-      ['Satellite, missiles', 'Choisis la station ou la rampe, puis le point visé, sur la carte ou la mini-carte.'],
+      ['Satellites', "Une station en met un en orbite : observation, navigation ou communications. Celui d'observation photographie une bande entière de la carte. Une bande rouge annonce un passage ennemi : bouge tes troupes, ou abats le satellite depuis la rampe de missiles."],
+      ['Missiles, cyberattaque', 'Choisis la rampe ou le datacenter, puis le point visé, sur la carte ou la mini-carte. Une cyberattaque coupe le courant ennemi pendant 20 secondes : éclair vert.'],
       ['Mines', "Invisibles pour l'ennemi tant qu'il n'est pas tout près. Un sapeur les désamorce en marchant dessus."],
       ['Drones', "Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent."],
-      ['Brouillage', "Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent."],
+      ['Brouillage', "Cercle rouge : la radio ennemie y est coupée. Les drones y tombent, les robots s'y traînent. La fibre optique et les missiles passent. Un datacenter aide aussi tes drones à finir leur course."],
     ];
     this.show(
       `<div class="card mid" role="dialog" aria-label="Commandes">

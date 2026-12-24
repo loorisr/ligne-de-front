@@ -1,6 +1,7 @@
-import { FIBER_SPEED, JAM_DRIFT, SCRAMBLE_RANGE, sec } from './data';
+import { DATA_BOOST, FIBER_SPEED, JAM_DRIFT, JAM_FALL_FPV, SCRAMBLE_RANGE, SMART_DRIFT, sec } from './data';
 import { ACQUIRE_PERIOD, canHit, detonate, findTarget, fire } from './combat';
 import { distToEntity, type Building, type Entity, type Unit } from './entities';
+import { jamPatience, navDrift } from './orbit';
 import { nextOrder } from './orders';
 import { running } from './supply';
 import { dropping, loaded, low, waiting } from './transport';
@@ -95,6 +96,7 @@ function parked(w: World, u: Unit): void {
   if (u.rearm > 0) {
     // Une base de drones sans courant ne recharge plus rien.
     if (!running(b)) return;
+    if (u.def.armor === 'drone' && u.rearm > 1 && w.assets[u.owner].data && (w.tick + u.id) % DATA_BOOST === 0) u.rearm--;
     if (--u.rearm === 0 && !refuel(w, u)) u.rearm = 1;
     return;
   }
@@ -308,6 +310,12 @@ export function updatePlane(w: World, u: Unit): void {
   advance(u);
 }
 
+/** Écart à l'impact : un engin guidé par satellite dévie sous le brouillage, un FPV autonome y perd en précision. */
+function strayOf(w: World, u: Unit): number {
+  if (u.def.gps) return w.jammed(u) ? JAM_DRIFT * navDrift(w, u.owner) : 0;
+  return u.def.auto && u.jam >= JAM_FALL_FPV * jamPatience(w, u.owner) ? SMART_DRIFT : 0;
+}
+
 /** Rayon où un drone kamikaze cherche une autre proie si la sienne disparaît. */
 const RETARGET = 8;
 
@@ -323,7 +331,7 @@ function updateKamikaze(w: World, u: Unit): void {
   if (o?.k === 'strike') {
     const d = Math.sqrt((o.x - u.x) ** 2 + (o.y - u.y) ** 2);
     if (d < u.def.speed) {
-      const drift = u.def.gps && w.jammed(u) ? JAM_DRIFT : 0;
+      const drift = strayOf(w, u);
       detonate(w, u, o.x + w.rng.range(-drift, drift), o.y + w.rng.range(-drift, drift));
       return;
     }
@@ -345,8 +353,8 @@ function updateKamikaze(w: World, u: Unit): void {
     const tx = e.isUnit ? e.x : e.cx;
     const ty = e.isUnit ? e.y : e.cy;
     if (distToEntity(u, e) < 0.25) {
-      // Sans signal satellite, il tombe à côté.
-      const drift = u.def.gps && w.jammed(u) ? JAM_DRIFT : 0;
+      // Sans signal, il tombe à côté.
+      const drift = strayOf(w, u);
       detonate(w, u, u.x + w.rng.range(-drift, drift), u.y + w.rng.range(-drift, drift));
       return;
     }
