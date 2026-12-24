@@ -9,7 +9,12 @@ export type Order =
   /** Missile de croisière : un point, sans se laisser distraire. */
   | { k: 'strike'; x: number; y: number }
   /** Espion : entrer dans un bâtiment adverse. */
-  | { k: 'infiltrate'; building: EntityId };
+  | { k: 'infiltrate'; building: EntityId }
+  /** Fantassin : monter dans ce véhicule. */
+  | { k: 'board'; carrier: EntityId }
+  /** Transport : attendre ses passagers ici, ou les déposer là. */
+  | { k: 'pick'; x: number; y: number }
+  | { k: 'unload'; x: number; y: number };
 
 export class Unit {
   readonly isUnit = true;
@@ -83,12 +88,15 @@ export class Unit {
   spotted = 0;
 
   // Espion
-  /** Bâtiment où il se cache, 0 s'il est dehors. */
+  /** Bâtiment où se cache l'espion, ou véhicule qui porte ce soldat. 0 : dehors. */
   inside: EntityId = 0;
   /** Tics avant de pouvoir agir, une fois à l'intérieur. */
   prep = 0;
   /** Tics à découvert après une action : tout le monde le voit. */
   cover = 0;
+
+  /** Soldats à bord de ce transport. */
+  cargo: EntityId[] = [];
 
   constructor(
     readonly id: EntityId,

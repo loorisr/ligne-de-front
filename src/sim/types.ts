@@ -83,6 +83,9 @@ export type Command =
   /** Espions : entrer dans un bâtiment, puis agir de l'intérieur. */
   | { t: 'infiltrate'; units: EntityId[]; building: EntityId; queue?: boolean }
   | { t: 'mission'; units: EntityId[]; act: MissionAct }
+  /** Transport : faire monter des soldats, dans un véhicule précis ou au plus simple ; les déposer là, ou sur place. */
+  | { t: 'board'; units: EntityId[]; carrier?: EntityId; queue?: boolean }
+  | { t: 'unload'; units: EntityId[]; x?: number; y?: number; queue?: boolean }
   | { t: 'rally'; building: EntityId; x: number; y: number; node?: EntityId }
   | { t: 'demolish'; building: EntityId }
   /** Supprime ses propres unités. */
@@ -124,7 +127,12 @@ export type NoticeCode =
   | 'spySeen'
   | 'spyFound'
   | 'spyReady'
-  | 'accord';
+  | 'accord'
+  /** Transport : aucun véhicule, aucun soldat, plus de place à bord, nulle part où descendre. */
+  | 'noCarrier'
+  | 'noRider'
+  | 'noSeat'
+  | 'noLanding';
 
 /** Événements visuels et sonores : ils n'influencent jamais la simulation. */
 export type SimEvent =

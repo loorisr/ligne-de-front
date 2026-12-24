@@ -15,6 +15,7 @@ import { ACQUIRE_PERIOD, approachRect, canHit, engage, findTarget } from './comb
 import { inTrench, resetPath, steer } from './movement';
 import type { SteelNode } from './map';
 import { doInfiltrate, updateInside } from './spy';
+import { dismount, doBoard, doTransport, riding } from './transport';
 import { idleTruck, pump } from './supply';
 import { yieldFactor } from './tech';
 import { canSee } from './visibility';
@@ -25,6 +26,14 @@ const CHASE_LEASH = 6;
 export function updateUnit(w: World, u: Unit): void {
   u.moving = false;
   u.working = false;
+  if (riding(u)) {
+    const c = w.getUnit(u.inside);
+    if (c) {
+      u.x = c.x;
+      u.y = c.y;
+    }
+    return;
+  }
   if (u.cooldown > 0) u.cooldown--;
   if (u.suppress > 0) u.suppress--;
   if (u.aps > 0) u.aps--;
@@ -62,6 +71,13 @@ export function updateUnit(w: World, u: Unit): void {
       break;
     case 'infiltrate':
       doInfiltrate(w, u, o.building);
+      break;
+    case 'board':
+      doBoard(w, u, o.carrier);
+      break;
+    case 'pick':
+    case 'unload':
+      doTransport(w, u, o);
       break;
   }
 }
@@ -108,6 +124,12 @@ function autoTarget(w: World, u: Unit, range: number): Entity | null {
   return e;
 }
 
+/** Tire sur ce qui passe à portée, sans bouger. */
+export function fireAtWill(w: World, u: Unit): void {
+  const e = u.def.weapon ? autoTarget(w, u, u.def.weapon.range) : null;
+  if (e) engage(w, u, e, false);
+}
+
 function distance(u: Unit, e: Entity): number {
   if (e.isUnit) {
     const dx = e.x - u.x;
@@ -126,6 +148,7 @@ function idle(w: World, u: Unit): void {
   if (e) {
     const gx = u.x - u.guardX;
     const gy = u.y - u.guardY;
+    dismount(w, u);
     const canChase = !pinned && gx * gx + gy * gy < CHASE_LEASH * CHASE_LEASH;
     if (engage(w, u, e, canChase)) {
       if (u.moving) u.chasing = true;
@@ -171,6 +194,7 @@ function doMove(w: World, u: Unit, o: Extract<Order, { k: 'move' }>): void {
     const reach = rangeOf(u);
     const e = autoTarget(w, u, wp.setup > 0 ? reach : reach + 2.5);
     if (e) {
+      dismount(w, u);
       if (engage(w, u, e, wp.setup === 0)) return;
       u.target = 0;
     }
@@ -193,6 +217,7 @@ function doAttack(w: World, u: Unit, o: Extract<Order, { k: 'attack' }>): void {
     return;
   }
   const near = distance(u, e) <= rangeOf(u);
+  if (near) dismount(w, u);
   if (near && !e.isUnit && !canSee(w, u.owner, e)) {
     // À portée sans la voir : avancer jusqu'à la voir.
     approachRect(w, u, e.tx, e.ty, e.def.w, e.def.h);
@@ -391,7 +416,7 @@ export function canPlace(w: World, owner: number, kind: BuildingKind, tx: number
   }
   if (!def.passable) {
     for (const u of w.units) {
-      if (u.owner !== owner && !u.def.flight && u.x > tx && u.x < tx + def.w && u.y > ty && u.y < ty + def.h) return false;
+      if (u.owner !== owner && !u.def.flight && !u.inside && u.x > tx && u.x < tx + def.w && u.y > ty && u.y < ty + def.h) return false;
     }
   }
   return true;

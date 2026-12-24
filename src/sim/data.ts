@@ -123,6 +123,8 @@ export type UnitKind =
   | 'rpg'
   | 'manpads'
   | 'apc'
+  | 'halftrack'
+  | 'lifter'
   | 'tank60'
   | 'rockets'
   | 'heli'
@@ -215,6 +217,8 @@ export interface UnitDef {
   engine?: { range: number; oil: number };
   /** Camion-citerne : pétrole transporté pour les véhicules. */
   tanker?: number;
+  /** Fantassins transportés au plus. */
+  seats?: number;
   /** Agent infiltré : ne se repère que de près, entre dans les bâtiments adverses. */
   spy?: boolean;
 }
@@ -691,12 +695,34 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     weapon: weapon({ type: 'missile', damage: 80, reload: sec(5), range: 9.5, projectileSpeed: 1, splash: 0.4, setup: sec(0.5), hits: 'air', guided: true }),
     escort: true,
   },
+  halftrack: {
+    kind: 'halftrack',
+    engine: { range: 140, oil: 7 },
+    name: 'Semi-chenillé',
+    plural: 'Semi-chenillés',
+    desc: "Emmène six fantassins à l'abri des balles. Ils descendent seuls au contact pendant une marche d'attaque.",
+    age: 2,
+    until: 2,
+    hp: 220,
+    speed: perSec(3),
+    radius: 0.58,
+    sight: 9,
+    armor: 'vehicle',
+    move: 'track',
+    cost: { steel: 95, oil: 20, men: 1 },
+    buildTime: sec(16),
+    pop: 2,
+    weapon: weapon({ type: 'auto', damage: 7, reload: sec(0.5), range: 5.5 }),
+    turret: true,
+    seats: 6,
+  },
   apc: {
     kind: 'apc',
+    seats: 6,
     engine: { range: 135, oil: 8 },
     name: 'Blindé léger',
     plural: 'Blindés légers',
-    desc: "Rapide, armé d'un canon automatique. Balaie l'infanterie, craint les roquettes.",
+    desc: "Rapide, armé d'un canon automatique. Emmène six fantassins, qui descendent seuls au contact. Craint les roquettes.",
     age: 3,
     until: 3,
     hp: 320,
@@ -877,6 +903,25 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     weapon: weapon({ type: 'cannon', damage: 78, reload: sec(2.5), range: 8, splash: 0.8, projectileSpeed: 1.7 }),
     turret: true,
   },
+  lifter: {
+    kind: 'lifter',
+    name: 'Hélicoptère de transport',
+    plural: 'Hélicoptères de transport',
+    desc: "Dépose huit fantassins n'importe où, derrière les lignes ou par-dessus une forêt. Sans arme : s'il est abattu, tout le monde est perdu.",
+    age: 3,
+    hp: 280,
+    speed: perSec(4.4),
+    radius: 0.8,
+    sight: 9,
+    armor: 'aircraft',
+    move: 'air',
+    cost: { steel: 140, oil: 55, men: 2 },
+    buildTime: sec(22),
+    pop: 2,
+    weapon: null,
+    flight: { turn: 0.09, ammo: 1, fuel: sec(110), rearm: sec(8), tank: 11, hover: true },
+    seats: 8,
+  },
   gunship: {
     kind: 'gunship',
     name: "Hélicoptère d'attaque",
@@ -1044,10 +1089,11 @@ export const UNITS: Record<UnitKind, UnitDef> = {
   },
   ifv: {
     kind: 'ifv',
+    seats: 4,
     engine: { range: 135, oil: 9 },
     name: 'Véhicule de combat',
     plural: 'Véhicules de combat',
-    desc: "Canon automatique rapide contre l'infanterie, les robots et les drones. Accompagne les chars.",
+    desc: "Canon automatique rapide contre l'infanterie, les robots et les drones. Accompagne les chars avec quatre fantassins à bord.",
     age: 4,
     hp: 430,
     speed: perSec(2.9),
@@ -1370,7 +1416,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 240, oil: 0, men: 0 },
     buildTime: sec(42),
     passable: false,
-    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer', 'truck'],
+    trains: ['gun', 'tank', 'car', 'medium', 'heavy', 'howitzer', 'flak', 'halftrack', 'apc', 'ifv', 'tank60', 'tank90', 'mbt', 'robot', 'rockets', 'spg', 'aav', 'jammer', 'truck'],
     requires: 'barracks',
     weapon: null,
     line: false,
@@ -1479,7 +1525,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 210, oil: 40, men: 0 },
     buildTime: sec(34),
     passable: false,
-    trains: ['heli', 'gunship'],
+    trains: ['heli', 'gunship', 'lifter'],
     requires: 'arsenal',
     weapon: null,
     line: false,

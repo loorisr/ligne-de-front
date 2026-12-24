@@ -4,7 +4,7 @@ import type { BuildingView, UnitView } from '../render/view';
 import type { Game } from './game';
 import { GRID, learnKey } from './keys';
 
-export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | { t: 'infiltrate' } | null;
+export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | { t: 'infiltrate' } | { t: 'board' } | { t: 'unload' } | null;
 
 const EDGE = 7;
 
@@ -59,6 +59,9 @@ export class Input {
         this.setMode(null);
       } else if (this.mode?.t === 'power' && e.type === 'pointerdown') {
         if (e.button === 2 || game.usePower(this.mode.building, this.mode.kind, p.x, p.y)) this.setMode(null);
+      } else if (this.mode?.t === 'unload' && e.type === 'pointerdown') {
+        if (e.button !== 2) game.unloadAt(p.x, p.y, e.shiftKey);
+        this.setMode(null);
       } else if (e.button === 2 || (this.mode?.t === 'attack' && e.type === 'pointerdown')) {
         game.orderMove(p.x, p.y, this.mode?.t === 'attack', e.shiftKey);
         this.setMode(null);
@@ -118,6 +121,8 @@ export class Input {
         ? `${TOUCH ? 'Touche' : 'Clique sur'} la cible à frapper, ou un point à surveiller ${cancel}`
         : `Marche d'attaque : ${click} la destination ${cancel}`;
     if (m.t === 'infiltrate') return `Espion : ${click} le bâtiment ennemi où entrer ${cancel}`;
+    if (m.t === 'board') return `Embarquement : ${click} le véhicule où monter, ou ailleurs pour le plus proche ${cancel}`;
+    if (m.t === 'unload') return `Débarquement : ${click} l'endroit où déposer les soldats ${cancel}`;
     if (m.t === 'power') return `${m.kind === 'satellite' ? 'Satellite' : 'Missile de croisière'} : ${click} la zone visée, sur la carte ou la mini-carte ${cancel}`;
     const { name, line } = BUILDINGS[m.kind];
     if (line) return `${name} : ${TOUCH ? 'pose le doigt' : 'maintiens le clic'} et trace une ligne ${cancel}`;
@@ -178,6 +183,17 @@ export class Input {
     if (m.t === 'infiltrate') {
       if (this.game.infiltrateAt(px, py, shift)) this.setMode(null);
       else this.game.hud.toast('Vise un bâtiment ennemi terminé', true);
+      return;
+    }
+    if (m.t === 'board') {
+      this.game.boardAt(px, py, shift);
+      this.setMode(null);
+      return;
+    }
+    if (m.t === 'unload') {
+      const p = this.game.view.pick(px, py);
+      if (p) this.game.unloadAt(p.x, p.y, shift);
+      this.setMode(null);
       return;
     }
     if (m.t === 'signal') {

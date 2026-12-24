@@ -43,6 +43,7 @@ import { Rng } from './rng';
 import { canInfiltrate, mission } from './spy';
 import { blast, running, serveStation, updatePower } from './supply';
 import { armorFactor, nextLevel, updateStudy, yieldFactor, type TechLevels } from './tech';
+import { cmdBoard, cmdUnload, dropOne, riding, wreck } from './transport';
 import type {
   Command,
   EntityId,
@@ -233,9 +234,12 @@ export class World {
     const c = this.config.size / 2;
     const dx = c - u.x;
     const dy = c - u.y;
-    const d = Math.sqrt(dx * dx + dy * dy) || 1;
-    u.dx = u.ax = dx / d;
-    u.dy = u.ay = dy / d;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    // Au centre exact de la carte, garder la direction de départ.
+    if (d > 0) {
+      u.dx = u.ax = dx / d;
+      u.dy = u.ay = dy / d;
+    }
     this.adopt(u);
     this.players[owner].pop += u.def.pop;
     return u;
@@ -352,7 +356,7 @@ export class World {
     u.orders.push(o);
   }
 
-  private clearOrders(u: Unit): void {
+  clearOrders(u: Unit): void {
     for (const o of u.orders) if (o.k === 'harvest') this.countHarvester(o.node, -1);
     u.orders.length = 0;
     u.target = 0;
@@ -364,12 +368,13 @@ export class World {
     resetPath(u);
   }
 
-  private ownUnits(player: PlayerId, ids: EntityId[]): Unit[] {
+  /** Unités de ce joueur parmi celles-ci. Un soldat à bord d'un véhicule ne reçoit pas d'ordres. */
+  private ownUnits(player: PlayerId, ids: EntityId[], aboard = false): Unit[] {
     const out: Unit[] = [];
     const seen = new Set<EntityId>();
     for (const id of ids) {
       const u = this.getUnit(id);
-      if (!u || u.owner !== player || u.hp <= 0 || u.def.auto || seen.has(id)) continue;
+      if (!u || u.owner !== player || u.hp <= 0 || u.def.auto || seen.has(id) || (!aboard && riding(u))) continue;
       seen.add(id);
       out.push(u);
     }
@@ -409,6 +414,12 @@ export class World {
         if (!e || !this.isEnemy(player, e.owner)) break;
         for (const u of this.ownUnits(player, cmd.units)) {
           if (u.def.weapon && canHit(u.def.weapon, e)) this.giveOrder(u, { k: 'attack', target: e.id }, cmd.queue);
+          // Un transport chargé dépose ses hommes tout près.
+          else if (u.cargo.length > 0) {
+            const [ex, ey] = e.isUnit ? [e.x, e.y] : [e.cx, e.cy];
+            const d = Math.sqrt((u.x - ex) ** 2 + (u.y - ey) ** 2) || 1;
+            cmdUnload(this, [u], ex + ((u.x - ex) / d) * 5, ey + ((u.y - ey) / d) * 5, cmd.queue === true);
+          }
           // Un drone sans arme va observer la cible.
           else if (u.def.flight && !u.def.weapon) {
             this.giveOrder(u, { k: 'move', x: e.isUnit ? e.x : e.cx, y: e.isUnit ? e.y : e.cy, fx: 0, fy: 0, attack: true }, cmd.queue);
@@ -440,7 +451,11 @@ export class World {
         break;
       }
       case 'stop':
-        for (const u of this.ownUnits(player, cmd.units)) this.clearOrders(u);
+        for (const u of this.ownUnits(player, cmd.units)) {
+          this.clearOrders(u);
+          // Pour un hélicoptère de transport chargé, s'arrêter veut dire rentrer.
+          if (u.def.flight && u.def.seats) u.hold = true;
+        }
         break;
       case 'hold':
         for (const u of this.ownUnits(player, cmd.units)) {
@@ -483,6 +498,12 @@ export class World {
       case 'mission':
         for (const u of this.ownUnits(player, cmd.units)) if (u.def.spy && ['sabotage', 'steal', 'leave'].includes(cmd.act)) mission(this, u, cmd.act);
         break;
+      case 'board':
+        cmdBoard(this, player, this.ownUnits(player, cmd.units), cmd.carrier, cmd.queue === true);
+        break;
+      case 'unload':
+        cmdUnload(this, this.ownUnits(player, cmd.units), Number.isFinite(cmd.x) ? cmd.x : undefined, Number.isFinite(cmd.y) ? cmd.y : undefined, cmd.queue === true);
+        break;
       case 'cancelTrain': {
         const b = this.getBuilding(cmd.building);
         if (!b || b.owner !== player || !b.queue[cmd.index]) break;
@@ -513,7 +534,11 @@ export class World {
         break;
       }
       case 'disband':
-        for (const u of this.ownUnits(player, cmd.units)) u.hp = 0;
+        for (const u of this.ownUnits(player, cmd.units, true)) {
+          // Les passagers descendent d'abord.
+          while (u.cargo.length > 0 && dropOne(this, u));
+          u.hp = 0;
+        }
         break;
       case 'power':
         this.cmdPower(p, cmd);
@@ -1013,6 +1038,7 @@ export class World {
 
   private removeDead(): void {
     let deadUnits = false;
+    if (this.units.some((u) => u.hp <= 0)) wreck(this);
     for (const u of this.units) {
       if (u.hp > 0) continue;
       deadUnits = true;
@@ -1120,6 +1146,7 @@ export class World {
       if (u.def.tanker) mix(u.ammo);
       if (this.maxAge > 2) mix(u.jam * 1024 + u.aps * 2 + (u.fiber ? 1 : 0));
       if (u.def.spy) mix(u.inside * 1024 + u.cover + u.prep);
+      else if (u.inside) mix(u.inside);
     }
     for (const b of this.buildings) {
       mix(b.id);
@@ -1152,6 +1179,8 @@ const RANK: Record<UnitKind, number> = {
   tank60: 0,
   tank90: 0,
   apc: 1,
+  halftrack: 1,
+  lifter: 6,
   assault: 2,
   ranger: 2,
   gpmg: 3,

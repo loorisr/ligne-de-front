@@ -3,6 +3,7 @@ import { ACQUIRE_PERIOD, canHit, detonate, findTarget, fire } from './combat';
 import { distToEntity, type Building, type Entity, type Unit } from './entities';
 import { nextOrder } from './orders';
 import { running } from './supply';
+import { dropping, loaded, low, waiting } from './transport';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -104,7 +105,7 @@ function parked(w: World, u: Unit): void {
   }
   const o = u.orders[0];
   if (o) {
-    if (o.k === 'move' || (o.k === 'attack' && strikeable(w, u, w.getEntity(o.target)))) takeOff(u);
+    if (o.k === 'move' || o.k === 'pick' || o.k === 'unload' || (o.k === 'attack' && strikeable(w, u, w.getEntity(o.target)))) takeOff(u);
     else nextOrder(w, u);
     return;
   }
@@ -167,6 +168,12 @@ function hoverTo(u: Unit, x: number, y: number, stop: number): void {
   }
   // Mal orienté ou presque arrivé, il avance au pas.
   const facing = (u.dx * dx + u.dy * dy) / d;
+  // Tout près, il pivote sur place : en avançant de travers, il tournerait autour du point.
+  if (d < stop + 1.5 && facing < 0.7) {
+    u.ax = u.dx;
+    u.ay = u.dy;
+    return;
+  }
   advance(u, Math.max(0.2, Math.min(1, facing, (d - stop) * 0.6 + 0.15)));
 }
 
@@ -278,6 +285,13 @@ export function updatePlane(w: World, u: Unit): void {
       nextOrder(w, u);
     } else if (o?.k === 'move') {
       return patrol(w, u, o.x, o.y);
+    } else if (o?.k === 'pick' || o?.k === 'unload') {
+      if (o.k === 'pick' ? !loaded(w, u) : u.cargo.length > 0) {
+        hoverTo(u, o.x, o.y, 0.3);
+        if (o.k === 'unload' && low(u) && !u.moving && dropping(w, u)) nextOrder(w, u);
+        return;
+      }
+      nextOrder(w, u);
     } else if (o) {
       nextOrder(w, u);
     } else if (u.target) {
@@ -286,6 +300,7 @@ export function updatePlane(w: World, u: Unit): void {
       u.target = 0;
     }
   }
+  if (waiting(u)) return hoverTo(u, u.x, u.y, 1);
   if (b) return flyHome(w, u, b);
   // Plus aucune piste : tourner en rond jusqu'à la panne sèche ou un nouvel aérodrome.
   if (f.hover) return hoverTo(u, u.x, u.y, 1);

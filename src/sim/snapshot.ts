@@ -5,6 +5,7 @@ import { inTrench } from './movement';
 import { lootOf } from './spy';
 import { lit } from './supply';
 import { nextLevel, type TechLevels } from './tech';
+import { low, manifest, riding, waiting } from './transport';
 import type { EntityId, Loot, OfferKind, PlayerId, Relation, SimEvent } from './types';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
 import type { PlayerStats, World } from './world';
@@ -32,12 +33,14 @@ export const F_LANDING = 256;
 /** Sous le brouillage ennemi. */
 export const F_JAMMED = 512;
 export const F_FIBER = 1024;
-/** Espion caché dans un bâtiment. */
+/** Espion caché dans un bâtiment, ou soldat à bord d'un véhicule. */
 export const F_INSIDE = 2048;
 /** Espion démasqué par un ennemi. */
 export const F_UNMASKED = 4096;
+/** Hélicoptère au ras du sol, qui charge ou dépose des soldats. */
+export const F_LOW = 8192;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert', 'À bord', 'Va embarquer', 'Attend ses passagers', 'Va débarquer ses passagers'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -74,6 +77,12 @@ export interface Intel {
   loot: Loot | null;
 }
 
+/** Passagers d'un transport. */
+export interface Cargo {
+  id: EntityId;
+  crew: { id: EntityId; kind: UnitKind; hp: number }[];
+}
+
 export interface MyState {
   steel: number;
   oil: number;
@@ -108,6 +117,7 @@ export interface Snapshot {
   me: MyState | null;
   own: OwnBuilding[];
   intel: Intel[];
+  cargo: Cargo[];
   /** Envoyé de temps en temps seulement. */
   diplo: DiploState | null;
   over: { winners: PlayerId[] } | null;
@@ -119,12 +129,16 @@ export interface Snapshot {
 
 function orderCode(u: Unit): number {
   const o = u.orders[0];
+  if (riding(u)) return 21;
   if (u.jam > 0) return 11;
   if (u.def.flight) {
     if (u.landed && u.dry) return 12;
     if (u.landed) return u.rearm > 0 || u.hp < u.def.hp * 0.5 ? 7 : 6;
     if (u.def.flight.oneWay) return u.target || o?.k === 'attack' ? 3 : 8;
     if (u.homing && u.home && u.ammo > 0) return 13;
+    if (!u.homing && o?.k === 'pick') return 23;
+    if (!u.homing && o?.k === 'unload') return 24;
+    if (waiting(u)) return 0;
     if (u.homing || (!o && !u.target)) return u.home ? 9 : 10;
     return u.target || o?.k === 'attack' ? 3 : 8;
   }
@@ -137,6 +151,9 @@ function orderCode(u: Unit): number {
   if (u.def.engine && u.fuel <= 0) return 16;
   if (!o) return u.target ? 3 : 0;
   if (o.k === 'move') return o.attack ? 2 : 1;
+  if (o.k === 'board') return 22;
+  if (o.k === 'pick') return 23;
+  if (o.k === 'unload') return 24;
   return o.k === 'attack' ? 3 : o.k === 'harvest' ? 4 : 5;
 }
 
@@ -209,10 +226,11 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     if (u.def.spy && w.players.some((p) => (u.spotted >> p.id) & 1 && w.isEnemy(p.id, u.owner))) flags |= F_UNMASKED;
     if (u.def.flight && !u.landed) {
       flags |= F_FLYING;
+      if (low(u)) flags |= F_LOW;
       const o0 = u.orders[0];
       const prey = u.def.flight.oneWay ? w.getEntity(o0?.k === 'attack' ? o0.target : u.target) : null;
       if (prey && distToEntity(u, prey) < 3.2) flags |= F_LANDING;
-      const b = u.homing || (u.orders.length === 0 && !u.target) ? w.getBuilding(u.home) : null;
+      const b = u.homing || (u.orders.length === 0 && !u.target && !waiting(u)) ? w.getBuilding(u.home) : null;
       if (b && (b.cx - u.x) ** 2 + (b.cy - u.y) ** 2 < 30) flags |= F_LANDING;
     }
     units[o + U.id] = u.id;
@@ -320,6 +338,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
             charge: b.charge,
           })),
     intel: all ? [] : w.units.filter((u) => u.owner === viewer && u.inside).flatMap((u) => intelOf(w, u)),
+    cargo: w.units.filter((u) => u.cargo.length > 0 && (all || u.owner === viewer)).map((u) => ({ id: u.id, crew: manifest(w, u) })),
     diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
     over: w.over ? { winners: w.winners } : null,
     stats: w.over || p?.defeated ? w.players.map((x) => ({ ...x.stats })) : null,

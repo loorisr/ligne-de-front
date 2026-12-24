@@ -6,13 +6,12 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Transport de troupes | moyen | Donne un vrai rôle aux blindés légers et aux hélicoptères |
-| 2 | Datacenter et satellites | moyen | Donne de la profondeur au dernier âge et un usage au courant en trop |
-| 3 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
-| 4 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
-| 5 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+| 1 | Datacenter et satellites | moyen | Donne de la profondeur au dernier âge et un usage au courant en trop |
+| 2 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
+| 3 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
+| 4 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
 
-Déjà faits : les améliorations à rechercher et l'espion, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion et le transport de troupes, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -65,7 +64,7 @@ Aujourd'hui seulement. Grand bâtiment coûteux, gourmand en courant (6, soit pl
 
 ## Par rapport à la vraie guerre
 
-- **Transport de troupes** : blindés, camions et hélicoptères emmènent l'infanterie, qui débarque sous le feu.
+- **Transport de troupes** : fait, avec les blindés et les hélicoptères. À voir ensuite : évacuer les blessés vers l'hôpital, tirer depuis le véhicule, parachutistes, canon accroché sous l'hélicoptère.
 - **Munitions d'artillerie** : des obus comptés, livrés par camion comme le carburant.
 - **Leurres** : faux chars et fausses batteries qui attirent drones et missiles.
 - **Nuit et météo** : vue réduite sans vision thermique, avions cloués au sol par l'orage, boue qui ralentit les roues.
