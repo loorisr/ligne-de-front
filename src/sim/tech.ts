@@ -1,4 +1,4 @@
-import { ENGINE_SAVING, OPTICS_SPREAD, TECH_GAIN, TECHS, type Armor, type DamageType, type TechId } from './data';
+import { DATA_BOOST, ENGINE_SAVING, OPTICS_SPREAD, TECH_GAIN, TECHS, type Armor, type DamageType, type TechId } from './data';
 import type { Building } from './entities';
 import type { Player, World } from './world';
 
@@ -53,6 +53,7 @@ export function updateStudy(w: World, b: Building): void {
   if (!b.study) return;
   const p = w.players[b.owner];
   const next = nextLevel(p, b.study);
+  if (w.assets[b.owner].data && (w.tick + b.id) % DATA_BOOST === 0) b.studied++;
   if (next && ++b.studied < next.time) return;
   if (next) grant(w, p, b.study);
   b.study = null;

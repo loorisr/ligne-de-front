@@ -1,5 +1,6 @@
-import { AGES, AGE_UP, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, nextAge, SABOTAGE_TICKS, SPY_MAX, TECHS, techsAt, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
-import { F_FIBER, F_FLYING, F_INSIDE, type Cargo, type Intel, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
+import { AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, HACK_TICKS, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, SPY_MAX, TECHS, techsAt, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
+import { F_FIBER, F_FLYING, F_INSIDE, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type Snapshot } from '../sim/snapshot';
+import { passPath, passWidth } from '../sim/orbit';
 import { nextLevel } from '../sim/tech';
 import type { Command, GameConfig, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
@@ -36,20 +37,20 @@ const BUILD_SLOTS: BuildingKind[] = [
 const MODERN_SLOTS: BuildingKind[] = [
   'powerplant', 'refinery', 'flaktower', 'heliport',
   'sam', 'mines', 'satellite', 'silo',
-  'jamtower', 'dronepad',
+  'jamtower', 'dronepad', 'datacenter',
 ];
 /** Ce que chaque âge apporte : chantiers annoncés à l'arrivée, puis résumé du bouton. */
 const AGE_NEWS: Record<number, string> = {
   2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie et l'aérodrome. Les véhicules ont désormais besoin de carburant",
   3: "les sapeurs peuvent bâtir l'héliport, la batterie de missiles et des champs de mines",
   4: 'les sapeurs peuvent bâtir la station satellite et la rampe de missiles de croisière',
-  5: 'les sapeurs peuvent bâtir la base de drones et la station de brouillage',
+  5: 'les sapeurs peuvent bâtir la base de drones, la station de brouillage et le datacenter',
 };
 const AGE_GAINS: Record<number, string> = {
   2: 'nouveaux blindés, avions, radar, défense antiaérienne, raffinerie, centrale électrique, camions-citernes',
   3: 'hélicoptères, avions à réaction, lance-roquettes multiples, missiles sol-air, mines',
-  4: "avion furtif, hélicoptère d'attaque, satellite, missiles de croisière, tireur d'élite",
-  5: 'drones et leurs pilotes, brouillage, robots',
+  4: "avion furtif, hélicoptère d'attaque, satellites, missiles de croisière, tireur d'élite",
+  5: 'drones et leurs pilotes, brouillage, robots, datacenter et cyberattaques',
 };
 const STAND_NOUNS: Partial<Record<BuildingKind, [string, string, string]>> = {
   dronepad: ['Base pleine', 'drones', 'base'],
@@ -87,6 +88,8 @@ const NOTICES: Record<NoticeCode, string> = {
   noRider: 'Aucun soldat à pied à proximité',
   noSeat: 'Plus de place à bord',
   noLanding: 'Pas de place pour descendre ici',
+  hacked: 'Cyberattaque : le courant est coupé dans notre base',
+  noSat: "Aucun satellite en service à abattre",
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -117,6 +120,8 @@ export class Game {
   private me: MyState | null = null;
   private own = new Map<number, OwnBuilding>();
   private intel: Intel[] = [];
+  /** Satellites de tous les camps. */
+  private orbits: OrbitView[] = [];
   /** Un espion est déjà entré quelque part pendant cette partie. */
   private infiltrated = false;
   /** Passagers de nos transports, et véhicule de chaque passager. */
@@ -125,6 +130,8 @@ export class Game {
   /** Des soldats ont déjà embarqué pendant cette partie. */
   private rode = false;
   private tick = 0;
+  /** Dernière annonce d'un passage de satellite ennemi. */
+  private skyWarned = -9999;
   private lastAlert: { x: number; y: number; tick: number } | null = null;
   private idleCursor = 0;
   private last = 0;
@@ -344,6 +351,8 @@ export class Game {
     this.own.clear();
     for (const b of s.own) this.own.set(b.id, b);
     this.intel = s.intel;
+    this.orbits = s.orbits;
+    this.hud.comms = s.orbits.some((o) => o.owner === this.viewer && o.sat === 'comms' && o.down === 0 && o.on);
     if (s.intel.length > 0) this.infiltrated = true;
     this.stow(s.cargo);
     if (this.kind === 'demo') return;
@@ -366,9 +375,14 @@ export class Game {
         case 'launch':
           this.sound(e.kind === 'cruise' ? 'cruise' : 'drone', e.x, e.y);
           break;
-        case 'scan':
-          this.audio.play('scan');
-          this.minimap.alert(e.x, e.y, '#d9f2c4');
+        case 'pass':
+          this.overflown(e);
+          break;
+        case 'asat':
+          this.shotDown(e);
+          break;
+        case 'hack':
+          this.hacked(e);
           break;
         case 'intercept':
           this.sound('zap', e.x, e.y);
@@ -458,6 +472,52 @@ export class Game {
     if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, ${AGE_NEWS[age]}`, false, 8000);
     else this.hud.toast(`${who} entre dans la ${name}`, this.viewer >= 0 && this.stance(player) === 'enemy', 6000);
     this.audio.play(mine ? 'age' : 'ready');
+  }
+
+  /** Un satellite va passer : utile à savoir quand il survole nos bâtiments. */
+  private overflown(e: Extract<SimEvent, { t: 'pass' }>): void {
+    if (e.owner === this.viewer) return this.audio.play('scan');
+    if (this.viewer < 0 || this.stance(e.owner) === 'ally') return;
+    const len = Math.hypot(e.tx - e.x, e.ty - e.y) || 1;
+    const [dx, dy] = [(e.tx - e.x) / len, (e.ty - e.y) / len];
+    let n = 0;
+    let first: BuildingView | null = null;
+    for (const b of this.view.buildings.values()) {
+      if (b.owner !== this.viewer || BUILDINGS[b.kind].passable) continue;
+      const [x, y] = [b.tx + BUILDINGS[b.kind].w / 2 - e.x, b.ty + BUILDINGS[b.kind].h / 2 - e.y];
+      if (Math.abs(x * dy - y * dx) > e.r) continue;
+      n++;
+      first ??= b;
+    }
+    if (!first) return;
+    this.audio.play('scan');
+    this.minimap.alert(first.tx, first.ty, '#f0c65a');
+    if (this.tick - this.skyWarned < 60 * TPS) return;
+    this.skyWarned = this.tick;
+    this.hud.toast(`${this.foe(e.owner)} va photographier notre base (${n} bâtiment${n > 1 ? 's' : ''}) dans quelques secondes`, false, 5000);
+  }
+
+  private shotDown(e: Extract<SimEvent, { t: 'asat' }>): void {
+    const sat = SATS[e.sat].name.toLowerCase();
+    if (e.to === this.viewer) {
+      this.hud.toast(`${this.foe(e.owner)} a abattu notre satellite (${sat}). Le suivant sera en orbite dans ${SAT_LOST / TPS} s`, true, 6000);
+      this.audio.play('alert');
+    } else if (e.owner === this.viewer) {
+      this.hud.toast(`Satellite abattu (${sat}) : ${this.foe(e.to, false)} en est privé pendant ${SAT_LOST / TPS} s`, false, 5000);
+      this.audio.play('cruise');
+    } else if (e.x >= 0) this.sound('cruise', e.x, e.y);
+  }
+
+  private hacked(e: Extract<SimEvent, { t: 'hack' }>): void {
+    if (e.owner !== this.viewer) return this.sound('static', e.x, e.y);
+    this.audio.play('static');
+    this.minimap.alert(e.x, e.y, '#8fd8ff');
+    this.hud.toast(e.n > 0 ? `Cyberattaque réussie : ${e.n} bâtiment${e.n > 1 ? 's' : ''} sans courant` : "Cyberattaque sans effet : aucun bâtiment électrique dans la zone", e.n === 0, 5000);
+  }
+
+  /** Nom d'un adversaire, en tête de phrase ou non. */
+  private foe(p: number, first = true): string {
+    return this.config.players.length < 3 ? (first ? "L'ennemi" : "l'ennemi") : this.config.players[p].name;
   }
 
   /** Un sabotage ou un vol, vu par son auteur ou par sa victime. */
@@ -566,7 +626,7 @@ export class Game {
       text = `${full} : ${BUILDINGS[kind].stands!.length} ${craft} au maximum par ${base}`;
     }
     if (code === 'noPower' && kind) text = `Courant insuffisant, à l'arrêt : ${BUILDINGS[kind].name.toLowerCase()}. Construis une centrale électrique`;
-    const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase' || code === 'spySeen' || code === 'spyFound';
+    const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase' || code === 'spySeen' || code === 'spyFound' || code === 'hacked';
     if (code === 'spyReady' && kind) text = `Espion en place (${BUILDINGS[kind].name.toLowerCase()}) : sabote, vole ou écoute`;
     const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
     if (lack) this.hud.flashLack(lack);
@@ -577,6 +637,7 @@ export class Game {
       if (code === 'built' || code === 'spyReady') this.minimap.alert(x, y, '#fff6dd');
       if (code === 'dryTank' || code === 'noPower') this.minimap.alert(x, y, '#f0c65a');
     }
+    if (code === 'hacked') this.audio.play('static');
     this.audio.play(alarm ? 'alert' : code === 'built' || code === 'spyReady' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
   }
 
@@ -965,10 +1026,19 @@ export class Game {
     this.panels();
   }
 
-  /** Utilise le satellite ou la rampe de missiles. Faux si le point ne convient pas. */
+  /** Bande que notre satellite balaierait en passant par ce point. */
+  bandTo(building: number, x: number, y: number): { x: number; y: number; dx: number; dy: number; length: number; r: number } | null {
+    const b = this.view.buildings.get(building);
+    if (!b) return null;
+    const { w, h } = BUILDINGS[b.kind];
+    return { ...passPath(this.config.size, b.tx + w / 2, b.ty + h / 2, x, y), r: passWidth(this.has('datacenter', true)) };
+  }
+
+  /** Utilise le satellite, la rampe de missiles ou le datacenter. Faux si le point ne convient pas. */
   usePower(building: number, kind: BuildingKind, x: number, y: number): boolean {
-    const strike = BUILDINGS[kind].power!.kind === 'strike';
-    if (strike && !this.view.isExplored(Math.floor(x), Math.floor(y))) {
+    const what = BUILDINGS[kind].power!.kind;
+    const strike = what === 'strike';
+    if (what !== 'scan' && !this.view.isExplored(Math.floor(x), Math.floor(y))) {
       this.refuse("Zone inconnue : envoie d'abord un éclaireur ou un satellite");
       return false;
     }
@@ -979,15 +1049,16 @@ export class Game {
       y = b.ty + BUILDINGS[b.kind].h / 2;
     }
     this.send({ t: 'power', building, x, y });
-    this.view.ping(x, y, strike ? '#e5402f' : '#d9f2c4');
+    this.view.ping(x, y, strike ? '#e5402f' : what === 'cyber' ? '#8fd8ff' : '#d9f2c4');
     if (strike) this.audio.play('attack');
     return true;
   }
 
   // ------------------------------------------------------------------ panneaux
 
-  private has(kind: BuildingKind): boolean {
-    for (const b of this.view.buildings.values()) if (b.owner === this.viewer && b.kind === kind && b.built >= 1) return true;
+  /** `lit` : il doit aussi avoir du courant. */
+  private has(kind: BuildingKind, lit = false): boolean {
+    for (const b of this.view.buildings.values()) if (b.owner === this.viewer && b.kind === kind && b.built >= 1 && (!lit || (b.on && b.sab <= 0))) return true;
     return false;
   }
 
@@ -1168,6 +1239,8 @@ export class Game {
       });
     }
     if (b.built >= 1 && d.power) list.push(this.powerButton(0, b.kind, b.id, lack));
+    if (b.built >= 1 && b.kind === 'satellite') list.push(...this.orbitButtons(b));
+    if (b.built >= 1 && b.kind === 'silo') list.push(...this.asatButtons(b, lack));
     const sure = performance.now() < this.doomed;
     list.push({
       slot: 11,
@@ -1329,21 +1402,82 @@ export class Game {
     return list;
   }
 
-  /** Satellite ou rampe de missiles : délai de recharge, puis choix du point visé. */
+  /** Les trois satellites qu'une station peut mettre en orbite. */
+  private orbitButtons(b: BuildingView): CommandButton[] {
+    const o = this.orbits.find((x) => x.station === b.id);
+    const dark = !b.on || b.sab > 0 || b.hack > 0;
+    return SAT_KINDS.map((sat, i) => {
+      const here = o?.sat === sat;
+      const wait = here ? Math.ceil(o.down / TPS) : 0;
+      return {
+        slot: 1 + i,
+        title: `Satellite : ${SATS[sat].name.toLowerCase()}`,
+        desc: `${SATS[sat].desc} ${here ? (wait > 0 ? `En orbite dans ${wait} s.` : dark ? 'En orbite, mais la station est arrêtée.' : 'En orbite.') : `Le changement prend ${SAT_LAUNCH / TPS} s et ne coûte rien.`}`,
+        icon: ICONS[sat],
+        active: here,
+        wait,
+        locked: here || !dark ? undefined : 'La station est arrêtée',
+        run: () => {
+          if (here) return this.refuse(wait > 0 ? `En orbite dans ${wait} s` : 'Ce satellite est déjà en orbite');
+          if (dark) return this.refuse('La station est arrêtée');
+          this.send({ t: 'orbit', building: b.id, sat });
+          this.hud.toast(`${SATS[sat].name} : en orbite dans ${Math.max(SAT_LAUNCH, o?.down ?? 0) / TPS} s`);
+          this.audio.play('cruise');
+        },
+      };
+    });
+  }
+
+  /** Un bouton par camp ennemi qui a une station. */
+  private asatButtons(b: BuildingView, lack: (c: Cost) => boolean): CommandButton[] {
+    const wait = Math.ceil((this.own.get(b.id)?.charge ?? 0) / TPS);
+    const foes = this.config.players.map((_, i) => i).filter((i) => i !== this.viewer && this.stance(i) === 'enemy' && this.orbits.some((o) => o.owner === i));
+    const solo = this.config.players.length < 3;
+    const list = foes.slice(0, 3).map((to, i): CommandButton => {
+      const up = this.orbits.filter((o) => o.owner === to && o.down === 0);
+      const names = up.map((o) => SATS[o.sat].name.toLowerCase()).join(', ');
+      const locked = !b.on ? 'Pas de courant : construis une centrale électrique' : up.length === 0 ? 'Son satellite est déjà hors service' : wait > 0 ? `Prêt dans ${wait} s` : undefined;
+      return {
+        slot: 1 + i,
+        title: solo ? 'Abattre le satellite ennemi' : `Abattre le satellite de ${this.config.players[to].name}`,
+        desc: `${names ? `En orbite : ${names}. ` : ''}Tire vers le ciel au lieu de tirer sur la carte. Le remplaçant arrive seul après ${SAT_LOST / TPS} s.`,
+        cost: ASAT_COST,
+        icon: ICONS.asat,
+        wait,
+        locked,
+        run: () => {
+          if (locked) this.refuse(locked);
+          else if (!lack(ASAT_COST)) this.send({ t: 'asat', building: b.id, to });
+        },
+      };
+    });
+    if (list.length === 0) {
+      const locked = "Aucun camp ennemi n'a de station satellite";
+      list.push({ slot: 1, title: 'Abattre un satellite', desc: `Prive un camp ennemi de son satellite pendant ${SAT_LOST / TPS} s.`, cost: ASAT_COST, icon: ICONS.asat, locked, run: () => this.refuse(locked) });
+    }
+    return list;
+  }
+
+  /** Satellite, rampe de missiles ou datacenter : délai de recharge, puis choix du point visé. */
   private powerButton(slot: number, kind: BuildingKind, id: number, lack: (c: Cost) => boolean): CommandButton {
     const p = BUILDINGS[kind].power!;
     const scan = p.kind === 'scan';
+    const cyber = p.kind === 'cyber';
+    const sky = scan ? this.orbits.find((o) => o.station === id) : undefined;
     const wait = Math.ceil((this.own.get(id)?.charge ?? 0) / TPS);
     const dark = this.view.buildings.get(id)?.on === false;
-    const locked = dark ? 'Pas de courant : construis une centrale électrique' : wait > 0 ? `Prêt dans ${wait} s` : undefined;
+    const absent = sky && sky.sat !== 'watch' ? "Il faut le satellite d'observation" : sky && sky.down > 0 ? `Satellite en orbite dans ${Math.ceil(sky.down / TPS)} s` : undefined;
+    const locked = dark ? 'Pas de courant : construis une centrale électrique' : (absent ?? (wait > 0 ? `Prêt dans ${wait} s` : undefined));
     return {
       slot,
-      title: scan ? 'Photographier une zone' : 'Tirer un missile de croisière',
+      title: scan ? 'Photographier une bande' : cyber ? 'Lancer une cyberattaque' : 'Tirer un missile de croisière',
       desc: scan
-        ? `Montre pendant ${p.time / TPS} s tout ce qui se trouve dans un cercle de ${p.radius} cases, n'importe où sur la carte.`
-        : `Frappe un point déjà exploré, à n'importe quelle distance. L'ennemi peut l'abattre en vol.`,
+        ? `Le satellite traverse toute la carte en ligne droite, au-dessus de la station puis du point choisi, et montre tout sur ${2 * passWidth(this.has('datacenter', true))} cases de large. L'ennemi voit sa trajectoire quelques secondes avant.`
+        : cyber
+          ? `Coupe pendant ${HACK_TICKS / TPS} s le courant de tous les bâtiments ennemis à moins de ${p.radius} cases du point visé. Moitié moins si l'ennemi a son propre datacenter.`
+          : `Frappe un point déjà exploré, à n'importe quelle distance. L'ennemi peut l'abattre en vol.`,
       cost: p.cost,
-      icon: scan ? ICONS.satellite : ICONS.cruise,
+      icon: scan ? ICONS.satellite : cyber ? ICONS.cyber : ICONS.cruise,
       wait,
       locked,
       active: this.input.mode?.t === 'power' && this.input.mode.kind === kind,
@@ -1411,7 +1545,7 @@ export class Game {
     if (air) list.push({ slot: 2, title: "Toute l'aviation", desc: 'Choisit tous tes avions et drones (touche B).', icon: ICONS.wings, run: () => this.selectPlanes() });
     if (spy) list.push({ slot: 3, title: 'Espions', desc: 'Choisit un espion et centre la vue sur lui, puis le suivant.', image: this.hud.portrait('spy'), run: () => this.selectSpy() });
     // Pouvoirs utilisables sans aller chercher le bâtiment : le plus tôt prêt répond.
-    (['satellite', 'silo'] as const).forEach((kind, i) => {
+    (['satellite', 'silo', 'datacenter'] as const).forEach((kind, i) => {
       let best: BuildingView | null = null;
       for (const b of this.view.buildings.values()) {
         if (b.owner !== this.viewer || b.kind !== kind || b.built < 1) continue;
@@ -1489,7 +1623,7 @@ export class Game {
           ? '<h2>Aucune sélection</h2><p>Touche une unité, deux fois pour toutes celles du même modèle, puis la carte pour donner l’ordre.</p>'
           : '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
         : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Les IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
-    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, cargo: this.cargo, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
+    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, cargo: this.cargo, orbit: this.orbits.find((o) => o.station === building?.id) ?? null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
     this.hud.clock(this.tick);
     $('unselect').hidden = this.view.selected.size === 0;
     const n = this.commandable().length;
@@ -1517,7 +1651,7 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
@@ -1536,6 +1670,7 @@ export class Game {
       if (b.kind === 'airfield') p.airfield = true;
       if (b.kind === 'heliport') p.heliport = true;
       if (b.kind === 'satellite') p.satellite = true;
+      if (b.kind === 'datacenter') p.datacenter = true;
       if (b.kind === 'powerplant') p.powerplant = true;
       if (b.kind === 'refinery') p.refinery = true;
       if (b.kind === 'jamtower') p.jammer = true;

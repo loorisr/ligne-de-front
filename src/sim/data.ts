@@ -91,15 +91,16 @@ export interface Flight {
 
 /** Pouvoir d'un bâtiment, déclenché sur un point de la carte. */
 export interface Power {
-  /** scan : un satellite découvre la zone ; strike : un missile de croisière part. */
-  kind: 'scan' | 'strike';
+  /** scan : un satellite balaie une bande ; strike : un missile de croisière part ; cyber : le courant ennemi est coupé dans la zone. */
+  kind: 'scan' | 'strike' | 'cyber';
   cooldown: number;
   cost: Cost;
-  /** Rayon découvert par le satellite. */
+  /** Demi-largeur de la bande photographiée, ou rayon de la cyberattaque. */
   radius: number;
-  /** Tics pendant lesquels la zone reste visible. */
-  time: number;
 }
+
+/** Satellite qu'une station met en orbite : observation, navigation ou communications. */
+export type SatKind = 'watch' | 'nav' | 'comms';
 
 export type UnitKind =
   | 'worker'
@@ -169,6 +170,7 @@ export type BuildingKind =
   | 'heliport'
   | 'mines'
   | 'satellite'
+  | 'datacenter'
   | 'silo'
   | 'dronepad'
   | 'jamtower'
@@ -1558,7 +1560,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     kind: 'satellite',
     draw: 3,
     name: 'Station satellite',
-    desc: "Un satellite photographie n'importe quel point de la carte : tout ce qui s'y trouve apparaît quelques secondes, avions furtifs et mines compris.",
+    desc: "Met un satellite en orbite, au choix : observation, navigation ou communications. Celui d'observation photographie une bande de terrain d'un bord à l'autre de la carte, avions furtifs et mines compris.",
     age: 4,
     hp: 550,
     w: 3,
@@ -1571,13 +1573,32 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     requires: 'arsenal',
     weapon: null,
     line: false,
-    power: { kind: 'scan', cooldown: sec(60), cost: { steel: 0, oil: 15, men: 0 }, radius: 10, time: sec(12) },
+    power: { kind: 'scan', cooldown: sec(70), cost: { steel: 0, oil: 15, men: 0 }, radius: 8 },
+  },
+  datacenter: {
+    kind: 'datacenter',
+    draw: 6,
+    name: 'Datacenter',
+    desc: "Études et drones avancent moitié plus vite, l'acier et le pétrole rentrent 12 % mieux, les FPV brouillés finissent leur course. Lance des cyberattaques. Très gourmand en courant : sans lui, tout s'arrête.",
+    age: 5,
+    hp: 750,
+    w: 4,
+    h: 3,
+    sight: 7,
+    cost: { steel: 360, oil: 110, men: 0 },
+    buildTime: sec(42),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
+    power: { kind: 'cyber', cooldown: sec(80), cost: { steel: 60, oil: 30, men: 0 }, radius: 7 },
   },
   silo: {
     kind: 'silo',
     draw: 3,
     name: 'Rampe de missiles',
-    desc: 'Lance un missile de croisière sur un point déjà exploré de la carte, aussi loin soit-il.',
+    desc: 'Lance un missile de croisière sur un point déjà exploré de la carte, aussi loin soit-il, ou abat un satellite ennemi.',
     age: 4,
     hp: 700,
     w: 3,
@@ -1590,7 +1611,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     requires: 'arsenal',
     weapon: null,
     line: false,
-    power: { kind: 'strike', cooldown: sec(50), cost: { steel: 130, oil: 40, men: 0 }, radius: 0, time: 0 },
+    power: { kind: 'strike', cooldown: sec(50), cost: { steel: 130, oil: 40, men: 0 }, radius: 0 },
   },
   dronepad: {
     kind: 'dronepad',
@@ -1678,7 +1699,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     kind: 'powerplant',
     supply: 10,
     name: 'Centrale électrique',
-    desc: 'Alimente radars, missiles, satellite, drones, brouillage et raffinerie. Le courant en trop accélère les arsenaux.',
+    desc: 'Alimente radars, missiles, satellite, drones, brouillage, datacenter et raffinerie. Le courant en trop accélère les arsenaux.',
     age: 2,
     hp: 800,
     w: 3,
@@ -1862,6 +1883,39 @@ export const THEFT_SHARE = 0.15;
 export const THEFT_MAX = { steel: 200, oil: 80 };
 /** Ce que l'espion voit autour du bâtiment où il se cache. */
 export const SPY_EYES = 6;
+
+// ------------------------------------------------------------------ satellites et datacenter
+
+export const SATS: Record<SatKind, { name: string; desc: string }> = {
+  watch: { name: 'Observation', desc: "Photographie une bande de terrain d'un bord à l'autre de la carte. Tout le monde voit la bande avant le passage." },
+  nav: { name: 'Navigation', desc: 'Véhicules 10 % plus rapides. Obus et roquettes 40 % plus groupés, même sur une cible qui bouge. Missiles et drones longue portée dévient moitié moins sous le brouillage.' },
+  comms: { name: 'Communications', desc: 'Unités et bâtiments voient une case plus loin. Les drones tiennent trois fois plus longtemps sous le brouillage.' },
+};
+export const SAT_KINDS = Object.keys(SATS) as SatKind[];
+/** Mise en orbite d'un autre satellite, et attente d'un remplaçant quand il est abattu. */
+export const SAT_LAUNCH = sec(40);
+export const SAT_LOST = sec(120);
+/** Délai entre l'annonce et le passage, puis cases balayées par tic. */
+export const PASS_WARN = sec(6);
+export const PASS_SPEED = 0.25;
+/** Bande élargie par l'analyse d'images d'un datacenter. */
+export const PASS_WIDE = 1.5;
+export const NAV_SPREAD = 0.6;
+export const NAV_DRIFT = 0.5;
+/** Les véhicules trouvent la meilleure route. */
+export const NAV_SPEED = 1.1;
+export const COMMS_SIGHT = 1;
+export const COMMS_JAM = 3;
+export const ASAT_COST: Cost = { steel: 110, oil: 50, men: 0 };
+/** Avec un datacenter, études, formation et recharge des drones gagnent un tic tous les tant de tics (2 : moitié plus vite). */
+export const DATA_BOOST = 2;
+/** Logistique : acier et pétrole en plus. */
+export const DATA_YIELD = 1.12;
+/** Écart, en cases, d'un FPV qui finit seul sa course sous le brouillage. */
+export const SMART_DRIFT = 0.8;
+/** Durée d'une cyberattaque, et part subie quand la victime a son propre datacenter. */
+export const HACK_TICKS = sec(20);
+export const HACK_SHIELD = 0.5;
 
 /** Passage à l'âge indiqué, étudié au quartier général. */
 export interface AgeUp {

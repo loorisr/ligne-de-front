@@ -1,6 +1,7 @@
 import {
   AGE_UP,
   BUILDINGS,
+  DATA_BOOST,
   HOSPITAL_HEAL_TICKS,
   HOSPITAL_MEN_TICKS,
   HOSPITAL_RADIUS,
@@ -15,6 +16,7 @@ import {
   OIL_TICKS,
   REFINERY_GAIN,
   REFINERY_WELLS,
+  SAT_KINDS,
   SPY_MAX,
   START_OIL,
   START_STEEL,
@@ -38,6 +40,7 @@ import { Building, Unit, type Entity, type Order } from './entities';
 import { FlowFields } from './flowfield';
 import { generateMap, OVERLAY_MINE, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, type GameMap, type SteelNode } from './map';
 import { Grid, moveUnits, resetPath } from './movement';
+import { cmdAsat, cmdOrbit, dataYield, hack, noAssets, startPass, updateAssets, updateOrbit, type Assets } from './orbit';
 import { canPlace, nearestNode, updateUnit } from './orders';
 import { Rng } from './rng';
 import { canInfiltrate, mission } from './spy';
@@ -92,13 +95,18 @@ export interface Player {
   tech: TechLevels;
 }
 
-/** Zone découverte par un satellite, jusqu'au tic indiqué. */
+/** Zone photographiée par un satellite, jusqu'au tic indiqué. Elle avance de (vx, vy) par tic à partir de `from`. */
 export interface Scan {
   owner: PlayerId;
   x: number;
   y: number;
   r: number;
   until: number;
+  from?: number;
+  /** Station qui reçoit les images. */
+  by?: EntityId;
+  vx?: number;
+  vy?: number;
 }
 
 /**
@@ -118,6 +126,8 @@ export class World {
   solid: Building[] = [];
   shells: Shell[] = [];
   scans: Scan[] = [];
+  /** Satellites et datacenter en service, par camp. Recalculé à chaque tic. */
+  readonly assets: Assets[];
   events: SimEvent[] = [];
   readonly grid: Grid;
   readonly fields: FlowFields;
@@ -169,6 +179,7 @@ export class World {
       load: 0,
       tech: {},
     }));
+    this.assets = this.players.map(noAssets);
     for (const p of this.players) if (p.free) p.steel = p.oil = 99999;
     this.diplomacy = new Diplomacy(this);
     if (bare) return;
@@ -284,6 +295,7 @@ export class World {
     this.grid.rebuild(this.units);
     updatePower(this);
     if (this.maxAge > 2) this.updateJammers();
+    updateAssets(this);
   }
 
   private setOverlay(b: Building): void {
@@ -389,7 +401,7 @@ export class World {
     return null;
   }
 
-  private pay(p: Player, c: Cost, sign: number): void {
+  pay(p: Player, c: Cost, sign: number): void {
     if (p.free) return;
     p.steel -= Math.trunc(c.steel * sign);
     p.oil -= Math.trunc(c.oil * sign);
@@ -542,6 +554,12 @@ export class World {
         break;
       case 'power':
         this.cmdPower(p, cmd);
+        break;
+      case 'orbit':
+        if (SAT_KINDS.includes(cmd.sat)) cmdOrbit(this, p, this.getBuilding(cmd.building), cmd.sat);
+        break;
+      case 'asat':
+        cmdAsat(this, p, this.getBuilding(cmd.building), cmd.to);
         break;
       case 'diplo':
       case 'gift':
@@ -744,26 +762,24 @@ export class World {
     b.studied = 0;
   }
 
-  /** Satellite ou missile de croisière, sur un point déjà exploré. */
+  /** Satellite n'importe où ; missile de croisière et cyberattaque, sur un point déjà exploré. */
   private cmdPower(p: Player, cmd: Extract<Command, { t: 'power' }>): void {
     const b = this.getBuilding(cmd.building);
     const pw = b?.def.power;
     if (!b || !pw || b.owner !== p.id || !b.done || !Number.isFinite(cmd.x) || !Number.isFinite(cmd.y)) return;
     if (!running(b)) return this.notice(p.id, 'noPower', b.cx, b.cy, b.kind);
-    if (b.charge > 0) return this.notice(p.id, 'notReady');
+    if (b.charge > 0 || b.down > 0) return this.notice(p.id, 'notReady');
+    if (pw.kind === 'scan' && b.sat !== 'watch') return;
     const S = this.map.size;
     const x = Math.min(Math.max(cmd.x, 0.5), S - 0.5);
     const y = Math.min(Math.max(cmd.y, 0.5), S - 0.5);
-    if (pw.kind === 'strike' && p.vis[this.map.idx(Math.floor(x), Math.floor(y))] === 0) return this.notice(p.id, 'badPlace');
+    if (pw.kind !== 'scan' && p.vis[this.map.idx(Math.floor(x), Math.floor(y))] === 0) return this.notice(p.id, 'badPlace');
     const lack = this.canAfford(p, pw.cost);
     if (lack) return this.notice(p.id, lack);
     this.pay(p, pw.cost, 1);
     b.charge = p.free ? sec(1) : pw.cooldown;
-    if (pw.kind === 'scan') {
-      this.scans.push({ owner: p.id, x, y, r: pw.radius, until: this.tick + pw.time });
-      this.emit({ t: 'scan', x, y, r: pw.radius, owner: p.id });
-      return;
-    }
+    if (pw.kind === 'scan') return startPass(this, b, x, y);
+    if (pw.kind === 'cyber') return hack(this, p.id, x, y, pw.radius);
     const u = this.spawn(p.id, 'cruise', b.cx, b.cy);
     const dx = x - u.x;
     const dy = y - u.y;
@@ -822,12 +838,15 @@ export class World {
       this.map.version++;
     }
     if (this.maxAge > 1 && this.tick % 10 === 0) updatePower(this);
+    if (this.maxAge > 3) {
+      updateAssets(this);
+      updateOrbit(this);
+    }
     this.updateEconomy();
     this.grid.rebuild(this.units);
     if (this.maxAge > 1) for (const b of this.solid) if (b.def.station && b.done && b.hp > 0) serveStation(this, b);
     if (this.maxAge > 2) this.updateJammers();
     landShells(this);
-    if (this.scans.length > 0) this.scans = this.scans.filter((s) => s.until > this.tick);
     for (const b of this.buildings) b.builders = 0;
     // Sens de parcours alterné : aucun joueur ne tire systématiquement en premier.
     const n = this.units.length;
@@ -912,6 +931,7 @@ export class World {
     for (const p of this.players) if (this.tick % MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
     for (const b of this.solid) {
       if (!b.done || b.hp <= 0) continue;
+      if (b.hack > 0) b.hack--;
       // Saboté, il ne fait plus rien : ni formation, ni étude, ni revenu.
       if (b.sabotage > 0) {
         b.sabotage--;
@@ -921,7 +941,7 @@ export class World {
       const on = running(b);
       if (b.charge > 0 && on) b.charge--;
       if (b.kind === 'derrick') {
-        const beat = Math.round(OIL_TICKS[p.age] / yieldFactor(p));
+        const beat = Math.round(OIL_TICKS[p.age] / yieldFactor(p) / dataYield(this, p.id));
         if ((this.tick + b.id) % beat === 0) p.oil++;
         if (wells[b.owner]-- > 0 && (this.tick + b.id) % (beat * REFINERY_GAIN) === 0) p.oil++;
       } else if (b.kind === 'hq') {
@@ -945,6 +965,7 @@ export class World {
       if (!on) continue;
       // Avec du courant, un arsenal gagne un tic sur quatre.
       if (q && b.def.boost && b.powered && p.age > 1 && (this.tick + b.id) % Math.round(1 / b.def.boost) === 0) q.t++;
+      if (q && b.kind === 'dronepad' && this.assets[b.owner].data && (this.tick + b.id) % DATA_BOOST === 0) q.t++;
       // Appareil terminé mais plus de place : il attend dans le hangar.
       if (q && b.def.stands && q.t + 1 >= UNITS[q.kind].buildTime && freeStand(this, b) < 0) continue;
       if (q && ++q.t >= UNITS[q.kind].buildTime) {
@@ -1148,11 +1169,14 @@ export class World {
       if (u.def.spy) mix(u.inside * 1024 + u.cover + u.prep);
       else if (u.inside) mix(u.inside);
     }
+    for (const s of this.scans) mix(s.x * 512 + s.y);
     for (const b of this.buildings) {
       mix(b.id);
       mix(b.hp);
       mix(b.progress);
       if (b.def.power) mix(b.charge);
+      if (b.down > 0 || b.hack > 0) mix(b.down * 4096 + b.hack);
+      if (b.sat !== 'watch') mix(b.sat === 'nav' ? 1 : 2);
       if (b.study || b.sabotage > 0) mix(b.studied * 4096 + b.sabotage);
       if (b.def.draw && this.maxAge > 1) mix(b.powered ? 1 : 0);
     }

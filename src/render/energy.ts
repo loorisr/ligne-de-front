@@ -1,9 +1,13 @@
-import type { ModelBuilder } from './builder';
-import { BRICK, CONCRETE, DARK, GREY_DARK, OLIVE, OLIVE_DARK, SLATE, STEEL } from './parts';
+import { PART, type ModelBuilder } from './builder';
+import { BRICK, CONCRETE, DARK, GLASS, GREY, GREY_DARK, OLIVE, OLIVE_DARK, SLATE, STEEL } from './parts';
 
 const TANK = '#c9c6b8';
 const PIPE = '#9aa09f';
 const WARN = '#e08a2c';
+
+/** Diodes des serveurs. */
+const LED = '#7fe0ff';
+const CLAD = '#d7dad4';
 
 /** Ravitaillement et énergie, de 1936 à aujourd'hui. */
 export const energyUnits = {
@@ -100,6 +104,57 @@ export const energyBuildings = {
     ])
       b.box(0.02, 0.02, 0.02, x, 0.1, z, DARK);
     b.flag(1.66, 0.06, 0.1, 1.5, 0.5);
+  },
+  datacenter(b: ModelBuilder): void {
+    b.box(3.85, 0.6, 2.85, 0, -0.54, 0, '#77725f');
+    b.box(3.6, 0.05, 2.6, 0, 0.05, 0, CONCRETE);
+    // Deux halles de serveurs décalées, bardage clair et bandeau aux couleurs du camp
+    for (const [x, z, w] of [
+      [-0.35, -0.6, 2.7],
+      [-0.1, 0.42, 2.2],
+    ]) {
+      b.box(w, 0.82, 0.86, x, 0.08, z, CLAD);
+      b.box(w + 0.06, 0.13, 0.92, x, 0.78, z, SLATE, { team: 0.9 });
+      b.box(w - 0.1, 0.05, 0.76, x, 0.91, z, GREY_DARK);
+      for (let i = 0; i < Math.round(w * 2.6); i++) {
+        const px = x - w / 2 + 0.24 + i * 0.37;
+        if (px > x + w / 2 - 0.15) break;
+        b.box(0.24, 0.44, 0.03, px, 0.2, z + 0.44, '#1b2730');
+        for (let k = 0; k < 3; k++) b.box(0.17, 0.035, 0.02, px, 0.27 + k * 0.12, z + 0.46, k === 1 ? '#8ff0b0' : LED);
+      }
+      // Groupes de froid et leurs ventilateurs
+      for (let i = 0; i < 3; i++) {
+        const px = x + (i - 1) * 0.68;
+        b.box(0.5, 0.2, 0.56, px, 0.96, z, GREY);
+        b.cyl(0.21, 0.21, 0.05, 12, px, 1.16, z, DARK);
+        const pivot: [number, number, number] = [px, 1.2, z];
+        b.box(0.38, 0.02, 0.07, px, 1.2, z, '#c9cdc8', { part: PART.rotor, pivot });
+        b.box(0.07, 0.02, 0.38, px, 1.2, z, '#c9cdc8', { part: PART.rotor, pivot });
+      }
+    }
+    // Entrée vitrée
+    b.box(0.62, 0.62, 0.7, 1.36, 0.08, 0.42, CLAD);
+    b.box(0.68, 0.08, 0.78, 1.36, 0.7, 0.42, SLATE, { team: 0.7 });
+    b.box(0.42, 0.44, 0.03, 1.36, 0.1, 0.78, GLASS);
+    // Pylône de liaison
+    for (const s of [-1, 1]) b.box(0.05, 2.0, 0.05, 1.45 + s * 0.11, 0.08, -0.75, STEEL, { rz: s * 0.045 });
+    for (const y of [0.6, 1.1, 1.6]) b.box(0.26 - y * 0.05, 0.03, 0.04, 1.45, y, -0.75, STEEL);
+    b.wheel(0.17, 0.07, 10, 1.45, 1.72, -0.66, '#e6e6de');
+    b.wheel(0.13, 0.06, 10, 1.45, 1.35, -0.66, '#e6e6de');
+    b.box(0.07, 0.07, 0.07, 1.45, 2.08, -0.75, '#e0452f');
+    // Groupes de secours et transformateur, côté rue
+    for (const x of [-1.35, -0.78]) {
+      b.box(0.46, 0.34, 0.3, x, 0.08, 1.12, WARN);
+      b.box(0.03, 0.2, 0.24, x + 0.24, 0.15, 1.12, DARK);
+      b.cyl(0.035, 0.035, 0.3, 6, x - 0.14, 0.42, 1.12, DARK);
+    }
+    b.box(0.34, 0.36, 0.32, -0.14, 0.08, 1.12, GREY_DARK);
+    for (const z of [-0.09, 0, 0.09]) b.cyl(0.025, 0.035, 0.16, 6, -0.14, 0.44, 1.12 + z, '#d8d2bd');
+    // Clôture
+    for (let i = 0; i <= 6; i++) b.box(0.03, 0.34, 0.03, -1.8 + i * 0.6, 0.08, 1.32, STEEL);
+    b.box(3.6, 0.03, 0.02, 0, 0.38, 1.32, STEEL);
+    b.box(3.6, 0.03, 0.02, 0, 0.2, 1.32, STEEL);
+    b.flag(1.72, 0.08, 1.05, 1.5, 0.5);
   },
   powerplant(b: ModelBuilder): void {
     b.box(2.85, 0.6, 2.85, 0, -0.54, 0, '#77725f');

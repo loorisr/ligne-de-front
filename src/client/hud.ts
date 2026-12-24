@@ -3,10 +3,13 @@ import {
   AGE_UP,
   BASE_POWER,
   BUILDINGS,
+  COMMS_SIGHT,
   FIBER_RANGE,
+  HACK_TICKS,
   MAX_POP,
   MEN_CAP,
   SABOTAGE_TICKS,
+  SATS,
   TECHS,
   TPS,
   UNITS,
@@ -16,7 +19,7 @@ import {
   type TechId,
   type UnitKind,
 } from '../sim/data';
-import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OwnBuilding } from '../sim/snapshot';
+import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding } from '../sim/snapshot';
 import { armorFactor, damageFactor, extraSight, type TechLevels } from '../sim/tech';
 import type { Loot } from '../sim/types';
 import type { BuildingView, UnitView } from '../render/view';
@@ -52,6 +55,8 @@ export interface Selection {
   tag: string;
   /** Ce que voit notre espion depuis le bâtiment choisi, ou depuis sa cachette s'il est lui-même choisi. */
   intel: Intel | null;
+  /** Satellite de la station choisie. */
+  orbit: OrbitView | null;
   /** Passagers de nos transports. */
   cargo: Map<number, Cargo['crew']>;
 }
@@ -68,6 +73,11 @@ export const ICONS = {
   rotor: '<svg viewBox="0 0 24 24"><path d="M2 5h20" stroke="#1b2128" stroke-width="1.8"/><path d="M12 5v3" stroke="#1b2128" stroke-width="2"/><path d="M6 13c0-3 3-5 7-5 4 0 6 3 6 6s-2 4-5 4H9c-2 0-3-2-3-5z" fill="#3f5563"/><path d="M1 10l6 2v3l-6-2z" fill="#3f5563"/><path d="M13 9.500c3 0 4.500 1.500 4.500 4H13z" fill="#efe3c4"/><path d="M7 21h12M9 18v3M15 18v3" stroke="#b22d25" stroke-width="1.8"/></svg>',
   satellite: '<svg viewBox="0 0 24 24"><path d="M9 9l6 6-3 3-6-6z" fill="#3f5563"/><path d="M3 5l4-3 4 4-4 4zM14 17l4-4 4 4-3 4z" fill="#5f7a8e"/><path d="M13 5a8 8 0 016 6M14 1.500a12 12 0 018.500 8.500" stroke="#b22d25" stroke-width="1.8" fill="none"/></svg>',
   cruise: '<svg viewBox="0 0 24 24"><path d="M3 18L15 6l5-2-2 5L6 21z" fill="#3f5563"/><path d="M8 9l3 3M12 13l4 4-3 .5-3-3z" stroke="#3f5563" stroke-width="2.4" fill="#5f7a8e"/><path d="M7 8l4 1-2 3z" fill="#5f7a8e"/><path d="M2 22l4-1.500-2.500-2.500z" fill="#b22d25"/></svg>',
+  watch: '<svg viewBox="0 0 24 24"><path d="M9 3h6v5H9z" fill="#c79a3a"/><path d="M1 4h7v3H1zM16 4h7v3h-7z" fill="#3f6f9e"/><path d="M12 9L4 21h16z" fill="#8fb3a0"/><path d="M12 9L4 21M12 9l8 12" stroke="#1b2128" stroke-width="1.600"/><path d="M7 21c1.500-2.500 8.500-2.500 10 0-1.500 2.500-8.500 2.500-10 0z" fill="#efe3c4" stroke="#1b2128" stroke-width="1.200"/><circle cx="12" cy="21" r="1.500" fill="#b22d25"/></svg>',
+  nav: '<svg viewBox="0 0 24 24"><path d="M9 2h6v5H9z" fill="#c79a3a"/><path d="M1 3h7v3H1zM16 3h7v3h-7z" fill="#3f6f9e"/><circle cx="12" cy="16" r="6" fill="#efe3c4" stroke="#1b2128" stroke-width="1.800"/><path d="M12 8.500v4M12 19.500v4M4.500 16h4M15.500 16h4" stroke="#b22d25" stroke-width="2.200"/><circle cx="12" cy="16" r="1.600" fill="#b22d25"/></svg>',
+  comms: '<svg viewBox="0 0 24 24"><path d="M9 2h6v5H9z" fill="#c79a3a"/><path d="M1 3h7v3H1zM16 3h7v3h-7z" fill="#3f6f9e"/><path d="M9 11.500c1.800-1.500 4.200-1.500 6 0M6.500 14.500c3.200-3 7.800-3 11 0M4 17.500c4.600-4.400 11.400-4.400 16 0" stroke="#1b2128" stroke-width="2" fill="none"/><circle cx="12" cy="20.500" r="2.400" fill="#b22d25"/></svg>',
+  asat: '<svg viewBox="0 0 24 24"><path d="M14 3h5v5h-5z" fill="#c79a3a" transform="rotate(18 16 5)"/><path d="M7 2.500l6 1.500-.8 3-6-1.500zM20 6.500l4 1-.8 3-4-1z" fill="#3f6f9e"/><path d="M4 21l8-9 2.500-1-.7 2.700L6 22z" fill="#3f5563"/><path d="M1.500 23.500l3-4 2 2z" fill="#e08a2c"/><path d="M16.500 9.500l.6 3 2.400-1.600-.4 3 3 .2-2.600 1.700 1.800 2.400-3-.4-.6 3-1.600-2.600-2.400 1.800.4-3-3-.2 2.600-1.700" fill="#b22d25"/></svg>',
+  cyber: '<svg viewBox="0 0 24 24"><path d="M2 3h20v13H2z" fill="#3f5563"/><path d="M4 5h16v9H4z" fill="#1b2730"/><path d="M8 20h8v2H8zM10.500 16h3v4h-3z" fill="#3f5563"/><path d="M13.500 5.500l-5 5h3l-1.500 4 5.500-5.500h-3l2-3.500z" fill="#7fe0ff"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7v-4.5h10v-5H10z" fill="#5f7a8e"/></svg>',
   fiber: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6" fill="#5f7a8e"/><circle cx="8" cy="12" r="2.2" fill="#efe3c4"/><path d="M8 6h6c6 0 1 9 8 9" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
   radio: '<svg viewBox="0 0 24 24"><path d="M12 11l4 10H8z" fill="#3f5563"/><circle cx="12" cy="9" r="2" fill="#b22d25"/><path d="M7.5 13a6 6 0 010-8M16.5 13a6 6 0 000-8M4.5 15.5a10 10 0 010-13M19.5 15.5a10 10 0 000-13" stroke="#1b2128" stroke-width="1.7" fill="none"/></svg>',
@@ -136,10 +146,11 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: advance(3), done: (h) => h.age >= 3, skip: (h) => h.last < 3 },
   { text: 'Bâtis un héliport. Surveille ton pétrole : chaque plein en consomme, et sans pétrole les appareils restent au sol.', done: (h) => h.heliport, skip: (h) => h.last < 3 || h.first > 4 },
   { text: advance(4), done: (h) => h.age >= 4, skip: (h) => h.last < 4 },
-  { text: "Bâtis une station satellite et photographie la base ennemie.", done: (h) => h.satellite, skip: (h) => h.last < 4 || h.first > 4 },
+  { text: "Bâtis une station satellite et photographie la base ennemie. La station peut aussi guider tes obus ou tes drones.", done: (h) => h.satellite, skip: (h) => h.last < 4 || h.first > 4 },
   { text: advance(5), done: (h) => h.age === 5, skip: (h) => h.last < 5 },
   { text: "Forme des pilotes de drones à la caserne. Un drone de reconnaissance leur montre l'ennemi de loin.", done: (h) => h.pilots >= 2, skip: (h) => h.last < 5 },
   { text: 'Protège-toi des drones ennemis avec un brouilleur mobile ou une station de brouillage.', done: (h) => h.jammer, skip: (h) => h.last < 5 },
+  { text: "Bâtis un datacenter : recherches et drones avancent plus vite, et une cyberattaque éteint la défense ennemie au moment de l'assaut.", done: (h) => h.datacenter, skip: (h) => h.last < 5 },
   { text: 'Détruis le QG, les casernes et les arsenaux ennemis.', done: () => false },
 ];
 
@@ -159,6 +170,7 @@ export interface Progress {
   airfield: boolean;
   heliport: boolean;
   satellite: boolean;
+  datacenter: boolean;
   pilots: number;
   jammer: boolean;
   trucks: number;
@@ -194,6 +206,8 @@ export function morph(old: Element, next: Element): void {
 /** Panneaux de l'interface. Ne connaît ni la simulation ni la 3D. */
 export class Hud {
   portraits = new Map<string, string>();
+  /** Notre satellite de communications est en service. */
+  comms = false;
   /** Vignette aux couleurs d'un autre camp. */
   portraitOf: (kind: UnitKind | BuildingKind, owner: number) => string = (k) => this.portrait(k);
   onQueueCancel: (building: number, index: number) => void = () => {};
@@ -432,7 +446,7 @@ export class Hud {
       (w
         ? `<span>Dégâts <b>${w.damage}</b>${plus(damageFactor(me, w.type))}</span>` +
           ((f && !mine) || f?.oneWay ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : w.guided ? 'Missiles' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `${pace}<span>Portée <b>${decimal(reach)}</b></span>`)
-        : intel ? '' : `<span>Vue <b>${d.sight + (mine ? extraSight(me) : 0)}</b></span>`) +
+        : intel ? '' : `<span>Vue <b>${d.sight + (mine ? extraSight(me) + (this.comms ? COMMS_SIGHT : 0) : 0)}</b></span>`) +
       (f && mine && f.tank > 0 ? `<span>Plein <b>${f.tank} pétrole</b></span>` : '') +
       (shield > 0 && !intel ? `<span>Dégâts subis <em>-${shield} %</em></span>` : '') +
       (d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : '') +
@@ -461,6 +475,12 @@ export class Hud {
     if (i.stock) lines.push(`<p>En réserve : ${i.stock.steel} acier, ${i.stock.oil} pétrole</p>`);
     if (lines.length === 0) lines.push("<p>Rien en préparation ici pour l'instant.</p>");
     return lines.join('');
+  }
+
+  /** Satellite que cette station a en orbite. Le ciel est public : on le lit aussi chez l'ennemi. */
+  private orbitLine(o: OrbitView, mine: boolean): string {
+    const name = SATS[o.sat].name;
+    return `<p class="study">${esc(o.down > 0 ? (mine ? `${name} dans ${Math.ceil(o.down / TPS)} s` : `${name}, pas encore en orbite`) : `${name} en orbite`)}</p>`;
   }
 
   private meter(frac: number): string {
@@ -493,7 +513,9 @@ export class Hud {
     const site = b.built < 1;
     const dark = !site && !b.on;
     const broken = b.sab > 0 ? `Saboté, à l'arrêt ${Math.ceil((b.sab * SABOTAGE_TICKS) / TPS)} s` : '';
-    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : dark ? ', sans courant' : '') : broken ? broken : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : '';
+    const cut = b.hack > 0 ? `Piraté, sans courant ${Math.ceil((b.hack * HACK_TICKS) / TPS)} s` : '';
+    const sky = sel.orbit && b.built >= 1 && !broken && !cut ? this.orbitLine(sel.orbit, sel.mine) : '';
+    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : cut ? ', piraté' : dark ? ', sans courant' : '') : broken ? broken : cut ? cut : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : '';
     const q = sel.own?.queue ?? [];
     const aging = sel.own?.research ?? 0;
     const works = sel.own?.study ?? null;
@@ -512,8 +534,8 @@ export class Hud {
     const research = (aging > 0 ? `<p class="study">Passage à l'âge suivant, ${Math.floor(aging * 100)} %${this.meter(aging)}</p>` : '') + (works ? this.studyLine(works) : '');
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
-      `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
+      `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${sky}${research}${queue}` +
+      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
     );
   }
 

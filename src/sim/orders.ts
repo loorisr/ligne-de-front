@@ -14,6 +14,7 @@ import { distToRect, rangeOf, type Building, type Entity, type Order, type Unit 
 import { ACQUIRE_PERIOD, approachRect, canHit, engage, findTarget } from './combat';
 import { inTrench, resetPath, steer } from './movement';
 import type { SteelNode } from './map';
+import { dataYield, jamPatience } from './orbit';
 import { doInfiltrate, updateInside } from './spy';
 import { dismount, doBoard, doTransport, riding } from './transport';
 import { idleTruck, pump } from './supply';
@@ -94,7 +95,9 @@ function electronicWar(w: World, u: Unit): void {
     if (u.cooldown > 0 && w.tick % 2 === 0) u.cooldown++;
     return;
   }
-  if (u.jam < (u.def.auto ? JAM_FALL_FPV : JAM_FALL)) return;
+  if (u.jam < (u.def.auto ? JAM_FALL_FPV : JAM_FALL) * jamPatience(w, u.owner)) return;
+  // Guidé par le datacenter, un FPV finit seul sa course.
+  if (u.def.auto && w.assets[u.owner].data) return;
   u.hp = 0;
   w.noteJam(u);
 }
@@ -284,7 +287,7 @@ function doHarvest(w: World, u: Unit, o: Extract<Order, { k: 'harvest' }>): void
     if (!b) return;
     if (distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 0.6) {
       const p = w.players[u.owner];
-      const steel = Math.round(u.carry * STEEL_YIELD[p.age] * yieldFactor(p));
+      const steel = Math.round(u.carry * STEEL_YIELD[p.age] * yieldFactor(p) * dataYield(w, p.id));
       p.steel += steel;
       p.stats.steel += steel;
       u.carry = 0;

@@ -112,6 +112,27 @@ export class Minimap {
       g.fillStyle = view.selected.has(u.id) ? '#fff6dd' : css[u.owner];
       g.fillRect(x - dot / 2, y - dot / 2, dot, dot);
     }
+    // Bandes que les satellites photographient ou vont photographier.
+    for (const p of view.passes) {
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed === 0) continue;
+      const hostile = view.viewer >= 0 && p.owner !== view.viewer && (view.relations?.[p.owner] ?? 'enemy') === 'enemy';
+      const reach = p.left - p.wait;
+      const [nx, ny] = [(-p.vy / speed) * p.r, (p.vx / speed) * p.r];
+      const clamp = (x: number, y: number): [number, number] => this.toMini(Math.min(S, Math.max(0, x)), Math.min(S, Math.max(0, y)));
+      g.fillStyle = hostile ? '#e5402f' : '#fff6dd';
+      g.globalAlpha = p.wait > 0 ? 0.2 + 0.16 * Math.sin(now / 140) : 0.34;
+      g.beginPath();
+      g.moveTo(...clamp(p.x + nx, p.y + ny));
+      g.lineTo(...clamp(p.x + p.vx * reach + nx, p.y + p.vy * reach + ny));
+      g.lineTo(...clamp(p.x + p.vx * reach - nx, p.y + p.vy * reach - ny));
+      g.lineTo(...clamp(p.x - nx, p.y - ny));
+      g.fill();
+      g.globalAlpha = 1;
+      if (p.wait > 0) continue;
+      const [x, y] = this.toMini(p.x, p.y);
+      g.fillRect(x - dot, y - dot, dot * 2, dot * 2);
+    }
     // Zone vue par la caméra.
     const cw = view.canvas.clientWidth;
     const ch = view.canvas.clientHeight;

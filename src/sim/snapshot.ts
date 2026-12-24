@@ -1,9 +1,9 @@
 import { power } from './diplomacy';
-import { BUILDING_KINDS, SABOTAGE_TICKS, SPY_PREP, UNIT_KINDS, UNITS, type AgeId, type BuildingKind, type TechId, type UnitKind } from './data';
+import { BUILDING_KINDS, HACK_TICKS, SABOTAGE_TICKS, SPY_PREP, UNIT_KINDS, UNITS, type AgeId, type BuildingKind, type SatKind, type TechId, type UnitKind } from './data';
 import { distToEntity, type Building, type Unit } from './entities';
 import { inTrench } from './movement';
 import { lootOf } from './spy';
-import { lit } from './supply';
+import { lit, running } from './supply';
 import { nextLevel, type TechLevels } from './tech';
 import { low, manifest, riding, waiting } from './transport';
 import type { EntityId, Loot, OfferKind, PlayerId, Relation, SimEvent } from './types';
@@ -16,9 +16,9 @@ export const SPECTATOR = -1;
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
 export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12, fuel: 13 } as const;
 export const U_STRIDE = 14;
-/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage. */
-export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11 } as const;
-export const B_STRIDE = 12;
+/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage, `hack` après une cyberattaque. */
+export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11, hack: 12 } as const;
+export const B_STRIDE = 13;
 
 export const F_MOVING = 1;
 export const F_WORKING = 2;
@@ -77,6 +77,28 @@ export interface Intel {
   loot: Loot | null;
 }
 
+/** Satellite d'un camp, connu de tous. `down` : tics avant qu'il soit en service. */
+export interface OrbitView {
+  station: EntityId;
+  owner: PlayerId;
+  sat: SatKind;
+  down: number;
+  /** La station fonctionne. */
+  on: boolean;
+}
+
+/** Bande qu'un satellite balaie, ou va balayer dans `wait` tics. */
+export interface PassView {
+  owner: PlayerId;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  r: number;
+  wait: number;
+  left: number;
+}
+
 /** Passagers d'un transport. */
 export interface Cargo {
   id: EntityId;
@@ -118,6 +140,8 @@ export interface Snapshot {
   own: OwnBuilding[];
   intel: Intel[];
   cargo: Cargo[];
+  orbits: OrbitView[];
+  passes: PassView[];
   /** Envoyé de temps en temps seulement. */
   diplo: DiploState | null;
   over: { winners: PlayerId[] } | null;
@@ -267,6 +291,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     buildings[o + B.ay] = b.ay;
     buildings[o + B.on] = !b.done || lit(b) ? 1 : 0;
     buildings[o + B.sab] = b.sabotage / SABOTAGE_TICKS;
+    buildings[o + B.hack] = b.hack / HACK_TICKS;
   });
 
   let events = w.events;
@@ -284,8 +309,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
         case 'bomb':
         case 'missile':
           return e.owner === viewer || at(e.x, e.y) || at(e.tx, e.ty);
-        case 'scan':
-          return w.isAlly(e.owner, viewer);
+        case 'hack':
+          return e.owner === viewer || at(e.x, e.y);
         case 'boom':
         case 'launch':
         case 'intercept':
@@ -311,6 +336,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
           return true;
       }
     });
+    // Tout le monde apprend le tir vers l'orbite, mais pas d'où il est parti.
+    events = events.map((e) => (e.t === 'asat' && e.owner !== viewer && !at(e.x, e.y) ? { ...e, x: -1, y: -1 } : e));
   }
 
   const nodes: [EntityId, number][] = [];
@@ -339,6 +366,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
           })),
     intel: all ? [] : w.units.filter((u) => u.owner === viewer && u.inside).flatMap((u) => intelOf(w, u)),
     cargo: w.units.filter((u) => u.cargo.length > 0 && (all || u.owner === viewer)).map((u) => ({ id: u.id, crew: manifest(w, u) })),
+    orbits: w.maxAge < 4 ? [] : w.solid.filter((b) => b.kind === 'satellite' && b.done && b.hp > 0).map((b) => ({ station: b.id, owner: b.owner, sat: b.sat, down: b.down, on: running(b) })),
+    passes: w.scans.map((s) => ({ owner: s.owner, x: s.x, y: s.y, vx: s.vx ?? 0, vy: s.vy ?? 0, r: s.r, wait: Math.max(0, (s.from ?? 0) - w.tick), left: s.until - w.tick })),
     diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
     over: w.over ? { winners: w.winners } : null,
     stats: w.over || p?.defeated ? w.players.map((x) => ({ ...x.stats })) : null,

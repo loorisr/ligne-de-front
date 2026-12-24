@@ -44,9 +44,11 @@ import {
   U,
   U_STRIDE,
   VISIBLE,
+  type PassView,
   type Snapshot,
 } from '../sim/snapshot';
 import type { Relation, GameConfig } from '../sim/types';
+import { Bands, orbiterGeometry, type Band } from './bands';
 import { Effects } from './effects';
 import { InstancedModel } from './instanced';
 import { makeFogTexture, modelMaterial, shared } from './materials';
@@ -108,6 +110,8 @@ export interface BuildingView {
   on: boolean;
   /** Part de la panne qui reste après un sabotage, 0 sinon. */
   sab: number;
+  /** Part de la panne qui reste après une cyberattaque, 0 sinon. */
+  hack: number;
   /** Angle perdu par une antenne pendant qu'elle est à l'arrêt. */
   spin: number;
   /** Faux si le bâtiment n'est plus en vue : dernière image connue. */
@@ -157,6 +161,8 @@ function dashedRing(dashes: number, inner: number): BufferGeometry {
   return g;
 }
 
+/** Hauteur d'un satellite à l'écran : bien au-dessus des avions, sans sortir du champ. */
+const ORBIT = 7;
 /** Part de réservoir sous laquelle un véhicule est signalé. */
 const LOW_FUEL = 0.25;
 /** Vitesse des antennes tournantes, la même que dans modelMaterial. */
@@ -197,7 +203,7 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
   truck: 1.15, spy: 1.1, halftrack: 1.2, lifter: 1.45,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -249,9 +255,13 @@ export class WorldView {
   private trenches!: InstancedModel[];
   private wires!: InstancedModel;
   private mines!: InstancedModel;
-  /** Zones photographiées par satellite : fin exprimée en tics. */
-  private scans: { x: number; y: number; r: number; until: number }[] = [];
-  private tick = 0;
+  /** Passages de satellite, en cours ou annoncés, et bande proposée sous le curseur. */
+  passes: PassView[] = [];
+  aimBand: Band | null = null;
+  private bands!: Bands;
+  /** Ondes de cyberattaque. */
+  private waves: { x: number; y: number; r: number; t: number }[] = [];
+  private orbiters!: InstancedModel;
   private scaffold!: InstancedModel;
   private bars!: InstancedMesh;
   private rings!: InstancedMesh;
@@ -332,7 +342,9 @@ export class WorldView {
     this.pings = [];
     this.vis = null;
     this.relations = null;
-    this.scans = [];
+    this.passes = [];
+    this.aimBand = null;
+    this.waves = [];
     this.ghost = null;
     this.ghostKind = null;
     this.tileList = [];
@@ -359,6 +371,9 @@ export class WorldView {
     this.wires = model('wire', wireGeometry, 32);
     this.mines = model('mines', mineGeometry, 32, false, true);
     this.scaffold = model('scaffold', scaffoldGeometry, 8);
+    this.orbiters = model('orbiter', orbiterGeometry, 4);
+    this.bands = new Bands(config.size, (x, y) => this.terrain.heightAt(x, y));
+    g.add(this.bands.mesh);
     this.effects = new Effects(
       this.material,
       (x, y) => this.terrain.heightAt(x, y),
@@ -423,7 +438,7 @@ export class WorldView {
   remember(list: Remembered[]): void {
     for (const [id, kind, owner, tx, ty, hp, built] of list) {
       if (!BUILDINGS[kind]) continue;
-      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
+      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
     }
     this.trenchDirty = true;
   }
@@ -440,7 +455,6 @@ export class WorldView {
 
   apply(s: Snapshot, now: number): void {
     this.snapNo++;
-    this.tick = s.tick;
     if (this.snapAt > 0) this.interval = this.interval * 0.9 + Math.min(120, now - this.snapAt) * 0.1;
     this.snapAt = now;
     this.frames.cost = this.frames.cost * 0.95 + s.cost * 0.05;
@@ -504,7 +518,7 @@ export class WorldView {
           kind: BUILDING_KINDS[d[o + B.kind]],
           owner: d[o + B.owner],
           tx: d[o + B.tx], ty: d[o + B.ty],
-          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
+          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
         };
         this.buildings.set(id, v);
         this.trenchDirty = true;
@@ -517,6 +531,7 @@ export class WorldView {
       v.ay = d[o + B.ay];
       v.on = d[o + B.on] > 0;
       v.sab = d[o + B.sab];
+      v.hack = d[o + B.hack];
       v.live = true;
       v.seen = this.snapNo;
     }
@@ -546,6 +561,8 @@ export class WorldView {
       if (amount <= 0 || Math.floor(before / 60) !== Math.floor(amount / 60)) this.nodesDirty = true;
     }
 
+    const before = this.passes;
+    this.passes = s.passes;
     for (const e of s.events) {
       switch (e.t) {
         case 'shot': {
@@ -585,8 +602,21 @@ export class WorldView {
           else this.effects.dust(e.x, e.y);
           break;
         }
-        case 'scan':
-          this.scans.push({ x: e.x, y: e.y, r: e.r, until: s.tick + BUILDINGS.satellite.power!.time });
+        case 'asat': {
+          if (e.x >= 0) this.effects.liftoff(e.x, e.y);
+          if (e.x >= 0) this.effects.missile(e.x, e.y, 0.6, 0, e.x + 2.5, e.y - 2.5, ORBIT * 2.2, 1.7);
+          const p = before.find((q) => q.owner === e.to && q.wait === 0);
+          if (p) this.effects.airburst(p.x, this.terrain.heightAt(p.x, p.y) + ORBIT, p.y);
+          break;
+        }
+        case 'hack':
+          for (let k = 0; k < 26; k++) {
+            const a = Math.random() * 6.28;
+            const d = Math.sqrt(Math.random()) * e.r;
+            const [x, y] = [e.x + Math.cos(a) * d, e.y + Math.sin(a) * d];
+            this.effects.jammed(x, this.terrain.heightAt(x, y) + 0.4 + Math.random(), y);
+          }
+          this.waves.push({ x: e.x, y: e.y, r: e.r, t: 0 });
           break;
         case 'intercept': {
           const u = this.units.get(e.by);
@@ -837,6 +867,8 @@ export class WorldView {
     this.drawBuildings(dt);
     this.drawMarks(dt);
     this.drawZones();
+    this.drawPasses(Math.min(1, alpha), now);
+    this.waves = this.waves.filter((v) => (v.t += dt) < 1.4);
     this.effects.update(dt);
     this.finish(this.bars, this.dirty.bars);
     this.finish(this.rings, this.dirty.rings);
@@ -1106,7 +1138,7 @@ export class WorldView {
         b.turret += diff * Math.min(1, dt * 7);
       }
       // Sans courant ou saboté : bâtiment assombri, antenne immobile.
-      const works = b.on && b.sab <= 0;
+      const works = b.on && b.sab <= 0 && b.hack <= 0;
       if (!works) b.spin -= dt * DISH_SPEED;
       this.buildingModels[b.kind].push(
         cx, y + 0.02, cy, 1, 0, 1, 1, 1, t.r, t.g, t.b,
@@ -1120,6 +1152,9 @@ export class WorldView {
           this.effects.smoke(sx, y + roof * 0.7, sz, true, 1);
           if (Math.random() < 0.5) this.effects.fire(sx, y + roof * 0.55, sz);
         }
+      } else if (b.live && b.hack > 0) {
+        this.icon('bolts', cx, y + roof + 0.95, cy, 0.42, '#8cff9e');
+        if (Math.random() < dt * 14) this.effects.jammed(cx + (Math.random() - 0.5) * def.w * 0.8, y + Math.random() * roof, cy + (Math.random() - 0.5) * def.h * 0.8);
       } else if (!b.on && b.live) this.icon('bolts', cx, y + roof + 0.95, cy, 0.42, '#ffffff');
       if (hideout) this.icon('hats', cx, y + roof + (works ? 0.95 : 1.9), cy, 0.44, hideout.ready ? '#ffffff' : '#8d8778');
       if (site) this.scaffold.push(cx, y, cy, 1, 0, def.w * 0.96, roof * Math.min(1, 0.3 + b.built), def.h * 0.96, 1, 1, 1, 1);
@@ -1234,9 +1269,36 @@ export class WorldView {
       if (def.jam && b.built >= 1) show(b.id, b.owner, b.tx + def.w / 2, b.ty + def.h / 2, def.jam);
     }
     if (this.aim) this.zone(this.aim.x, this.aim.y, this.aim.r, this.aim.css);
-    this.scans = this.scans.filter((s) => s.until > this.tick);
-    for (const s of this.scans) this.zone(s.x, s.y, s.r, '#d9f2c4');
+    for (const v of this.waves) this.zone(v.x, v.y, v.r * Math.min(1, v.t * 1.6), '#8fd8ff');
     if (placing && this.ghost?.visible) this.zone(this.ghost.position.x, this.ghost.position.z, BUILDINGS[this.ghostKind!].jam!, '#8fd8ff');
+  }
+
+  /** Satellites en vol, et bandes qu'ils vont photographier. */
+  private drawPasses(alpha: number, now: number): void {
+    const thick = 0.13 * Math.max(1, this.zoom / 26);
+    this.bands.begin();
+    this.orbiters.begin();
+    if (this.aimBand) this.bands.add(this.aimBand, 1, thick);
+    for (const p of this.passes) {
+      const speed = Math.hypot(p.vx, p.vy);
+      if (speed === 0) {
+        this.zone(p.x, p.y, p.r, '#d9f2c4');
+        continue;
+      }
+      const hostile = this.viewer >= 0 && p.owner !== this.viewer && (this.relations?.[p.owner] ?? 'enemy') === 'enemy';
+      const css = hostile ? '#ff6a55' : '#d9f2c4';
+      const [dx, dy] = [p.vx / speed, p.vy / speed];
+      const lead = p.wait > 0 ? 0 : alpha;
+      const [x, y] = [p.x + p.vx * lead, p.y + p.vy * lead];
+      this.bands.add({ x, y, dx, dy, length: speed * (p.left - p.wait - lead), r: p.r, css }, p.wait > 0 ? 0.62 + 0.38 * Math.sin(now / 140) : 0.9, thick);
+      if (p.wait > 0) continue;
+      this.zone(x, y, p.r, css);
+      const t = this.teamRgb[p.owner];
+      const k = Math.max(1, this.zoom / 32);
+      this.orbiters.push(x, this.terrain.heightAt(x, y) + ORBIT, y, dx, dy, k, k, k, t.r, t.g, t.b, 1);
+    }
+    this.bands.end();
+    this.orbiters.end();
   }
 
   private zone(x: number, y: number, r: number, css: string): void {

@@ -2,6 +2,7 @@ import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, UNITS, type BuildingKind, t
 import { distToEntity, distToRect, rangeOf, type Building, type Entity, type Unit } from './entities';
 import { inTrench, resetPath, steer } from './movement';
 import type { EntityId, PlayerId } from './types';
+import { navSpread } from './orbit';
 import { armorFactor, damageFactor, spreadFactor } from './tech';
 import { canSee } from './visibility';
 import type { World } from './world';
@@ -100,7 +101,12 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
       return;
     }
     if (wp.spread > 0) {
-      const s = wp.spread * dist * spreadFactor(w.players[owner]);
+      // Guidé par satellite, l'obus tombe là où sera la cible, pas là où elle était au départ du coup.
+      if (w.assets[owner].nav && e.isUnit && e.moving) {
+        tx += e.vx * ticks;
+        ty += e.vy * ticks;
+      }
+      const s = wp.spread * dist * spreadFactor(w.players[owner]) * navSpread(w, owner);
       tx += w.rng.range(-s, s);
       ty += w.rng.range(-s, s);
     }

@@ -2,7 +2,7 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, et l'infanterie monte dans les blindés et les hélicoptères.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, et le dernier âge se joue aussi en orbite et dans les réseaux.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ Cette version contient cinq âges, une carte générée à partir d'un numéro, 
 | Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
 | Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
-| Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage |
+| Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, datacenter |
 
 Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
 
@@ -129,7 +129,7 @@ Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, l
 ## Raffinerie et courant
 
 - La **raffinerie** augmente de moitié la production de trois derricks et remplit les camions deux fois plus vite. Elle explose si elle est détruite.
-- La **centrale électrique** fournit 10 de courant, le quartier général 4. Radar, batterie de missiles et raffinerie en demandent 2 ; station satellite, rampe de missiles, base de drones et station de brouillage en demandent 3.
+- La **centrale électrique** fournit 10 de courant, le quartier général 4. Radar, batterie de missiles et raffinerie en demandent 2 ; station satellite, rampe de missiles, base de drones et station de brouillage en demandent 3 ; le datacenter en demande 6.
 - S'il en manque, les bâtiments les plus récents **s'éteignent** : un radar ne voit plus que ses abords, une batterie ne tire plus, les pouvoirs ne se rechargent plus.
 - S'il en reste, chaque arsenal en prend 3 et travaille 25 % plus vite. Frapper la centrale adverse aveugle donc tout son camp.
 
@@ -153,9 +153,23 @@ Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, l
 - L'**hélicoptère** s'arrête en l'air pour tirer et n'a besoin que d'un héliport (quatre places). Le tireur sol-air, l'antiaérien mobile et la batterie de missiles sont faits pour lui.
 - Le **lance-roquettes multiple** noie une zone sous douze roquettes, puis recharge longtemps.
 - Les **mines** sont invisibles tant que l'ennemi n'est pas à trois cases. Un sapeur les désamorce en marchant dessus.
-- La **station satellite** montre pendant 12 secondes n'importe quel cercle de 10 cases, une fois par minute.
-- La **rampe de missiles** frappe n'importe quel point déjà exploré. Le missile peut être abattu, et un brouilleur le dévie.
+- La **rampe de missiles** frappe n'importe quel point déjà exploré. Le missile peut être abattu, et un brouilleur le dévie. Elle tire aussi sur les satellites.
 - L'**avion furtif** n'est vu que de tout près, par un radar proche ou par un satellite.
+
+## Satellites
+
+Une station satellite (Guerre de précision, 250 acier, 70 pétrole) met **un satellite au choix** en orbite. En changer est gratuit et prend 40 secondes.
+
+| Satellite | Effet |
+| --- | --- |
+| Observation, au départ | Photographie une bande de 16 cases de large, d'un bord à l'autre de la carte : 15 pétrole, toutes les 70 secondes |
+| Navigation | Véhicules 10 % plus rapides ; obus et roquettes tombent 40 % plus groupés et visent là où sera une cible en mouvement ; missiles de croisière et drones longue portée dévient moitié moins sous le brouillage |
+| Communications | Unités et bâtiments voient une case plus loin ; les drones tiennent trois fois plus longtemps sous le brouillage |
+
+- Le satellite passe **au-dessus de la station, puis du point choisi**. Sa bande s'affiche avant le tir, sur la carte et la mini-carte.
+- Il montre tout ce qu'il survole, avions furtifs et mines compris, sauf les soldats à bord d'un véhicule.
+- **Le ciel est public** : tout le monde voit la bande 6 secondes avant le passage. De quoi bouger ses troupes, ou abattre le satellite.
+- La **rampe de missiles** abat un satellite ennemi (110 acier, 50 pétrole). Le remplaçant arrive seul après deux minutes. Une station sans courant perd aussi l'usage du sien.
 
 ## Guerre des drones
 
@@ -167,6 +181,19 @@ Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, l
 - Contre les drones : équipe antidrone, véhicule de combat, antiaérien mobile, batterie antiaérienne. La **batterie de missiles** vise surtout les avions.
 - Le **char de combat** détruit une roquette ou un missile toutes les 10 secondes, mais pas les drones.
 - Les **robots** et les drones ne consomment aucun homme.
+
+## Datacenter et cyberattaque
+
+Le datacenter (guerre des drones) est cher et très gourmand en courant. Tant qu'il en a :
+
+- les **études** et la **base de drones** avancent moitié plus vite ;
+- l'acier et le pétrole rentrent **12 % mieux** ;
+- un drone FPV **brouillé finit seul sa course**, un peu moins précisément ;
+- le satellite d'observation photographie une bande de 24 cases au lieu de 16.
+
+Il lance aussi des **cyberattaques** (60 acier, 30 pétrole, toutes les 80 secondes) sur un point déjà exploré. Dans un rayon de 7 cases, centrales, quartier général et bâtiments électriques ennemis sont coupés pendant 20 secondes : plus de radar, de missiles ni de brouillage. C'est le moment d'attaquer. Un adversaire qui a son propre datacenter s'en remet en 10 secondes.
+
+Un espion entré dans un datacenter peut y voler n'importe quelle amélioration.
 
 ## Plusieurs camps
 

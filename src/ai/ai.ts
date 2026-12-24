@@ -1,6 +1,7 @@
-import { BUILDINGS, MAX_POP, TECH_IDS, TECHS, UNITS, sec, type AgeId, type BuildingKind, type TechId, type UnitKind } from '../sim/data';
+import { ASAT_COST, BUILDINGS, MAX_POP, TECH_IDS, TECHS, UNITS, sec, type AgeId, type BuildingKind, type TechId, type UnitKind } from '../sim/data';
 import { canHit } from '../sim/combat';
 import { distToRect, type Building, type Unit } from '../sim/entities';
+import { asatTarget } from '../sim/orbit';
 import { lootOf } from '../sim/spy';
 import { canRide } from '../sim/transport';
 import { lit } from '../sim/supply';
@@ -65,6 +66,12 @@ interface Level {
   mounted: boolean;
   /** Hélicoptères de transport, pour débarquer dans le dos de l'ennemi. */
   lifters: number;
+  /** Stations satellite au plus. */
+  stations: number;
+  /** Datacenter et cyberattaques. */
+  data: boolean;
+  /** Abat les satellites ennemis. */
+  asat: boolean;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -103,6 +110,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     halftracks: 0,
     mounted: false,
     lifters: 0,
+    stations: 1,
+    data: false,
+    asat: false,
   },
   normal: {
     period: 24,
@@ -139,6 +149,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     halftracks: 1,
     mounted: true,
     lifters: 1,
+    stations: 1,
+    data: true,
+    asat: true,
   },
   hard: {
     period: 12,
@@ -175,8 +188,14 @@ export const LEVELS: Record<Difficulty, Level> = {
     halftracks: 2,
     mounted: true,
     lifters: 1,
+    stations: 2,
+    data: true,
+    asat: true,
   },
 };
+
+/** Carré de la distance au-delà de laquelle un derrick serait trop loin de la base. */
+const DERRICK_REACH = 60 * 60;
 
 type Phase = 'gather' | 'stage' | 'assault';
 
@@ -202,12 +221,14 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   silo: 10,
   refinery: 10,
   powerplant: 11,
+  datacenter: 12,
 };
 
 /** Intérêt d'un bâtiment pour nos espions. */
 const SPY_VALUE: Partial<Record<BuildingKind, number>> = {
   arsenal: 9,
   powerplant: 9,
+  datacenter: 10,
   airfield: 8,
   heliport: 8,
   dronepad: 8,
@@ -222,6 +243,9 @@ const SPY_VALUE: Partial<Record<BuildingKind, number>> = {
   radar: 4,
   hq: 3,
 };
+
+/** Ce que coûte à l'ennemi la perte du courant dans chaque bâtiment. */
+const HACK_VALUE: Partial<Record<BuildingKind, number>> = { powerplant: 7, jamtower: 4, sam: 3, datacenter: 3, radar: 1, silo: 1, satellite: 1, dronepad: 1, refinery: 1 };
 
 /** Qui tient chaque rôle, de la Guerre froide à aujourd'hui. */
 const ROLES: Partial<Record<AgeId, { line: UnitKind; mg: UnitKind; at: UnitKind; tank: UnitKind; light: UnitKind; art: UnitKind }>> = {
@@ -287,6 +311,8 @@ export class AiBrain {
   /** Fantassins débarqués, ou en route pour l'être, dans le dos de l'ennemi. */
   private raid = new Set<EntityId>();
   private raidTick = -9999;
+  /** Dernier changement de satellite. */
+  private orbitTick = 0;
 
   constructor(
     readonly player: PlayerId,
@@ -324,7 +350,7 @@ export class AiBrain {
     if (planes.length > 0) this.fly(w, planes, bases, out);
     this.airborne(w, army, planes, out);
     if (this.age === 5) this.electronicWar(w, army, planes, bases, out);
-    if (this.age >= 4) this.powers(w, bases, saving, out);
+    if (this.age >= 4) this.powers(w, army, bases, saving, out);
     if (this.age > 1) this.refuel(army, bases, out);
     if (this.level.spies > 0) this.espionage(w, spies, bases, out);
     return out;
@@ -385,14 +411,16 @@ export class AiBrain {
     if (!home) return 0;
 
     const plan: BuildingKind[] = [];
+    // Sans flaque libre, un derrick prévu bloquerait tout ce qui suit.
+    const wells = w.map.oil.some((o) => w.map.occupied[w.map.idx(o.x, o.y)] === 0 && (o.x + 1 - home.cx) ** 2 + (o.y + 1 - home.cy) ** 2 < DERRICK_REACH);
     if (!hq) plan.push('hq');
     if (count('barracks') < 1 && workers.length >= 7) plan.push('barracks');
-    if (count('derrick') < 1 && done('barracks') >= 1) plan.push('derrick');
+    if (wells && count('derrick') < 1 && done('barracks') >= 1) plan.push('derrick');
     if (this.needDepot(w, bases)) plan.push('depot');
     if (count('arsenal') < 1 && done('barracks') >= 1 && w.tick > this.level.arsenalAt) plan.push('arsenal');
     if (count('barracks') < this.level.barracks && workers.length >= 12) plan.push('barracks');
     if (count('hospital') < 1 && count('arsenal') >= 1) plan.push('hospital');
-    if (count('derrick') < this.level.derricks && done('arsenal') >= 1) plan.push('derrick');
+    if (wells && count('derrick') < this.level.derricks && done('arsenal') >= 1) plan.push('derrick');
     if (this.level.fortify && count('pillbox') < 2 && done('arsenal') >= 1) plan.push('pillbox');
     if (count('arsenal') < this.level.arsenals && done('hospital') >= 1) plan.push('arsenal');
     if (p.steel > 700 && count('barracks') < this.level.barracks + 2 && done('barracks') >= 1) plan.push('barracks');
@@ -404,7 +432,7 @@ export class AiBrain {
       if (count('refinery') < 1 && done('derrick') >= Math.min(2, this.level.derricks) && done('arsenal') >= 1) plan.push('refinery');
       if (this.level.fortify && count('radar') < 1 && done('airfield') >= 1) plan.push('radar');
       if (count('airfield') < this.level.airfields && done('radar') >= 1) plan.push('airfield');
-      if (this.level.fortify && count('derrick') < this.level.derricks + (p.age >= 3 ? 2 : 1) && done('airfield') >= 1) plan.push('derrick');
+      if (wells && this.level.fortify && count('derrick') < this.level.derricks + (p.age >= 3 ? 2 : 1) && done('airfield') >= 1) plan.push('derrick');
       if (p.age >= 3) {
         if (raided && this.level.fortify && count('sam') < 1) plan.unshift('sam');
         // L'héliport et la station satellite ouvrent aussi les âges suivants.
@@ -417,11 +445,14 @@ export class AiBrain {
         if (p.age >= 4) {
           if (this.level.finesse && done('satellite') >= 1) add('silo', since > sec(300));
           add('satellite', (p.age === 4 && w.maxAge > 4) || since > sec(270));
+          if (count('satellite') < this.level.stations && done('satellite') >= 1 && done('silo') >= 1 && since > sec(300) && p.steel > 600) plan.push('satellite');
         }
         add('heliport', (p.age === 3 && w.maxAge > 3) || since > sec(180));
       }
       if (p.age === 5) {
         if (count('dronepad') < 1 && done('arsenal') >= 1) plan.unshift('dronepad');
+        // Rentable à la longue seulement : avec l'acier en trop, mais alors avant le reste.
+        if (this.level.data && count('datacenter') < 1 && done('dronepad') >= 1 && workers.length >= 12 && w.tick - this.agedAt > sec(200) && p.steel > 520) plan.unshift('datacenter');
         if (w.tick - this.droneSeen < sec(240) && count('jamtower') < Math.min(1, this.level.jammers) && done('arsenal') >= 1) plan.unshift('jamtower');
       }
     }
@@ -443,7 +474,7 @@ export class AiBrain {
 
     const building = bases.filter((b) => !b.done).length;
     // Du courant d'abord, pour ce qui est éteint comme pour ce qui va être construit.
-    if (p.age > 1 && done('arsenal') >= 1 && bases.every((b) => b.kind !== 'powerplant' || (b.done && b.sabotage <= 0))) {
+    if (p.age > 1 && done('arsenal') >= 1 && bases.every((b) => b.hack <= 0) && bases.every((b) => b.kind !== 'powerplant' || (b.done && b.sabotage <= 0))) {
       const next = plan.length > 0 && BUILDINGS[plan[0]].boost === undefined ? (BUILDINGS[plan[0]].draw ?? 0) : 0;
       const wip = bases.reduce((n, b) => n + (b.done || b.def.boost !== undefined ? 0 : (b.def.draw ?? 0)), 0);
       if (p.load + wip + next > p.power && (next > 0 || bases.some((b) => b.done && !lit(b)))) plan.unshift('powerplant');
@@ -512,7 +543,7 @@ export class AiBrain {
     const def = BUILDINGS[kind];
     if (kind === 'derrick') {
       let best: { x: number; y: number } | null = null;
-      let bestD = 60 * 60;
+      let bestD = DERRICK_REACH;
       for (const o of map.oil) {
         if (map.occupied[map.idx(o.x, o.y)] !== 0) continue;
         const d = (o.x + 1 - home.cx) ** 2 + (o.y + 1 - home.cy) ** 2;
@@ -1195,13 +1226,25 @@ export class AiBrain {
     return null;
   }
 
-  /** Satellite et missiles de croisière. */
-  private powers(w: World, bases: Building[], saving: number, out: Command[]): void {
+  /** Satellites, missiles de croisière et cyberattaques. */
+  private powers(w: World, army: Unit[], bases: Building[], saving: number, out: Command[]): void {
     const p = w.players[this.player];
+    this.orbit(w, army, bases, out);
     for (const b of bases) {
       const pw = b.def.power;
-      if (!pw || !b.done || b.charge > 0 || p.oil - this.oilSaving < pw.cost.oil || p.steel - saving < pw.cost.steel) continue;
+      if (!pw || !b.done || b.charge > 0 || b.down > 0 || (pw.kind === 'scan' && b.sat !== 'watch') || p.oil - this.oilSaving < pw.cost.oil || p.steel - saving < pw.cost.steel) continue;
+      if (pw.kind === 'cyber') {
+        const t = this.hackTarget(w, army, pw.radius);
+        if (t) out.push({ t: 'power', building: b.id, x: t.x, y: t.y });
+        continue;
+      }
       if (pw.kind === 'strike') {
+        const rich = p.oil - this.oilSaving >= ASAT_COST.oil && p.steel - saving >= ASAT_COST.steel;
+        const to = this.level.asat && rich ? this.skyTarget(w, bases) : null;
+        if (to !== null) {
+          out.push({ t: 'asat', building: b.id, to });
+          continue;
+        }
         const t = this.richTarget(w, b, true);
         if (t) out.push({ t: 'power', building: b.id, x: t.x, y: t.y });
         continue;
@@ -1215,6 +1258,61 @@ export class AiBrain {
       const at = seen.length > 0 && this.rng.float() < 0.5 ? seen[this.rng.int(seen.length)] : { x: s.x + 2, y: s.y + 2 };
       out.push({ t: 'power', building: b.id, x: at.x + this.rng.range(-5, 5), y: at.y + this.rng.range(-5, 5) });
     }
+  }
+
+  /** Observer d'abord. Une seconde station, ou une base ennemie bien connue, laisse aider les canons ou les drones. */
+  private orbit(w: World, army: Unit[], bases: Building[], out: Command[]): void {
+    if (!this.level.finesse || w.tick - this.orbitTick < sec(150)) return;
+    const stations = bases.filter((b) => b.kind === 'satellite' && b.done);
+    if (stations.length === 0) return;
+    const seen = [...this.known.values()].filter((k) => w.isEnemy(this.player, k.owner)).length;
+    const guns = army.reduce((n, u) => n + ((u.def.weapon?.spread ?? 0) > 0 ? u.def.pop : 0), 0);
+    const drones = army.reduce((n, u) => n + (u.def.weapon?.launch || u.def.radio ? u.def.pop : 0), 0);
+    const help = guns > drones * 1.5 ? 'nav' : 'comms';
+    const spare = this.level.stations === 1 && seen >= 9;
+    stations.forEach((b, i) => {
+      const want = i > 0 || spare ? help : 'watch';
+      if (b.sat === want || b.down > 0 || this.orbitTick === w.tick) return;
+      this.orbitTick = w.tick;
+      out.push({ t: 'orbit', building: b.id, sat: want });
+    });
+  }
+
+  /** Camp dont un satellite nous photographie, ou aide ses canons et ses drones. */
+  private skyTarget(w: World, bases: Building[]): PlayerId | null {
+    for (const s of w.scans) {
+      if (!s.by || s.vx === undefined || s.vy === undefined || !w.isEnemy(this.player, s.owner) || !asatTarget(w, s.owner)) continue;
+      // Seulement si la bande couvre une bonne part de la base.
+      const v = Math.sqrt(s.vx * s.vx + s.vy * s.vy);
+      const under = bases.filter((b) => Math.abs((b.cx - s.x) * s.vy! - (b.cy - s.y) * s.vx!) / v < s.r).length;
+      if (under >= 4) return s.owner;
+    }
+    // Avant le dernier âge, le pétrole sert d'abord à y arriver.
+    if (this.age < 5 || this.rng.float() > 0.1) return null;
+    for (const q of w.players) if (!q.defeated && w.isEnemy(this.player, q.id) && (w.assets[q.id].nav || w.assets[q.id].comms)) return q.id;
+    return null;
+  }
+
+  /** Pendant l'assaut : la zone où couper le courant gêne le plus la défense. */
+  private hackTarget(w: World, army: Unit[], r: number): { x: number; y: number } | null {
+    if (this.phase !== 'assault') return null;
+    const force = army.filter((u) => this.force.has(u.id));
+    if (force.length === 0) return null;
+    const lead = force[Math.floor(force.length / 2)];
+    const foes = [...this.known.values()].filter((k) => w.isEnemy(this.player, k.owner));
+    // Trop tôt, le courant serait revenu avant le contact.
+    if (!foes.some((k) => (k.x - lead.x) ** 2 + (k.y - lead.y) ** 2 < 22 * 22)) return null;
+    let best: { x: number; y: number } | null = null;
+    let bestS = 3;
+    for (const k of foes) {
+      if (!HACK_VALUE[k.kind]) continue;
+      const s = foes.reduce((n, f) => n + ((f.x - k.x) ** 2 + (f.y - k.y) ** 2 < r * r ? (HACK_VALUE[f.kind] ?? 0) : 0), 0);
+      if (s > bestS) {
+        bestS = s;
+        best = k;
+      }
+    }
+    return best;
   }
 
   /** D'abord les engins qui menacent la base, sinon le bâtiment connu le plus rentable. */
@@ -1252,7 +1350,8 @@ export class AiBrain {
     const { lost } = w.players[this.player];
     if (this.level.jammers > 0 && lost - this.jamLosses >= 3) this.fiberUntil = w.tick + sec(120);
     if (lost - this.jamLosses >= 3 || w.tick % sec(60) < this.level.period) this.jamLosses = lost;
-    const fiber = w.tick < this.fiberUntil;
+    // Un datacenter guide les drones brouillés : la fibre ne sert plus.
+    const fiber = w.tick < this.fiberUntil && !w.assets[this.player].data;
     const relink = army.filter((u) => u.def.weapon?.launch && !u.inside && u.fiber !== fiber).map((u) => u.id);
     if (relink.length > 0) out.push({ t: 'link', units: relink, fiber });
 

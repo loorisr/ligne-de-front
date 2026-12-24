@@ -68,7 +68,8 @@ export function lootOf(w: World, player: PlayerId, b: Building): Loot | null {
   let tech: Loot['tech'] = null;
   let best = 0;
   for (const t of TECH_IDS) {
-    if (TECHS[t].at !== b.kind) continue;
+    // Un datacenter garde une copie de toutes les études.
+    if (TECHS[t].at !== b.kind && b.kind !== 'datacenter') continue;
     const lead = levelOf(them, t) - levelOf(me, t);
     if (lead > best) {
       best = lead;
