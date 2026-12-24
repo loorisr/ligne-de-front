@@ -6,11 +6,11 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Revenir dans une partie à plusieurs après une coupure ou un rechargement | moyen | Aujourd'hui, l'ordinateur garde le camp jusqu'à la fin |
-| 2 | Messages rapides entre joueurs, sauvegarde à plusieurs | moyen | Vient naturellement après le retour en partie : les deux demandent d'envoyer l'état complet |
-| 3 | Regarder une partie d'amis sans jouer | petit | Le mode observation existe déjà |
+| 1 | Regarder une partie d'amis sans jouer | petit | Celui qui revient suit déjà la partie avant de reprendre son camp : il suffit de l'y laisser |
+| 2 | Expérience des unités | petit | Donne une raison de replier ses troupes plutôt que de les perdre |
+| 3 | Nations | moyen | Change chaque partie, surtout à plusieurs |
 
-Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée, le missile intercontinental et le jeu en ligne à plusieurs, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée, le missile intercontinental et le jeu en ligne à plusieurs, avec retour en partie, messages et sauvegarde commune, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 

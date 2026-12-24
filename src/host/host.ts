@@ -24,6 +24,8 @@ export interface Net {
   level: Difficulty;
   began(n: number, wait: number): void;
   hash(n: number, hash: number): void;
+  /** Partie enregistrée à la fin de ce tour. */
+  state(n: number, save: HostSave): void;
 }
 
 export function startGame(config: GameConfig, viewer: PlayerId, onSnapshot: (s: Snapshot) => void, from?: HostSave, net?: Net): GameHost {
@@ -33,6 +35,7 @@ export function startGame(config: GameConfig, viewer: PlayerId, onSnapshot: (s: 
     if (m.type === 'snap') return onSnapshot(m.snap);
     if (m.type === 'began') return net?.began(m.n, m.wait);
     if (m.type === 'hash') return net?.hash(m.n, m.hash);
+    if (m.type === 'state') return net?.state(m.n, m.save);
     waiting.get(m.id)?.(m.save);
     waiting.delete(m.id);
   };

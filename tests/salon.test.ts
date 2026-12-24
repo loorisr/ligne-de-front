@@ -8,7 +8,7 @@ const RULES: Rules = { from: 1, to: 5, camps: 2, pact: 'free', level: 'normal', 
 const starts = new Map<string, Start>();
 
 const enter = (n: SimNode, owner = false, version = 'v1', color = 0): void => {
-  n.salon = new Salon(n.id, { name: n.id === 'a' ? 'Ana' : '', color, version, busy: false }, (d) => n.mesh.send(d), { change: () => {}, start: (s) => starts.set(n.id, s) }, () => n.net.now, RULES, owner);
+  n.salon = new Salon(n.id, { name: n.id === 'a' ? 'Ana' : '', color, version, busy: false }, (d) => n.mesh.send(d), { change: () => {}, resume: () => {}, start: (s) => starts.set(n.id, s) }, () => n.net.now, RULES, owner);
 };
 const open = (seed: number, ids: string[], apart: [string, string][] = []): [SimNet, SimNode[]] => {
   const net = new SimNet(seed);

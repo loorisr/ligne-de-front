@@ -43,6 +43,17 @@ export interface SalonState {
   rev: number;
   rules: Rules;
   seats: Seat[];
+  /** Partie sauvegardée que l'on s'apprête à reprendre. Ses réglages et ses camps ne changent plus. */
+  resume: Resume | null;
+}
+
+export interface Resume {
+  /** Partie d'origine : la même pour toutes ses sauvegardes. */
+  root: string;
+  tick: number;
+  age: AgeId;
+  /** Joueur qui tenait chaque camp, ou null pour une IA. */
+  was: (string | null)[];
 }
 
 /** Ce que chacun dit de lui. */
@@ -56,16 +67,25 @@ export interface Card {
 
 export interface Start {
   game: string;
+  /** Première partie de la lignée, quand elle a été sauvegardée puis reprise. */
+  root: string;
   config: GameConfig;
   /** Joueur de chaque camp, ou null pour une IA. */
   members: (string | null)[];
   level: Difficulty;
+  /** Camps qu'un joueur peut tenir, même si une IA s'en occupe pour l'instant. */
+  open: boolean[];
+  /** Partie reprise : celui qui la lance envoie l'état à tous. */
+  resumed: boolean;
 }
 
-type Msg = ({ t: 'card' } & Card) | { t: 'salon'; s: SalonState } | { t: 'team'; team: number } | ({ t: 'start' } & Start);
+/** `who` : joueur dont nous attendons la fiche en retour. */
+type Msg = ({ t: 'card'; who?: string } & Card) | { t: 'salon'; s: SalonState } | { t: 'team'; team: number } | { t: 'sit'; at: PlayerId } | ({ t: 'start' } & Start);
 
 export interface SalonEvents {
   change(): void;
+  /** Une partie à reprendre vient d'être choisie : y avions-nous une place ? */
+  resume(r: Resume): void;
   start(s: Start): void;
 }
 
@@ -80,6 +100,8 @@ export class Salon {
   /** Les présents, nous compris. */
   readonly people = new Map<string, Card>();
   private orphan: number;
+  /** Réglages mis de côté pendant que l'on prépare une reprise. */
+  private aside: { rules: Rules; seats: Seat[] } | null = null;
 
   constructor(
     readonly me: string,
@@ -107,7 +129,8 @@ export class Salon {
   // ------------------------------------------------------------------ présences
 
   joined(member: string): void {
-    this.post({ t: 'card', ...this.card });
+    // Lui ne nous a peut-être jamais perdu de vue : sans demande, il ne se représenterait pas.
+    this.post({ t: 'card', ...this.card, ...(!this.people.has(member) && { who: member }) });
     if (this.hosting) this.announce();
     if (!this.people.has(member)) this.on.change();
   }
@@ -133,7 +156,9 @@ export class Salon {
 
   private rule(reign: number): void {
     const rules = this.state?.rules ?? { ...this.draft };
-    this.state = { host: this.me, reign, rev: 0, rules, seats: this.state?.seats ?? [] };
+    // La sauvegarde est restée chez celui qui l'avait choisie.
+    const seats = this.state?.resume ? [] : (this.state?.seats ?? []);
+    this.state = { host: this.me, reign, rev: 0, rules, seats, resume: null };
     this.arrange();
   }
 
@@ -161,7 +186,7 @@ export class Salon {
   }
 
   setRules(patch: Partial<Rules>): void {
-    if (!this.state || !this.hosting) return;
+    if (!this.state || !this.hosting || this.state.resume) return;
     const teams = patch.pact === 'teams' && this.state.rules.pact !== 'teams';
     Object.assign(this.state.rules, patch);
     this.arrange();
@@ -173,7 +198,7 @@ export class Salon {
   /** Change un camp d'équipe : le sien, ou n'importe lequel pour qui règle la partie. */
   setTeam(player: PlayerId, team: number): void {
     const s = this.state?.seats[player];
-    if (!s) return;
+    if (!s || this.state!.resume) return;
     if (this.hosting) {
       s.team = team;
       this.announce();
@@ -190,9 +215,18 @@ export class Salon {
 
   /** Met les camps en accord avec les présents et les réglages. `picky` : joueur qui vient de choisir sa couleur. */
   private arrange(picky: string | null = null): void {
-    const { rules, seats } = this.state!;
+    const { rules, seats, resume } = this.state!;
     for (const s of seats) if (s.member && !this.people.has(s.member)) s.member = null;
     const waiting = [...this.people.keys()].filter((m) => this.fits(m) && !seats.some((s) => s.member === m));
+    if (resume) {
+      // Chacun retrouve la place qui porte son nom, sinon la première libre.
+      const free = (m: string, named: boolean): Seat | undefined => seats.find((s, i) => !s.member && resume.was[i] !== null && (!named || resume.was[i] === this.people.get(m)!.name));
+      for (const m of waiting) {
+        const s = free(m, true) ?? free(m, false);
+        if (s) s.member = m;
+      }
+      return this.announce();
+    }
     const humans = seats.filter((s) => s.member).length;
     rules.camps = Math.min(MAX_CAMPS, Math.max(rules.camps, humans + waiting.length, 2));
     // Les camps en trop sont ceux des IA, en partant du dernier.
@@ -208,6 +242,47 @@ export class Salon {
     }
     if (picky) this.paint(picky);
     this.announce();
+  }
+
+  // ------------------------------------------------------------------ reprise
+
+  /** Prépare la reprise d'une partie sauvegardée, où nous tenions le camp `mine`. */
+  prepare(resume: Resume, config: GameConfig, level: Difficulty, mine: PlayerId): void {
+    if (!this.state || !this.hosting) return;
+    this.aside ??= { rules: this.state.rules, seats: this.state.seats };
+    const [from, to] = config.ages ?? [1, 1];
+    const pact: Pact = config.diplomacy ? 'free' : config.players.some((p) => p.team !== undefined) ? 'teams' : 'war';
+    this.state.rules = { from, to, camps: config.players.length, pact, level, seed: config.seed, icbm: config.icbm === true };
+    this.state.seats = config.players.map((p, i) => ({ member: i === mine ? this.me : null, color: p.color, team: p.team ?? 0 }));
+    this.state.resume = resume;
+    this.arrange();
+    this.on.change();
+  }
+
+  /** Finalement, on fera une nouvelle partie. */
+  forget(): void {
+    if (!this.state?.resume || !this.hosting) return;
+    Object.assign(this.state, { resume: null, seats: [], ...this.aside });
+    this.aside = null;
+    this.arrange();
+    this.on.change();
+  }
+
+  /** Prend ce camp de la partie à reprendre. S'il est occupé, on échange. */
+  sit(at: PlayerId): void {
+    if (this.hosting) this.place(this.me, at);
+    else this.post({ t: 'sit', at });
+  }
+
+  private place(member: string, at: PlayerId): void {
+    const { seats, resume } = this.state!;
+    const s = seats[at];
+    if (!s || !resume || resume.was[at] === null || s.member === member) return;
+    const old = seats.find((x) => x.member === member);
+    if (old) old.member = s.member;
+    s.member = member;
+    this.arrange();
+    this.on.change();
   }
 
   private spare(seats: Seat[]): number {
@@ -246,17 +321,18 @@ export class Salon {
       const color = Number.isInteger(m.color) && m.color >= 0 && m.color < COLORS ? m.color : 0;
       this.people.set(from, { name: cleanName(String(m.name ?? '')), color, version: String(m.version).slice(0, 20), busy: m.busy === true });
       // Un nouveau venu a pu manquer ce que nous avons dit avant de le connaître.
-      if (!before) this.post({ t: 'card', ...this.card });
+      if (!before || m.who === this.me) this.post({ t: 'card', ...this.card });
       if (this.hosting) this.arrange(before && before.color !== color ? from : null);
       this.on.change();
     } else if (m.t === 'salon' && m.s?.host === from && m.s.rules && Array.isArray(m.s.seats)) this.hearState(m.s);
     else if (m.t === 'team' && this.hosting && (m.team === 0 || m.team === 1)) {
       const at = this.state!.seats.findIndex((s) => s.member === from);
       if (at >= 0) this.setTeam(at, m.team);
-    } else if (m.t === 'start' && this.state?.host === from && m.members.includes(this.me)) {
-      const { game, config, members, level } = m;
-      for (const p of config.players) p.name = cleanName(String(p.name));
-      this.on.start({ game, config, members, level });
+    } else if (m.t === 'sit' && this.hosting && Number.isInteger(m.at)) this.place(from, m.at);
+    else if (m.t === 'start' && this.state?.host === from && m.members.includes(this.me)) {
+      const { t: _, ...s } = m;
+      for (const p of s.config.players) p.name = cleanName(String(p.name));
+      this.on.start(s);
     }
   }
 
@@ -269,7 +345,9 @@ export class Salon {
       return;
     }
     const lost = this.hosting;
+    const root = mine?.resume?.root;
     this.state = s;
+    if (s.resume && s.resume.root !== root) this.on.resume(s.resume);
     if (lost) this.post({ t: 'card', ...this.card });
     this.on.change();
   }
@@ -278,32 +356,52 @@ export class Salon {
 
   get hurdle(): Hurdle {
     if (!this.state) return 'alone';
-    const { rules, seats } = this.state;
+    const { rules, seats, resume } = this.state;
     const humans = seats.filter((s) => s.member);
-    if (humans.length < 2) return 'alone';
+    // Une partie reprise peut commencer sans attendre : chacun arrivera quand il pourra.
+    if (humans.length < (resume ? 1 : 2)) return 'alone';
     if (humans.some((s) => this.people.get(s.member!)?.busy)) return 'busy';
-    if (rules.pact === 'teams' && seats.length > 2 && new Set(seats.map((s) => s.team)).size < 2) return 'teams';
+    if (!resume && rules.pact === 'teams' && seats.length > 2 && new Set(seats.map((s) => s.team)).size < 2) return 'teams';
     return null;
   }
 
-  start(game: string): void {
+  /** `saved` : composition de la partie sauvegardée, si l'on en reprend une. */
+  start(game: string, saved?: GameConfig): void {
     if (!this.state || !this.hosting || this.hurdle) return;
-    const s: Start = { game, config: this.config(), members: this.state.seats.map((x) => x.member), level: this.state.rules.level };
+    const { seats, rules, resume } = this.state;
+    if ((resume !== null) !== (saved !== undefined)) return;
+    const members = seats.map((x) => x.member);
+    const { level } = rules;
+    const s: Start =
+      resume && saved
+        ? { game, root: resume.root, config: { ...saved, players: saved.players.map((p, i) => ({ ...p, name: this.nameIn(i), ai: members[i] ? null : (p.ai ?? level) })) }, members, level, open: resume.was.map((w) => w !== null), resumed: true }
+        : { game, root: game, config: this.config(), members, level, open: members.map((m) => m !== null), resumed: false };
     this.post({ t: 'start', ...s });
     this.on.start(s);
+  }
+
+  /** Nom d'un camp de la partie à reprendre : celui du joueur présent, sinon celui d'avant. */
+  private nameIn(at: PlayerId): string {
+    const { seats, resume, rules } = this.state!;
+    const { member } = seats[at];
+    if (member) return this.nameOf(member);
+    return resume!.was[at] || (resume!.was[at] === null ? this.nation(rules.seed, at) : `Joueur ${at + 1}`);
+  }
+
+  private nation(seed: number, at: PlayerId): string {
+    return NATIONS[(new Rng(seed).int(NATIONS.length) + at) % NATIONS.length];
   }
 
   config(): GameConfig {
     const { rules, seats } = this.state!;
     const { seed, from, to, level } = rules;
     const pact = seats.length > 2 ? rules.pact : 'war';
-    const nation = new Rng(seed).int(NATIONS.length);
     return {
       seed,
       size: MAP_SIZES[seats.length],
       ages: [from, to],
       players: seats.map((s, i) => ({
-        name: s.member ? this.nameOf(s.member) : NATIONS[(nation + i) % NATIONS.length],
+        name: s.member ? this.nameOf(s.member) : this.nation(seed, i),
         color: s.color,
         ai: s.member ? null : level,
         ...(pact === 'teams' && { team: s.team }),
@@ -313,6 +411,9 @@ export class Salon {
     };
   }
 }
+
+/** Message d'un autre joueur : une ligne, courte. L'affichage l'échappe. */
+export const cleanText = (raw: string): string => raw.replace(/\s+/g, ' ').trim().slice(0, 80);
 
 /** Nom court, sur une ligne, sans rien qui puisse passer pour du code dans la page. */
 export const cleanName = (raw: string): string => raw.replace(/[<>&"`]/g, '').replace(/\s+/g, ' ').trim().slice(0, 16);

@@ -60,6 +60,7 @@ export class DiploPanel {
   state: DiploState | null = null;
   onCommand: (c: Command) => void = () => {};
   onSignal: (kind: SignalKind) => void = () => {};
+  onOpen: () => void = () => {};
   open = false;
   private config!: GameConfig;
   private me = -1;
@@ -133,6 +134,7 @@ export class DiploPanel {
 
   toggle(v = !this.open): void {
     this.open = v && this.available;
+    if (this.open) this.onOpen();
     $('diplo').hidden = !this.open;
     $('diplo-btn').setAttribute('aria-pressed', String(this.open));
     this.draw();

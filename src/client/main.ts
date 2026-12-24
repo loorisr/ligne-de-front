@@ -20,7 +20,8 @@ function start(): void {
   }
   const screens = new Screens(game);
   screens.demo();
-  if (!screens.invited()) screens.menu();
+  if (location.hash === '#credits') screens.credits();
+  else if (!screens.invited()) screens.menu();
   const loop = (now: number): void => {
     game.frame(now);
     requestAnimationFrame(loop);

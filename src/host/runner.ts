@@ -20,7 +20,9 @@ export type FromHost =
   /** À plusieurs : le moteur entame ce tour, après l'avoir attendu `wait` ms. */
   | { type: 'began'; n: number; wait: number }
   /** Empreinte de la partie à la fin d'un tour. */
-  | { type: 'hash'; n: number; hash: number };
+  | { type: 'hash'; n: number; hash: number }
+  /** Partie enregistrée à la fin d'un tour, comme chez tous les autres joueurs. */
+  | { type: 'state'; n: number; save: HostSave };
 
 export type ToHost =
   /** `net` : partie à plusieurs, qui n'avance qu'avec les tours reçus. L'IA de ce niveau remplace les partants. */
@@ -57,7 +59,7 @@ export class Runner {
     private net?: Difficulty,
   ) {
     // Une relève change la composition des camps : la copie de l'affichage n'est pas la nôtre.
-    this.world = from ? loadWorld(from.world) : new World(net ? structuredClone(config) : config);
+    this.world = from ? loadWorld(net ? structuredClone(from.world) : from.world) : new World(net ? structuredClone(config) : config);
     for (const [tick, cmds] of from?.pending ?? []) this.schedule.set(tick, cmds);
     this.publish(takeSnapshot(this.world, viewer, true));
   }
@@ -139,15 +141,19 @@ export class Runner {
         this.starved = 0;
         this.turn = t;
         for (const p of t.relief) this.world.relieve(p, this.net!);
+        for (const p of t.back) this.world.restore(p);
       }
       this.debt -= step;
-      const { n, cmds, idle } = this.turn!;
+      const { n, cmds, idle, save } = this.turn!;
       if (!idle) {
         const first = this.phase === 0;
         this.show(() => this.world.step(first ? cmds : []));
       }
       this.phase = (this.phase + 1) % TURN_TICKS;
-      if (this.phase === 0 && n % HASH_EVERY === 0) this.reply({ type: 'hash', n, hash: this.world.hash() });
+      if (this.phase > 0) continue;
+      if (n % HASH_EVERY === 0) this.reply({ type: 'hash', n, hash: this.world.hash() });
+      // Enregistrer remet les caches à neuf : tous le font donc au même moment.
+      if (save !== null) this.reply({ type: 'state', n, save: { world: saveWorld(this.world), pending: [] } });
     }
   }
 }

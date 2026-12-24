@@ -30,6 +30,8 @@ interface Log {
   list: { d: LinkData; at: number }[];
   /** Arrivés avant leur tour. */
   early: Map<number, LinkData>;
+  /** Depuis quand le message suivant manque, ou null. */
+  stuck: number | null;
 }
 
 /** Plusieurs minutes de jeu : de quoi rattraper une absence. */
@@ -40,8 +42,10 @@ const LATE = 700;
 /** Temps laissé à une liaison pour se rétablir avant d'annoncer un départ. */
 const GRACE = 4000;
 const BATCH = 500;
+/** Passé ce temps, plus personne ne peut redonner un message perdu : on reprend au suivant. */
+const HOPELESS = 15_000;
 
-const newLog = (base: number): Log => ({ base, list: [], early: new Map() });
+const newLog = (base: number): Log => ({ base, list: [], early: new Map(), stuck: null });
 const last = (l: Log): number => l.base + l.list.length - 1;
 
 export class Mesh {
@@ -72,6 +76,21 @@ export class Mesh {
   /** Adresse de la liaison directe avec ce joueur, s'il y en a une. */
   address(member: string): string | null {
     return [...this.wires].find(([, m]) => m === member)?.[0] ?? null;
+  }
+
+  /** Joignable en ce moment, directement ou non. */
+  sees(member: string): boolean {
+    return this.members.has(member);
+  }
+
+  /** Dernier message entendu de chacun. */
+  heard(): Record<string, number> {
+    return Object.fromEntries([...this.logs].filter(([m]) => m !== this.me).map(([m, l]) => [m, last(l)]));
+  }
+
+  /** Avons-nous entendu au moins tout cela ? */
+  covers(heard: Record<string, number>): boolean {
+    return Object.entries(heard).every(([m, n]) => m === this.me || !this.logs.has(m) || last(this.logs.get(m)!) >= n);
   }
 
   // ------------------------------------------------------------------ envoi
@@ -210,17 +229,38 @@ export class Mesh {
     const origin = this.topo.get(p.o)?.links;
     for (const [w, m] of this.wires) if (w !== from && m && m !== p.o && !origin?.has(m)) this.post(w, p);
     if (log.early.size < BATCH * 2) log.early.set(p.n, p.d);
-    for (let n = last(log) + 1; log.early.has(n); n++) {
+    this.flush(p.o, log);
+  }
+
+  /** Livre ce qui est arrivé dans l'ordre. */
+  private flush(member: string, log: Log): void {
+    const before = last(log);
+    for (let n = before + 1; log.early.has(n); n++) {
       const d = log.early.get(n)!;
       log.early.delete(n);
       this.store(log, d);
-      this.on.message(p.o, d);
+      this.on.message(member, d);
+    }
+    if (log.early.size === 0) log.stuck = null;
+    else if (last(log) > before || log.stuck === null) log.stuck = this.now();
+  }
+
+  /** Un voisin arrivé après nous ne peut pas nous redonner ce qui s'est dit avant lui. */
+  private skip(): void {
+    for (const [m, log] of this.logs) {
+      if (log.stuck === null || this.now() - log.stuck < HOPELESS) continue;
+      log.base = Math.min(...log.early.keys());
+      log.list = [];
+      this.flush(m, log);
     }
   }
 
   /** À appeler souvent : états échangés, départs constatés. */
   update(): void {
-    if (this.now() - this.stated >= STATE_EVERY) this.state();
+    if (this.now() - this.stated >= STATE_EVERY) {
+      this.state();
+      this.skip();
+    }
     if (this.lost.size > 0) this.review();
   }
 

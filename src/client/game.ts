@@ -7,7 +7,7 @@ import { nextLevel } from '../sim/tech';
 import { purchase, sale, wages } from '../sim/trade';
 import type { Command, GameConfig, Good, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
-import type { SaveFile } from './saves';
+import type { ClientSave, SaveFile } from './saves';
 import { startGame, type GameHost } from '../host/host';
 import type { Hold, Match } from '../net/match';
 import { WorldView, type BuildingView, type UnitView } from '../render/view';
@@ -19,6 +19,7 @@ import { Input, isUnit, TOUCH } from './input';
 import { detectLayout } from './keys';
 import { Minimap } from './minimap';
 import { StrikeBoard, type Danger } from './strikes';
+import { TalkPanel } from './talk';
 
 /** play : partie normale, watch : IA contre IA, stress : test de charge, demo : fond du menu. */
 export type Kind = 'play' | 'watch' | 'stress' | 'demo';
@@ -124,6 +125,7 @@ export class Game {
   readonly diplo = new DiploPanel();
   private readonly alarm = new StrikeBoard();
   private readonly banner = new HoldBoard();
+  readonly talk = new TalkPanel();
   /** Partie à plusieurs en cours. */
   match: Match | null = null;
   private hold: Hold | null = null;
@@ -137,6 +139,8 @@ export class Game {
   /** Ctrl + S, puis moment d'enregistrer automatiquement. */
   onQuickSave: () => void = () => {};
   onAutoSave: () => void = () => {};
+  /** Partie à plusieurs enregistrée chez tous, à la demande de ce joueur ou d'office (null). */
+  onMatchSave: (file: SaveFile, by: number | null) => void = () => {};
   /** Identifie la partie d'une sauvegarde à l'autre. */
   id = '';
 
@@ -218,6 +222,16 @@ export class Game {
     this.alarm.onFlee = (d) => this.flee(d);
     this.banner.onResume = () => this.match?.setPaused(false);
     this.banner.onSkip = () => this.match?.skip();
+    // Les deux panneaux occupent le même coin.
+    this.talk.onOpen = () => this.diplo.toggle(false);
+    this.diplo.onOpen = () => this.talk.toggle(false);
+    this.talk.friends = () => this.config.players.some((p, i) => i !== this.viewer && p.ai === null && this.view.relations?.[i] === 'ally');
+    this.talk.onSay = (text, allies) => {
+      const { match } = this;
+      if (!match) return;
+      match.say(text, allies);
+      this.hear(match.player, text, allies);
+    };
     $('idle').addEventListener('click', () => this.nextIdle());
     $('unselect').addEventListener('click', () => this.select([]));
     $('dismiss').addEventListener('click', () => this.dismiss());
@@ -240,15 +254,19 @@ export class Game {
 
   // ------------------------------------------------------------------ partie
 
-  /** `match` : partie à plusieurs, où l'on tient un camp parmi d'autres. */
-  start(config: GameConfig, kind: Kind, from?: SaveFile, match?: Match): void {
+  /**
+   * `match` : partie à plusieurs, où l'on tient un camp parmi d'autres. L'état de départ vient alors des autres,
+   * et `glance` est ce que nous avions déjà vu de cette partie.
+   */
+  start(config: GameConfig, kind: Kind, from?: SaveFile, match?: Match, glance?: ClientSave): void {
+    const client = from?.client ?? glance;
     this.host?.dispose();
     this.match = match ?? null;
     this.hold = null;
     this.pausedBy = null;
     this.banner.clear();
     // Copie : les noms et les relèves de l'affichage ne regardent pas le moteur.
-    if (match) config = { ...config, players: config.players.map((p, i) => ({ ...p, name: i === match.player ? 'Toi' : p.name })) };
+    if (match) config = { ...config, players: config.players.map((p, i) => ({ ...p, name: i === match.player ? 'Toi' : match.start.open[i] && p.ai ? `${p.name} (IA)` : p.name })) };
     // Le test de charge ne doit pas dégrader les parties suivantes.
     if (this.kind === 'stress') this.view.setQuality(this.normalQuality);
     if (kind === 'stress') this.normalQuality = this.view.quality;
@@ -264,43 +282,43 @@ export class Game {
     this.fleeing.clear();
     this.infiltrated = false;
     this.rode = false;
-    this.traded = from !== undefined;
+    this.traded = client !== undefined;
     this.cargo.clear();
     this.aboard.clear();
     this.view.cargo.clear();
     this.tick = 0;
     this.ended = false;
     this.surrendered = false;
-    this.talked = from?.client.talked ?? false;
-    this.id = from?.game ?? `${Date.now().toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`;
+    this.talked = client?.talked ?? false;
+    this.id = match?.start.root ?? from?.game ?? `${Date.now().toString(36)}${Math.floor(Math.random() * 46656).toString(36)}`;
     this.savedAt = performance.now();
     this.firstAge = config.ages?.[0] ?? 1;
     this.setAge(config.ages?.[0] ?? 1);
     this.lastAlert = null;
     this.occupiedAt = -1;
     this.view.load(config, this.viewer);
-    if (from) this.view.remember(from.client.seen);
+    if (client) this.view.remember(client.seen);
     $('hud').hidden = kind === 'demo';
     this.fit();
     this.minimap.load();
     this.input.reset();
-    this.hud.resetSteps(from?.client.steps);
+    this.hud.resetSteps(client?.steps);
     this.diplo.load(config, this.viewer, kind === 'play' || kind === 'watch');
     this.makePortraits(config.players[Math.max(0, this.viewer)].color);
     this.view.zoom = kind === 'play' ? 33 : kind === 'demo' ? 36 : config.players.length > 2 ? 66 : 50;
     this.speedIndex = 0;
-    if (from) {
-      const c = from.client;
-      this.input.squads = c.squads;
-      this.view.target = { ...c.target };
-      this.view.zoom = c.zoom;
-      this.speedIndex = Math.max(0, SPEEDS.indexOf(c.speed));
+    if (client) {
+      this.input.squads = client.squads;
+      this.view.target = { ...client.target };
+      this.view.zoom = client.zoom;
+      if (!match) this.speedIndex = Math.max(0, SPEEDS.indexOf(client.speed));
     }
     this.host = startGame(config, this.viewer, (s) => {
       if (session === this.session) this.receive(s);
-    }, from?.host, match);
+    }, match?.from ?? from?.host, match);
     // À plusieurs, tout le monde joue au même rythme.
     $('speed').hidden = match !== undefined;
+    this.talk.load(match !== undefined);
     if (match) this.follow(match);
     else this.applySpeed();
     $('stocks').style.visibility = kind === 'play' ? '' : 'hidden';
@@ -325,10 +343,9 @@ export class Game {
     return !this.match && (this.kind === 'play' || this.kind === 'watch') && !this.ended && !this.surrendered && this.tick > 0;
   }
 
-  /** État complet de la partie en cours, prêt à être rangé. */
-  async save(): Promise<SaveFile> {
-    const { kind, id, session } = this;
-    const client: SaveFile['client'] = {
+  /** Ce que nous savons de la partie, et que le moteur ignore. */
+  get glance(): ClientSave {
+    return {
       target: { ...this.view.target },
       zoom: this.view.zoom,
       speed: SPEEDS[this.speedIndex],
@@ -337,6 +354,11 @@ export class Game {
       steps: this.hud.stepsSoFar,
       talked: this.talked,
     };
+  }
+
+  /** État complet de la partie en cours, prêt à être rangé. */
+  async save(): Promise<SaveFile> {
+    const { kind, id, session, glance: client } = this;
     const host = await this.host!.save();
     if (session !== this.session) throw new Error('partie quittée');
     this.savedAt = performance.now();
@@ -403,8 +425,30 @@ export class Game {
         if (!on) this.hud.toast(by === match.player ? 'Tu relances la partie' : `${name(by)} relance la partie`);
         this.audio.play('click');
       },
-      split: (p) => this.hud.toast(`Défaut du jeu : ${name(p)} ne voit plus la même partie que toi. Vous continuez chacun de votre côté.`, true, 12000),
-      apart: () => this.hud.toast("Absence trop longue : les autres ont continué sans toi. Ici, l'ordinateur prend leurs places.", true, 12000),
+      split: (list) => this.hud.toast(`Défaut du jeu : ${list.map(name).join(' et ')} ne calculait plus la même partie. Sa page va reprendre la tienne.`, true, 9000),
+      back: (p, called) => {
+        const setup = this.config.players[p];
+        if (p === match.player) {
+          this.hud.toast('Tu reprends ton camp', false, 5000);
+          this.drawHold();
+        } else {
+          const before = setup.name.replace(/ \(IA\)$/, '');
+          setup.name = called;
+          this.hud.toast(before === called ? `${called} est de retour` : `${called} prend la place de ${before}`, false, 6000);
+        }
+        setup.ai = null;
+        this.audio.play('ready');
+      },
+      saved: (host, by) => {
+        // Un camp vaincu n'a plus rien à reprendre.
+        if (this.ended || match.isOut(match.player)) return;
+        const { open, config: c, level } = match.start;
+        const was = c.players.map((p, i) => (open[i] ? (i === match.player ? match.place.name || p.name : this.config.players[i].name.replace(/ \(IA\)$/, '')) : null));
+        this.onMatchSave({ app: 'ligne-de-front', v: 1, game: this.id, kind: 'play', client: this.glance, host, net: { player: match.player, was, level } }, by);
+      },
+      say: (p, text, allies) => {
+        if (!allies || this.view.relations?.[p] === 'ally') this.hear(p, text, allies);
+      },
       relief: (p) => {
         const setup = this.config.players[p];
         // Un camp vaincu n'a plus besoin de personne.
@@ -416,11 +460,20 @@ export class Game {
         setup.ai = match.level;
       },
     });
+    this.drawHold();
+  }
+
+  /** Message d'un joueur, ou le nôtre. */
+  private hear(p: number, text: string, allies: boolean): void {
+    const { name, color } = this.config.players[p];
+    this.talk.add({ name, color, text, allies });
+    if (p !== this.match?.player) this.audio.play('ready');
   }
 
   private drawHold(): void {
     const { match, hold, pausedBy } = this;
     if (!match || this.ended) return this.banner.clear();
+    if (match.away) return this.banner.comeback();
     if (hold) {
       const others = this.config.players.filter((p, i) => i !== match.player && p.ai === null).length;
       this.banner.wait(hold.players.map((p) => this.config.players[p].name), hold.left, hold.skip, hold.players.length === others);
@@ -445,6 +498,7 @@ export class Game {
 
   private receive(s: Snapshot): void {
     this.tick = s.tick;
+    if (this.match) this.match.tick = s.tick;
     this.view.apply(s, performance.now());
     if (s.me) this.me = s.me;
     const age = s.me?.age ?? s.diplo?.ages.reduce((a, x) => (x > a ? x : a));
