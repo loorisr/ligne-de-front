@@ -154,7 +154,8 @@ export type UnitKind =
   | 'fpv'
   | 'truck'
   | 'spy'
-  | 'dummy';
+  | 'dummy'
+  | 'trader';
 export type BuildingKind =
   | 'hq'
   | 'depot'
@@ -178,7 +179,8 @@ export type BuildingKind =
   | 'sam'
   | 'refinery'
   | 'powerplant'
-  | 'dummysam';
+  | 'dummysam'
+  | 'market';
 
 export interface UnitDef {
   kind: UnitKind;
@@ -227,6 +229,8 @@ export interface UnitDef {
   spy?: boolean;
   /** Leurre : l'ennemi le prend pour un char de son âge. */
   mask?: boolean;
+  /** Camion marchand : va et vient entre son marché et une destination. */
+  trader?: boolean;
 }
 
 export interface BuildingDef {
@@ -1318,6 +1322,25 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     escort: true,
     tanker: 60,
   },
+  trader: {
+    kind: 'trader',
+    name: 'Camion marchand',
+    plural: 'Camions marchands',
+    desc: "Va chez un partenaire ou au poste frontière, et rapporte de l'acier. Plus c'est loin, plus il gagne. Si l'ennemi le détruit, il empoche une part du chargement.",
+    age: 1,
+    hp: 120,
+    speed: perSec(2.3),
+    radius: 0.55,
+    sight: 6,
+    armor: 'light',
+    move: 'wheel',
+    cost: { steel: 80, oil: 0, men: 1 },
+    buildTime: sec(14),
+    pop: 1,
+    weapon: null,
+    escort: true,
+    trader: true,
+  },
   spy: {
     kind: 'spy',
     name: 'Espion',
@@ -1719,6 +1742,23 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     weapon: null,
     line: false,
   },
+  market: {
+    kind: 'market',
+    name: 'Marché',
+    desc: "Échange acier et pétrole, engage des volontaires, à des prix qui montent quand on en abuse. Forme des camions marchands, qui rapportent de l'acier.",
+    age: 1,
+    hp: 700,
+    w: 3,
+    h: 3,
+    sight: 7,
+    cost: { steel: 140, oil: 0, men: 0 },
+    buildTime: sec(24),
+    passable: false,
+    trains: ['trader'],
+    requires: 'barracks',
+    weapon: null,
+    line: false,
+  },
   powerplant: {
     kind: 'powerplant',
     supply: 10,
@@ -2088,5 +2128,35 @@ export const TRUCK_BLAST = 70;
 export const BLAST_RADIUS = 2;
 /** Ravitaillement du QG : évite de rester bloqué sans acier. */
 export const HQ_STEEL_TICKS = sec(1.2);
+
+// ------------------------------------------------------------------ commerce
+
+/** Pétrole échangé d'un coup au marché. */
+export const OIL_LOT = 50;
+/** Cours normal : acier pour une unité de pétrole. */
+export const OIL_PRICE = 1.8;
+export const OIL_PRICE_MIN = 0.35;
+export const OIL_PRICE_MAX = 6;
+/** Chaque lot échangé fait bouger le cours d'autant. */
+export const PRICE_STEP = 1.08;
+/** Volontaires étrangers engagés d'un coup, prix normal de chacun en acier, et hausse à chaque engagement. */
+export const MEN_LOT = 5;
+export const MEN_PRICE = 24;
+export const MEN_PRICE_MAX = 150;
+export const MEN_STEP = 1.14;
+/** Part de l'écart rattrapée chaque seconde. */
+export const PRICE_CALM = 0.004;
+/** Commission du marché. */
+export const TRADE_FEE = 0.2;
+/** Acier gagné par case de distance, à l'aller-retour. */
+export const TRADE_RATE = 0.8;
+/** Commercer avec un partenaire rapporte plus, et lui laisse cette part. */
+export const TRADE_PARTNER = 1.3;
+export const TRADE_GUEST = 0.35;
+/** Tics de chargement ou de déchargement. */
+export const TRADE_LOAD = sec(2.5);
+export const TRADER_MAX = 10;
+/** Butin pour qui détruit un camion marchand, en plus de la moitié du chargement. */
+export const TRADER_LOOT = 25;
 /** 1 acier rend ce nombre de points de structure. */
 export const REPAIR_HP_PER_STEEL = 12;

@@ -15,6 +15,7 @@ import { exposed, facadeOf, guiseOf } from '../sim/decoy';
 import { canSee, EXPLORED, VISIBLE } from '../sim/visibility';
 import type { World } from '../sim/world';
 import { Diplomat } from './diplomat';
+import { Merchant } from './merchant';
 
 interface Level {
   /** Tics entre deux réflexions. */
@@ -76,6 +77,10 @@ interface Level {
   /** Faux chars devant la ligne de défense, et fausses batteries. */
   decoys: number;
   fakes: number;
+  /** Pas de marché avant ce tic, camions marchands en temps normal, et chasseurs de convois ennemis. */
+  marketAt: number;
+  traders: number;
+  hunters: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -119,6 +124,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     asat: false,
     decoys: 0,
     fakes: 0,
+    marketAt: sec(540),
+    traders: 2,
+    hunters: 0,
   },
   normal: {
     period: 24,
@@ -160,6 +168,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     asat: true,
     decoys: 2,
     fakes: 1,
+    marketAt: sec(330),
+    traders: 3,
+    hunters: 2,
   },
   hard: {
     period: 12,
@@ -201,6 +212,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     asat: true,
     decoys: 5,
     fakes: 1,
+    marketAt: sec(270),
+    traders: 4,
+    hunters: 3,
   },
 };
 
@@ -216,6 +230,7 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   airfield: 11,
   arsenal: 9,
   derrick: 8,
+  market: 6,
   barracks: 7,
   pillbox: 7,
   hq: 6,
@@ -246,6 +261,7 @@ const SPY_VALUE: Partial<Record<BuildingKind, number>> = {
   refinery: 8,
   barracks: 7,
   depot: 6,
+  market: 5,
   satellite: 5,
   sam: 5,
   jamtower: 5,
@@ -295,6 +311,10 @@ export class AiBrain {
   private expandTick = -9999;
   /** Seulement à plus de deux camps. */
   readonly diplomat: Diplomat | null;
+  private readonly merchant: Merchant;
+  /** Détachement parti couper les routes commerciales de l'ennemi. */
+  private hunt = new Set<EntityId>();
+  private huntTick = 0;
   private lastAid = -9999;
   private lastCall = -9999;
   /** Pétrole mis de côté pour un bâtiment ou le prochain âge. */
@@ -338,6 +358,7 @@ export class AiBrain {
     const { seed, players } = config;
     this.diplomat = players.length > 2 ? new Diplomat(player, seed, players.length) : null;
     this.level = LEVELS[difficulty];
+    this.merchant = new Merchant(player, this.level.traders);
     this.rng = new Rng(seed * 31 + player * 7919 + 5);
     this.wave = this.level.firstWave;
     this.age = this.firstAge = config.ages?.[0] ?? 1;
@@ -349,7 +370,7 @@ export class AiBrain {
     const out: Command[] = [];
     const mine = w.units.filter((u) => u.owner === this.player);
     const workers = mine.filter((u) => u.kind === 'worker');
-    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy && !u.def.mask);
+    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy && !u.def.mask && !u.def.trader);
     const spies = mine.filter((u) => u.def.spy);
     const planes = mine.filter((u) => u.def.flight && !u.def.auto);
     if (w.players[this.player].age !== this.age) {
@@ -361,6 +382,7 @@ export class AiBrain {
     this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
     let saving = this.economy(w, workers, bases, out);
     saving += this.study(w, workers, army, bases, saving, out);
+    this.merchant.think(w, mine, bases, { steel: saving, oil: this.oilSaving, army: army.length, attackedAt: this.lastDefend, workers: workers.length }, out);
     this.recruit(w, workers, army, planes, spies, bases, saving, out);
     if (this.age > 1 && this.level.decoys > 0) this.deceive(w, mine.filter((u) => u.def.mask), out);
     this.command(w, army, bases, out);
@@ -443,6 +465,12 @@ export class AiBrain {
     if (wells && count('derrick') < this.level.derricks && done('arsenal') >= 1) plan.push('derrick');
     if (this.level.fortify && count('pillbox') < 2 && done('arsenal') >= 1) plan.push('pillbox');
     if (count('arsenal') < this.level.arsenals && done('hospital') >= 1) plan.push('arsenal');
+    if (count('market') < 1 && done('barracks') >= 1 && w.tick > this.level.marketAt) {
+      // Plus d'acier, mais du pétrole à vendre : le marché devient la priorité.
+      if (p.steel < 200 && p.oil > 650) plan.unshift('market');
+      // Sinon, seulement quand l'acier commence à dépasser ce qu'on sait en faire.
+      else if (done('arsenal') >= 1 && p.steel > 600) plan.unshift('market');
+    }
     if (p.steel > 700 && count('barracks') < this.level.barracks + 2 && done('barracks') >= 1) plan.push('barracks');
 
     if (p.age > 1) {
@@ -801,7 +829,7 @@ export class AiBrain {
     const engines = army.filter((u) => u.def.engine).length;
     const trucks = engines >= 2 ? Math.min(this.level.trucks, Math.ceil(engines / 6)) : 0;
     for (const b of shops) {
-      if (!b.done || b.kind === 'hq' || b.def.trains.length === 0) continue;
+      if (!b.done || b.kind === 'hq' || b.kind === 'market' || b.def.trains.length === 0) continue;
       if (!b.rally && home && !b.def.stands) {
         const f = this.frontPoint(w, home);
         out.push({ t: 'rally', building: b.id, x: f.x, y: f.y });
@@ -908,7 +936,8 @@ export class AiBrain {
       this.phase = 'gather';
       this.garrisoned = 0;
     }
-    const reserve = army.filter((u) => !this.force.has(u.id) && !this.raid.has(u.id));
+    for (const id of this.hunt) if (!army.some((u) => u.id === id && u.orders.length > 0)) this.hunt.delete(id);
+    const reserve = army.filter((u) => !this.force.has(u.id) && !this.raid.has(u.id) && !this.hunt.has(u.id));
     const force = army.filter((u) => this.force.has(u.id));
 
     // Défense : toute menace armée près de nos bâtiments.
@@ -938,6 +967,7 @@ export class AiBrain {
       const home = reserve.filter((u) => u.cargo.length > 0 && u.orders.length === 0 && !u.target && w.tick - this.phaseTick > sec(4)).map((u) => u.id);
       if (home.length > 0) out.push({ t: 'unload', units: home });
       const aid = !threat && dip !== null && this.aidAlly(w, dip, reserve, out);
+      if (!threat && !aid) this.ambush(w, reserve, front, out);
       if (!threat && !aid) this.garrison(w, reserve, front, out);
       const size = reserve.reduce((n, u) => n + u.def.pop, 0);
       const heavies = reserve.filter((u) => u.def.armor === 'gun' || u.def.armor === 'vehicle' || (u.def.armor === 'light' && !u.def.tanker)).length;
@@ -1063,6 +1093,33 @@ export class AiBrain {
     } else {
       out.push({ t: 'move', units: loose.map((u) => u.id), x: front.x, y: front.y });
     }
+  }
+
+  /** Quelques unités rapides vont couper la route commerciale d'un ennemi dont le marché est connu. */
+  private ambush(w: World, reserve: Unit[], front: { x: number; y: number }, out: Command[]): void {
+    const n = this.level.hunters;
+    if (n === 0 || w.tick < this.huntTick || reserve.length < 10) return;
+    this.huntTick = w.tick + sec(20);
+    const market = [...this.known.values()].find((b) => b.kind === 'market' && w.isEnemy(this.player, b.owner));
+    if (!market) return;
+    const near = (p: { x: number; y: number }): number => (p.x - market.x) ** 2 + (p.y - market.y) ** 2;
+    const post = [...w.map.posts].sort((a, b) => near(a) - near(b))[0];
+    if (!post) return;
+    this.huntTick = w.tick + sec(130);
+    const team = reserve
+      .filter((u) => u.def.weapon && !u.def.escort && u.def.weapon.setup === 0 && u.cargo.length === 0 && !u.inside && !thirsty(u))
+      .sort((a, b) => b.def.speed - a.def.speed || a.id - b.id)
+      .slice(0, n);
+    if (team.length < n) return;
+    const units = team.map((u) => u.id);
+    for (const id of units) this.hunt.add(id);
+    // Un tour du côté du marché, puis retour.
+    const mx = post.x + (market.x - post.x) * 0.3;
+    const my = post.y + (market.y - post.y) * 0.3;
+    out.push({ t: 'move', units, x: post.x + 0.5, y: post.y + 0.5, attack: true });
+    out.push({ t: 'move', units, x: mx, y: my, attack: true, queue: true });
+    out.push({ t: 'move', units, x: post.x + 0.5, y: post.y + 0.5, attack: true, queue: true });
+    out.push({ t: 'move', units, x: front.x, y: front.y, queue: true });
   }
 
   private launch(w: World, units: Unit[], front: { x: number; y: number }, out: Command[]): void {

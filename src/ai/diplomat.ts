@@ -1,7 +1,7 @@
 import { sec } from '../sim/data';
-import { power } from '../sim/diplomacy';
+import { power, termsOf } from '../sim/diplomacy';
 import { Rng } from '../sim/rng';
-import type { Command, OfferKind, PlayerId, SayLine } from '../sim/types';
+import type { Command, Mood, OfferKind, PlayerId, SayLine, Terms } from '../sim/types';
 import type { World } from '../sim/world';
 
 /** Caractère d'une IA, tiré avec la carte et montré au joueur. */
@@ -20,6 +20,19 @@ const TRAITS: Record<Temper, { mood: number; ally: number; truce: number; greed:
 };
 
 const PERIOD = sec(4);
+
+/** Réponse à une offre : oui, non et pourquoi, ou d'autres conditions. */
+interface Reply {
+  yes: boolean;
+  why: SayLine;
+  counter?: Terms;
+}
+
+const FREE: Terms = { steel: 0, oil: 0, against: -1 };
+const round = (v: number, step: number): number => Math.round(v / step) * step;
+
+/** Ce que l'IA laisse voir de son opinion. */
+export const moodOf = (opinion: number): Mood => (opinion < -35 ? 0 : opinion < -10 ? 1 : opinion < 18 ? 2 : opinion < 42 ? 3 : 4);
 
 /**
  * Diplomate d'une IA. Il ne se sert que de ce que tout le monde sait : les
@@ -40,10 +53,15 @@ export class Diplomat {
   private hurt: number[];
   private gifts: number[];
   private betrayals: number[];
+  private traded: number[];
   private heard: number[];
   /** Tic de réponse prévu à chaque offre reçue. */
   private answerAt: number[];
   private nextOffer: number[];
+  private nextCounter: number[];
+  private nextDeal: number[];
+  /** Camp qu'un partenaire nous a demandé d'attaquer. */
+  private pledge: { foe: PlayerId; until: number } | null = null;
   private nextGift = 0;
   private lastThink = -PERIOD;
 
@@ -60,6 +78,9 @@ export class Diplomat {
     this.hurt = zeros();
     this.gifts = zeros();
     this.betrayals = zeros();
+    this.traded = zeros();
+    this.nextCounter = zeros();
+    this.nextDeal = Array.from({ length: n }, () => sec(150) + this.rng.int(sec(90)));
     this.heard = zeros();
     this.answerAt = zeros();
     this.nextOffer = Array.from({ length: n }, () => sec(70) + this.rng.int(sec(60)));
@@ -69,14 +90,16 @@ export class Diplomat {
     this.listen(w, armyPop, out);
     if (this.help && this.help.until < w.tick) this.help = null;
     if (this.strike && this.strike.until < w.tick) this.strike = null;
+    if (this.pledge && this.pledge.until < w.tick) this.pledge = null;
     const slow = w.tick - this.lastThink >= PERIOD;
     if (slow) this.lastThink = w.tick;
     const pow = power(w);
     if (slow) this.feel(w, pow, out);
     this.chooseFoe(w, pow);
-    if (!w.config.diplomacy) return;
     this.answer(w, pow, out);
-    if (slow) this.initiate(w, pow, out);
+    if (!slow) return;
+    this.barter(w, out);
+    if (w.config.diplomacy) this.initiate(w, pow, out);
   }
 
   private others(w: World): PlayerId[] {
@@ -101,10 +124,12 @@ export class Diplomat {
       if (w.tick - s.tick > sec(10)) continue;
       const p = w.players[this.me];
       let line: SayLine;
-      if (s.kind === 'steel') {
-        if (p.steel >= 150 && w.tick >= this.nextGift) {
+      if (s.kind === 'steel' || s.kind === 'oil') {
+        const have = s.kind === 'steel' ? p.steel : p.oil;
+        if (have >= 150 && w.tick >= this.nextGift) {
           this.nextGift = w.tick + sec(60);
-          out.push({ t: 'gift', to: a, steel: Math.min(200, Math.floor(p.steel * 0.5)), oil: 0 });
+          const n = Math.min(s.kind === 'steel' ? 200 : 100, Math.floor(have * 0.5));
+          out.push({ t: 'gift', to: a, steel: s.kind === 'steel' ? n : 0, oil: s.kind === 'oil' ? n : 0 });
           line = 'sent';
         } else {
           line = 'poor';
@@ -138,6 +163,10 @@ export class Diplomat {
         o += Math.min(28, (gift / 14) * TRAITS[this.temper].greed);
         if (gift >= 40) out.push({ t: 'say', to: b, line: 'thanks' });
       }
+      // Commercer ensemble rapproche, lentement.
+      const trade = d.trade[b][this.me] - this.traded[b];
+      this.traded[b] = d.trade[b][this.me];
+      if (trade > 0) o += Math.min(5, trade / 60);
       const treason = d.betrayals[b] - this.betrayals[b];
       this.betrayals[b] = d.betrayals[b];
       if (treason > 0) o -= (d.warAt[this.me][b] > 0 ? 55 : 22) * treason;
@@ -146,6 +175,8 @@ export class Diplomat {
       if (w.isAlly(this.me, b) && o < 60) o += 0.8;
       o += (this.base[b] - o) * 0.012;
       this.opinion[b] = Math.max(-100, Math.min(100, o));
+      const mood = moodOf(this.opinion[b]);
+      if (mood !== d.moods[this.me][b]) out.push({ t: 'mood', to: b, value: mood });
     }
   }
 
@@ -160,6 +191,7 @@ export class Diplomat {
       let v = (dist / w.map.size) * 45 + (pow[e] / Math.max(1, mean)) * 14 + this.opinion[e] * 0.5;
       if (allies.some((a) => w.isEnemy(a, e))) v -= 20;
       if (e === this.foe) v -= 14;
+      if (e === this.pledge?.foe) v -= 45;
       return v;
     };
     let best: PlayerId | null = null;
@@ -227,22 +259,127 @@ export class Diplomat {
       }
       if (w.tick < this.answerAt[b]) continue;
       this.answerAt[b] = 0;
-      const { score, why } = this.wants(w, pow, b, offer.kind);
-      if (score >= 0) {
-        out.push({ t: 'diplo', to: b, act: offer.kind });
+      const t = termsOf(offer);
+      const read = { steel: t.steel, oil: t.oil, against: t.against };
+      const p = w.players[this.me];
+      const poor = p.steel < -t.steel || p.oil < -t.oil;
+      const reply = poor ? this.haggle(w, pow, b, offer.kind, t) : this.consider(w, pow, b, offer.kind, t);
+      if (reply.yes) {
+        out.push({ t: 'diplo', to: b, act: 'accept', ...read });
+        if (offer.kind === 'join') {
+          this.pledge = { foe: t.against, until: w.tick + sec(300) };
+          out.push({ t: 'say', to: b, line: 'joining' });
+        }
+      } else if (reply.counter && w.tick >= this.nextCounter[b]) {
+        this.nextCounter[b] = w.tick + sec(45);
+        out.push({ t: 'diplo', to: b, act: offer.kind, ...reply.counter });
       } else {
-        out.push({ t: 'diplo', to: b, act: 'refuse' }, { t: 'say', to: b, line: why });
-        this.opinion[b] -= 1.5;
+        out.push({ t: 'diplo', to: b, act: 'refuse' }, { t: 'say', to: b, line: reply.why });
+        if (offer.kind !== 'deal') this.opinion[b] -= 1.5;
       }
+    }
+  }
+
+  /** Valeur, en acier, de ce que cette IA reçoit (positif) ou cède. Ce qui lui manque vaut plus. */
+  private worth(w: World, steel: number, oil: number): number {
+    const p = w.players[this.me];
+    const s = p.steel < 150 ? 1.4 : p.steel < 500 ? 1 : p.steel < 1100 ? 0.75 : 0.5;
+    const o = Math.min(3, w.oilPrice) * (p.oil < 60 ? 1.5 : p.oil < 220 ? 1.05 : p.oil < 500 ? 0.7 : 0.4);
+    return steel * s + oil * o;
+  }
+
+  private consider(w: World, pow: number[], b: PlayerId, kind: OfferKind, t: Terms): Reply {
+    return kind === 'deal' ? this.judge(w, b, t) : kind === 'join' ? this.enlist(w, pow, b, t) : this.weigh(w, pow, b, kind, t);
+  }
+
+  /** Elle ne peut pas payer ce qu'on lui demande : elle propose ce qu'elle peut, si l'accord l'intéresse. */
+  private haggle(w: World, pow: number[], b: PlayerId, kind: OfferKind, t: Terms): Reply {
+    const p = w.players[this.me];
+    const no: Reply = { yes: false, why: 'poor' };
+    // Plus petite part de l'offre que les réserves permettent, en gardant de quoi vivre.
+    const k = Math.min(t.steel < 0 ? (p.steel * 0.7) / -t.steel : 1, t.oil < 0 ? (p.oil * 0.7) / -t.oil : 1);
+    if (k < 0.25) return no;
+    const part = (v: number): number => (v < 0 || kind === 'deal' ? Math.trunc((v * k) / 10) * 10 : v);
+    const less: Terms = { steel: part(t.steel), oil: part(t.oil), against: t.against };
+    if (less.steel === 0 && less.oil === 0) return no;
+    if (!this.consider(w, pow, b, kind, less).yes) return no;
+    return { ...no, counter: { ...less, steel: -less.steel, oil: -less.oil } };
+  }
+
+  /** Trêve ou alliance, avec un paiement éventuel. S'il s'en faut de peu, elle dit son prix. */
+  private weigh(w: World, pow: number[], b: PlayerId, kind: OfferKind, t: Terms): Reply {
+    const { score, why } = this.wants(w, pow, b, kind);
+    const { greed } = TRAITS[this.temper];
+    // Vu d'elle, ce que l'autre donne est reçu. Un paiement ne fait pas tout oublier.
+    const paid = Math.max(-60, Math.min(32, (this.worth(w, t.steel, t.oil) / 7.5) * greed));
+    const total = score + paid;
+    if (total >= 0) return { yes: true, why };
+    // Une alliance ne s'achète pas, une trêve oui.
+    const lack = -(score + 0.5);
+    if (kind === 'ally' || lack > 28 || lack <= 0) return { yes: false, why };
+    return { yes: false, why, counter: { ...FREE, steel: -Math.max(50, Math.ceil(((lack * 9) / greed) / 50) * 50) } };
+  }
+
+  /** Un échange : accepté s'il est à peu près juste, corrigé s'il l'est presque. */
+  private judge(w: World, b: PlayerId, t: Terms): Reply {
+    const got = this.worth(w, Math.max(0, t.steel), Math.max(0, t.oil));
+    const given = this.worth(w, Math.max(0, -t.steel), Math.max(0, -t.oil));
+    const o = this.opinion[b];
+    // Un ami obtient un meilleur prix, un marchand opportuniste garde sa marge.
+    const margin = (this.temper === 'shrewd' ? 1.12 : 1.02) - Math.max(-0.1, Math.min(0.22, o / 260));
+    const fair = given * margin;
+    if (got >= fair) return { yes: true, why: 'thanks' };
+    // Sans rien en échange, c'est un don : à un ami dans le besoin, et pas souvent.
+    if (got === 0) {
+      const p = w.players[this.me];
+      const ok = o >= 40 && w.tick >= this.nextGift && p.steel >= -t.steel * 2.5 && p.oil >= -t.oil * 2.5;
+      if (ok) this.nextGift = w.tick + sec(90);
+      return { yes: ok, why: 'poor' };
+    }
+    const k = fair / got;
+    if (k > 2.6) return { yes: false, why: 'unfair' };
+    const more = (v: number, step: number): number => (v > 0 ? Math.ceil((v * k) / step) * step : v);
+    // Contre-offre, de son point de vue à elle : les signes s'inversent.
+    return { yes: false, why: 'unfair', counter: { ...FREE, steel: -more(t.steel, 10), oil: -more(t.oil, 5) } };
+  }
+
+  /** Entrer en guerre contre un tiers à la demande de `b`. */
+  private enlist(w: World, pow: number[], b: PlayerId, t: Terms): Reply {
+    const foe = t.against;
+    if (w.isAlly(this.me, foe)) return { yes: false, why: 'friend' };
+    const already = w.isEnemy(this.me, foe);
+    let s = this.opinion[b] * 0.6 + Math.min(30, (this.worth(w, t.steel, t.oil) / 9) * TRAITS[this.temper].greed);
+    if (w.isAlly(this.me, b)) s += 10;
+    if (already) s += 14;
+    // Rompre une trêve engage sa parole : un camp loyal y rechigne.
+    else s -= (this.temper === 'loyal' ? 30 : this.temper === 'fierce' ? 6 : 16) + this.opinion[foe] * 0.5;
+    if (pow[foe] > pow[this.me] * 1.5) s -= 12;
+    if (this.pledge) s -= 10;
+    return { yes: s >= 0, why: already ? 'busy' : this.temper === 'loyal' ? 'sworn' : 'notNow' };
+  }
+
+  /** Propose à un partenaire ce qu'elle a en trop contre ce qui lui manque, au cours du marché et sans commission. */
+  private barter(w: World, out: Command[]): void {
+    const p = w.players[this.me];
+    const oily = p.oil > 330 && p.steel < 420;
+    const rich = p.steel > 750 && p.oil < 110 && w.maxAge > 1;
+    if (!oily && !rich) return;
+    for (const b of this.others(w)) {
+      if (w.tick < this.nextDeal[b] || !w.diplomacy.canDeal(this.me, b) || w.diplomacy.offers[this.me][b] || w.diplomacy.offers[b][this.me]) continue;
+      this.nextDeal[b] = w.tick + sec(170) + this.rng.int(sec(110));
+      const steel = Math.max(20, round(100 * Math.min(3, w.oilPrice), 10));
+      out.push({ t: 'diplo', to: b, act: 'deal', steel: oily ? -steel : steel, oil: oily ? 100 : -100 });
+      return;
     }
   }
 
   private initiate(w: World, pow: number[], out: Command[]): void {
     const enemies = this.enemies(w);
     const allies = this.allies(w);
-    const propose = (b: PlayerId, kind: OfferKind): void => {
+    const mine = w.players[this.me];
+    const propose = (b: PlayerId, kind: OfferKind, terms: Partial<Terms> = {}): void => {
       this.nextOffer[b] = w.tick + sec(100) + this.rng.int(sec(80));
-      out.push({ t: 'diplo', to: b, act: kind });
+      out.push({ t: 'diplo', to: b, act: kind, ...terms });
     };
     for (const b of this.others(w)) {
       if (w.tick < this.nextOffer[b] || w.diplomacy.offers[this.me][b] || w.diplomacy.offers[b][this.me]) continue;
@@ -250,7 +387,20 @@ export class Diplomat {
       // Se battre sur plusieurs fronts coûte cher : apaiser ceux qu'on ne vise pas.
       const pressed = pow[b] > pow[this.me] * 1.8 && this.hurt[b] > 400;
       if (!w.isEnemy(this.me, b) || !w.diplomacy.canTruce(this.me, b)) continue;
-      if ((b !== this.foe && enemies.length >= 2 && this.wants(w, pow, b, 'truce').score >= 6) || pressed) return propose(b, 'truce');
+      // Acculée, elle paie pour souffler.
+      if (pressed) return propose(b, 'truce', mine.steel >= 200 ? { steel: Math.min(250, round(mine.steel * 0.4, 50)) } : {});
+      const { score } = this.wants(w, pow, b, 'truce');
+      if (b !== this.foe && enemies.length >= 2 && score >= 6) return propose(b, 'truce');
+      // Plus forte, elle fait payer sa clémence.
+      if (this.temper !== 'loyal' && b !== this.foe && enemies.length >= 2 && score > -22 && pow[b] < pow[this.me] * 0.9 && this.rng.float() < 0.25) return propose(b, 'truce', { steel: this.temper === 'shrewd' ? -150 : -100 });
+    }
+    // Entraîner un partenaire contre l'adversaire du moment.
+    const { foe } = this;
+    if (foe !== null) {
+      for (const b of this.others(w)) {
+        if (w.tick < this.nextOffer[b] || !w.diplomacy.canJoin(this.me, b, foe) || w.relation(b, foe) !== 'neutral' || w.diplomacy.offers[this.me][b]) continue;
+        if (this.opinion[b] > 10 && this.rng.float() < 0.06) return propose(b, 'join', { against: foe, steel: mine.steel > 500 ? 100 : 0 });
+      }
     }
     // Rejoindre la guerre d'un allié contre quelqu'un avec qui l'on n'est qu'en trêve.
     if (this.temper !== 'shrewd') {

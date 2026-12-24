@@ -310,7 +310,10 @@ export class Input {
         // Deux touches rapides sur une unité : toutes celles du même modèle à l'écran.
         const hit = this.game.hitAt(e.clientX, e.clientY);
         if (this.isDouble(hit, e) && isUnit(hit!) && hit.owner === this.game.ownerId) this.game.selectSameKind(hit.kind, false);
-        else this.game.tap(e.clientX, e.clientY);
+        else {
+          if (!hit) this.game.signpost(e.clientX, e.clientY);
+          this.game.tap(e.clientX, e.clientY);
+        }
       }
       return;
     }
@@ -335,7 +338,10 @@ export class Input {
     }
     const hit = this.game.hitAt(e.clientX, e.clientY);
     if (this.isDouble(hit, e) && isUnit(hit!)) this.game.selectSameKind(hit.kind, e.shiftKey);
-    else this.game.selectHit(hit, e.shiftKey);
+    else {
+      if (!hit) this.game.signpost(e.clientX, e.clientY);
+      this.game.selectHit(hit, e.shiftKey);
+    }
   }
 
   /** Deux clics au même endroit sur le même modèle : dans un groupe serré, ce n'est pas toujours la même unité. */

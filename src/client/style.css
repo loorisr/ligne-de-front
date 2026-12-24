@@ -411,6 +411,13 @@ input:focus-visible {
   background: inherit;
   font: 700 15px/1.25 var(--head);
 }
+.cmd em.gain {
+  color: #2f6a3a;
+}
+/* Le contenu change avec les prix : le doigt vise toujours le bouton. */
+.cmd > * {
+  pointer-events: none;
+}
 .cmd u {
   position: absolute;
   right: 0;
@@ -701,6 +708,43 @@ input:focus-visible {
 }
 .acts + .acts {
   margin-top: 4px;
+}
+.acts .on {
+  background: var(--ink);
+}
+.table {
+  margin-top: 8px;
+  padding: 8px 9px 9px;
+  background: #fff9e6;
+}
+.term {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+.term span {
+  flex: 1;
+  text-align: center;
+  font-size: 15px;
+}
+.term button {
+  flex: none;
+  width: 88px;
+  min-height: 30px;
+  background: var(--paper-dim);
+  font: 600 16px/1.1 var(--head);
+}
+#diplo .hint {
+  margin: 2px 0 0;
+  font-size: 13px;
+}
+.hint button {
+  text-decoration: underline;
+  font: 600 15px/1.2 var(--head);
+}
+#diplo .shame {
+  color: var(--red);
 }
 .offer {
   margin-top: 8px;
@@ -1169,8 +1213,24 @@ input:focus-visible {
     top: 96px;
     width: calc(100% - 16px);
   }
-  .acts button {
+  .acts button,
+  .term button {
     min-height: 44px;
+  }
+  .hint button {
+    padding: 8px 6px;
+  }
+  .term button {
+    width: 72px;
+  }
+  /* Les messages laissent voir les boutons d'une offre, et passent sous le panneau ouvert. */
+  #dispatch:not([hidden]) ~ #toasts {
+    top: 236px;
+  }
+  #diplo:not([hidden]) ~ #toasts {
+    top: auto;
+    bottom: 262px;
+    z-index: 3;
   }
   #mute,
   #advice {

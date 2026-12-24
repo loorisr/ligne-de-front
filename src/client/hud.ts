@@ -12,6 +12,7 @@ import {
   SATS,
   TECHS,
   TPS,
+  TRADER_MAX,
   UNITS,
   type AgeId,
   type BuildingKind,
@@ -37,6 +38,8 @@ export interface CommandButton {
   active?: boolean;
   /** Secondes de recharge restantes, affichées sur le bouton. */
   wait?: number;
+  /** Gain annoncé à la place du coût. */
+  gain?: string;
   /** Niveau visé par une étude, affiché en coin. */
   level?: number;
   /** Plus rien à étudier. */
@@ -82,6 +85,10 @@ export const ICONS = {
   fiber: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6" fill="#5f7a8e"/><circle cx="8" cy="12" r="2.2" fill="#efe3c4"/><path d="M8 6h6c6 0 1 9 8 9" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
   radio: '<svg viewBox="0 0 24 24"><path d="M12 11l4 10H8z" fill="#3f5563"/><circle cx="12" cy="9" r="2" fill="#b22d25"/><path d="M7.5 13a6 6 0 010-8M16.5 13a6 6 0 000-8M4.5 15.5a10 10 0 010-13M19.5 15.5a10 10 0 000-13" stroke="#1b2128" stroke-width="1.7" fill="none"/></svg>',
   fuel: '<svg viewBox="0 0 24 24"><path d="M4 3h9v18H4z" fill="#b22d25"/><path d="M6 5h5v5H6z" fill="#efe3c4"/><path d="M3 21h11v1.500H3z" fill="#1b2128"/><path d="M13 12h2.500v5.500a1.6 1.6 0 003.2 0V9L16 6" stroke="#1b2128" stroke-width="1.7" fill="none"/><path d="M8.5 13c1.3 1.9 2 2.8 2 3.900a2 2 0 01-4 0c0-1.1.7-2 2-3.900z" fill="#f0c65a"/></svg>',
+  oilOut: '<svg viewBox="0 0 24 24"><path d="M3 5h9v15H3z" fill="#2f5d73"/><path d="M2 8h11v2H2zM2 15h11v2H2z" fill="#1b2128"/><path d="M14 12.500h8M18.500 8.500l4 4-4 4" stroke="#3f8a4c" stroke-width="2.800" fill="none"/></svg>',
+  oilIn: '<svg viewBox="0 0 24 24"><path d="M12 5h9v15h-9z" fill="#2f5d73"/><path d="M11 8h11v2H11zM11 15h11v2H11z" fill="#1b2128"/><path d="M0.500 12.500h8M5 8.500l4 4-4 4" stroke="#b22d25" stroke-width="2.800" fill="none"/></svg>',
+  recruit: '<svg viewBox="0 0 24 24"><circle cx="9" cy="7" r="4" fill="#d8a57f"/><path d="M4.500 6c.5-3.500 2.500-4.500 4.500-4.500s4 1 4.500 4.500z" fill="#5f7a8e"/><path d="M1.500 22c0-6 3-9 7.500-9s7.500 3 7.500 9z" fill="#3f5563"/><path d="M19 6v8M15 10h8" stroke="#3f8a4c" stroke-width="2.800"/></svg>',
+  route: '<svg viewBox="0 0 24 24"><path d="M5 20C5 12 19 15 19 6" stroke="#1b2128" stroke-width="2.200" stroke-dasharray="3.500 2.200" fill="none"/><circle cx="5" cy="20" r="3" fill="#3f8a4c"/><path d="M19 0c-2.800 0-4.500 2-4.500 4.500C14.500 7.500 19 11 19 11s4.500-3.500 4.500-6.500C23.500 2 21.800 0 19 0z" fill="#b22d25"/><circle cx="19" cy="4.300" r="1.700" fill="#efe3c4"/></svg>',
   tanker: '<svg viewBox="0 0 24 24"><rect x="1" y="6" width="14" height="8.5" rx="3.5" fill="#efe3c4" stroke="#3f5563" stroke-width="1.6"/><path d="M16 8h3.500l3 3.500v4H16z" fill="#3f5563"/><path d="M1 15.500h21.500v2H1z" fill="#3f5563"/><circle cx="5" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="10" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="19" cy="18.5" r="2.3" fill="#1b2128"/><path d="M8 7.500c1.2 1.7 1.8 2.5 1.8 3.500a1.8 1.8 0 01-3.6 0c0-1 .6-1.8 1.8-3.500z" fill="#b22d25"/></svg>',
   infiltrate: '<svg viewBox="0 0 24 24"><path d="M12 3h9v18h-9z" fill="#5f7a8e"/><path d="M14 5h5v14h-5z" fill="#1b2128"/><path d="M2 14h9M7.500 9.500L12 14l-4.500 4.500" stroke="#b22d25" stroke-width="2.6" fill="none"/></svg>',
   board: '<svg viewBox="0 0 24 24"><path d="M1 13h15l4 4v3H1z" fill="#5f7a8e"/><circle cx="5" cy="20.5" r="2.2" fill="#1b2128"/><circle cx="11" cy="20.5" r="2.2" fill="#1b2128"/><circle cx="17" cy="20.5" r="2.2" fill="#1b2128"/><path d="M8.5 1.500v8M4.500 6l4 4 4-4" stroke="#3f8a4c" stroke-width="2.6" fill="none"/><circle cx="17.5" cy="4" r="2.300" fill="#b22d25"/><path d="M14 12c0-3 1.500-5 3.500-5s3.500 2 3.500 5z" fill="#b22d25"/></svg>',
@@ -135,6 +142,7 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: 'Forme au moins 6 combattants à la caserne.', done: (h) => h.army >= 6 },
   { text: 'Creuse une tranchée entre ta base et le centre de la carte et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
+  { text: "Construis un marché et forme un camion marchand : il part seul charger au poste frontière et rapporte de l'acier. La pastille verte et blanche de la mini-carte t'indique où.", done: (h) => h.traders >= 1 },
   { text: "Étudie une amélioration : les boutons marqués I au quartier général, à la caserne et à l'arsenal.", done: (h) => h.techs >= 1 },
   { text: advance(2), done: (h) => h.age >= 2, skip: (h) => h.last < 2 },
   { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.last < 2 },
@@ -174,6 +182,8 @@ export interface Progress {
   pilots: number;
   jammer: boolean;
   trucks: number;
+  /** Camions marchands. */
+  traders: number;
   powerplant: boolean;
   refinery: boolean;
   /** Niveaux d'amélioration étudiés, et espion déjà entré quelque part. */
@@ -221,6 +231,8 @@ export class Hud {
   electric = false;
   /** Camp du joueur, -1 pour un spectateur. */
   viewer = -1;
+  /** Cours du pétrole et camions marchands du joueur. */
+  private trade = { price: 0, trucks: 0 };
   /** Améliorations du joueur. */
   tech: TechLevels = {};
   private commandKey = '';
@@ -300,6 +312,7 @@ export class Hud {
 
   stocks(me: MyState): void {
     this.tech = me.tech;
+    this.trade = { price: me.oilPrice, trucks: me.traders };
     $('steel').textContent = this.free ? '∞' : String(me.steel);
     $('oil').textContent = this.free ? '∞' : String(me.oil);
     $('men').textContent = this.free ? '∞' : `${me.men}/${MEN_CAP}`;
@@ -374,7 +387,7 @@ export class Hud {
   commands(list: CommandButton[], me: MyState | null): void {
     const short = (c?: Cost): boolean => !!c && !!me && !this.free && (me.steel < c.steel || me.oil < c.oil || me.men < c.men);
     const key = list
-      .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${b.wait ?? 0}${b.alarm ? 1 : 0}${b.level ?? ''}${b.done ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
+      .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${b.wait ?? 0}${b.alarm ? 1 : 0}${b.level ?? ''}${b.gain ?? ''}${b.cost?.steel ?? ''}${b.done ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
       .join('|');
     this.buttons = GRID.map((_, i) => list.find((b) => b.slot === i) ?? null);
     if (key === this.commandKey) return;
@@ -395,7 +408,7 @@ export class Hud {
         (b.image ? `<img src="${b.image}" alt="">` : (b.icon ?? '')) +
         `<kbd>${esc(keyLabel(GRID[i]))}</kbd>` +
         (b.level ? `<u>${'I'.repeat(b.level)}</u>` : b.done ? '<u>✓</u>' : '') +
-        (b.wait ? `<em>${b.wait} s</em>` : b.cost ? `<em>${b.cost.steel || b.cost.oil}</em>` : '');
+        (b.wait ? `<em>${b.wait} s</em>` : b.gain ? `<em class="gain">${esc(b.gain)}</em>` : b.cost ? `<em>${b.cost.steel || b.cost.oil}</em>` : '');
     });
     this.showTip();
   }
@@ -538,7 +551,7 @@ export class Hud {
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${sky}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
+      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${b.kind === 'market' && sel.mine && !site ? `<span>Camions <b>${this.trade.trucks}/${TRADER_MAX}</b></span><span>Cours <b>100 pétrole = ${Math.round(this.trade.price * 100)} acier</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
     );
   }
 

@@ -1,7 +1,7 @@
 /** Tous les sons sont synthétisés : aucun fichier à charger. */
-type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'salvo' | 'cruise' | 'rotor' | 'scan' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'win' | 'lose';
+type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'salvo' | 'cruise' | 'rotor' | 'scan' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'coins' | 'win' | 'lose';
 
-const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, salvo: 0.06, rotor: 0.2, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
+const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, salvo: 0.06, rotor: 0.2, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, coins: 0.6, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -176,6 +176,9 @@ export class Audio {
       case 'ready':
         this.tone(520, 520, 0.09, 0.14, 'triangle');
         this.tone(700, 700, 0.12, 0.14, 'triangle', 0.09);
+        break;
+      case 'coins':
+        [1560, 2090, 1870].forEach((f, i) => this.tone(f * r, f * r, 0.12, 0.05 * vol, 'triangle', i * 0.055, pan));
         break;
       case 'alert':
         for (let i = 0; i < 3; i++) this.tone(466, 440, 0.14, 0.2, 'sawtooth', i * 0.18);

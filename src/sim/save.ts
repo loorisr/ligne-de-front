@@ -28,6 +28,9 @@ export interface WorldSave {
   steel: number[];
   shells: Shell[];
   scans: Scan[];
+  /** Prix du marché. Absents des anciennes sauvegardes. */
+  oilPrice?: number;
+  menPrice?: number;
   harvesters: [EntityId, number][];
   brains: Fields[];
 }
@@ -135,6 +138,8 @@ export function saveWorld(w: World): WorldSave {
     steel: w.map.steel.map((n) => n.amount),
     shells: w.shells.map((s) => ({ ...s })),
     scans: w.scans.map((s) => ({ ...s })),
+    oilPrice: w.oilPrice,
+    menPrice: w.menPrice,
     harvesters: [...w.harvesters].filter(([, n]) => n > 0),
     brains: w.brains.map((b) => packFields(b, ['level'])),
   };
@@ -173,6 +178,8 @@ export function loadWorld(s: WorldSave): World {
   }
   w.shells = s.shells.map((x) => ({ ...x }));
   w.scans = s.scans.map((x) => ({ ...x }));
+  if (s.oilPrice !== undefined) w.oilPrice = s.oilPrice;
+  if (s.menPrice !== undefined) w.menPrice = s.menPrice;
   for (const [id, n] of s.harvesters) w.harvesters.set(id, n);
   w.config.players.forEach((p, id) => {
     if (p.ai) w.brains.push(new AiBrain(id, p.ai, w.config));

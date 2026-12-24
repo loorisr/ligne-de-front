@@ -31,10 +31,19 @@ export interface GameConfig {
   stress?: number;
 }
 
-export type OfferKind = 'truce' | 'ally';
-/** Proposer ou accepter (truce, ally), refuser, retirer son offre, rompre un accord (war). */
-export type DiploAct = OfferKind | 'war' | 'refuse' | 'withdraw';
-export type SignalKind = 'help' | 'attack' | 'steel';
+/** Trêve, alliance, échange de réserves, ou entrée en guerre contre un tiers. */
+export type OfferKind = 'truce' | 'ally' | 'deal' | 'join';
+/** Contrepartie d'une offre, vue par celui qui la fait : positive, il donne ; négative, il demande. `against` : camp à attaquer, -1 sinon. */
+export interface Terms {
+  steel: number;
+  oil: number;
+  against: PlayerId;
+}
+/** Proposer, accepter, refuser, retirer son offre, rompre un accord (war). */
+export type DiploAct = OfferKind | 'accept' | 'war' | 'refuse' | 'withdraw';
+/** Ce qu'un camp pense d'un autre, de 0 (hostile) à 4 (amical). */
+export type Mood = 0 | 1 | 2 | 3 | 4;
+export type SignalKind = 'help' | 'attack' | 'steel' | 'oil';
 /** Phrases toutes faites, traduites par l'affichage. */
 export type SayLine =
   | 'thanks'
@@ -47,7 +56,14 @@ export type SayLine =
   | 'busy'
   | 'marching'
   | 'poor'
-  | 'sent';
+  | 'sent'
+  /** Échange trop désavantageux, promesse d'attaquer, parole donnée à la cible. */
+  | 'unfair'
+  | 'joining'
+  | 'sworn';
+
+/** Ce qu'on demande au marché. */
+export type Good = 'steel' | 'oil' | 'men';
 
 /** Ce qu'un espion peut faire dans un bâtiment. */
 export type MissionAct = 'sabotage' | 'steal' | 'leave';
@@ -96,7 +112,14 @@ export type Command =
   | { t: 'orbit'; building: EntityId; sat: SatKind }
   /** Une rampe de missiles abat un satellite de ce camp. */
   | { t: 'asat'; building: EntityId; to: PlayerId }
-  | { t: 'diplo'; to: PlayerId; act: DiploAct }
+  /** Au marché : contre de l'acier, un lot de pétrole ou des volontaires ; contre du pétrole, de l'acier. */
+  | { t: 'exchange'; building: EntityId; want: Good }
+  /** Camions marchands : vers le marché d'un partenaire, ou un poste frontière. */
+  | { t: 'trade'; units: EntityId[]; market?: EntityId; post?: number; queue?: boolean }
+  /** Pour accepter, les contreparties répètent celles de l'offre lue : elle a pu changer entre-temps. */
+  | { t: 'diplo'; to: PlayerId; act: DiploAct; steel?: number; oil?: number; against?: PlayerId }
+  /** Une IA fait savoir ce qu'elle pense d'un camp. */
+  | { t: 'mood'; to: PlayerId; value: Mood }
   | { t: 'gift'; to: PlayerId; steel: number; oil: number }
   | { t: 'signal'; kind: SignalKind; x: number; y: number }
   | { t: 'say'; to: PlayerId; line: SayLine }
@@ -131,6 +154,8 @@ export type NoticeCode =
   | 'built'
   | 'nodeEmpty'
   | 'spyLimit'
+  | 'traderLimit'
+  | 'menFull'
   /** Un de nos espions est démasqué, un espion ennemi est repéré. */
   | 'spySeen'
   | 'spyFound'
@@ -185,8 +210,14 @@ export type SimEvent =
   /** Un espion vient d'agir. */
   | { t: 'spy'; act: 'sabotage' | 'steal'; by: PlayerId; to: PlayerId; kind: BuildingKind; x: number; y: number; loot: Loot }
   | { t: 'notice'; code: NoticeCode; player: PlayerId; x?: number; y?: number; kind?: BuildingKind }
-  | { t: 'offer'; from: PlayerId; to: PlayerId; kind: OfferKind }
-  | { t: 'refused'; from: PlayerId; to: PlayerId; kind: OfferKind }
+  /** `counter` : réponse à une offre, avec d'autres conditions. */
+  | ({ t: 'offer'; from: PlayerId; to: PlayerId; kind: OfferKind; counter: boolean } & Terms)
+  | ({ t: 'refused'; from: PlayerId; to: PlayerId; kind: OfferKind } & Terms)
+  /** Offre acceptée par `to`, avec ses contreparties. Trêve et alliance donnent aussi l'événement « relation ». */
+  | ({ t: 'sealed'; from: PlayerId; to: PlayerId; kind: OfferKind } & Terms)
+  /** Un camion marchand livre à son marché ; un camion détruit laisse un butin. */
+  | { t: 'trade'; owner: PlayerId; steel: number; x: number; y: number }
+  | { t: 'plunder'; by: PlayerId; to: PlayerId; steel: number; x: number; y: number }
   | { t: 'breach'; from: PlayerId; to: PlayerId; was: Relation }
   | { t: 'relation'; a: PlayerId; b: PlayerId; now: Relation }
   | { t: 'gift'; from: PlayerId; to: PlayerId; steel: number; oil: number }

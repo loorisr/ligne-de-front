@@ -10,6 +10,7 @@ import {
 import { FOREST, MUD, RUIN, WATER, type GameMap } from '../sim/map';
 import { InstancedModel } from './instanced';
 import { flatMaterial, terrainMaterial } from './materials';
+import { borderPostGeometry } from './commerce';
 import { oilGeometry, ruinGeometry, steelNodeGeometry, treeGeometry, type TreeKind } from './models';
 import { col } from './palette';
 
@@ -39,6 +40,7 @@ export class Terrain {
   private readonly ruins: InstancedModel[];
   private readonly nodes: InstancedModel;
   private readonly oil: InstancedModel;
+  private readonly posts: InstancedModel;
   private readonly deadOnly: Uint8Array;
   private shownKey = -1;
   readonly amounts = new Map<number, number>();
@@ -64,6 +66,7 @@ export class Terrain {
     this.ruins = [0, 1, 2].map((v) => new InstancedModel(this.group, ruinGeometry(v), model, 64));
     this.nodes = new InstancedModel(this.group, steelNodeGeometry(), model, 64);
     this.oil = new InstancedModel(this.group, oilGeometry(), model, 16, false, true);
+    this.posts = new InstancedModel(this.group, borderPostGeometry(), model, 8);
     for (const n of map.steel) {
       this.amounts.set(n.id, n.amount);
       this.initial.set(n.id, n.amount);
@@ -261,7 +264,7 @@ export class Terrain {
     const { map, seed } = this;
     const S = map.size;
     const shown = (i: number): boolean => explored === null || explored[i] > 0;
-    const models = [this.trees.pine, this.trees.oak, this.trees.dead, ...this.ruins, this.nodes, this.oil];
+    const models = [this.trees.pine, this.trees.oak, this.trees.dead, ...this.ruins, this.nodes, this.oil, this.posts];
     for (const m of models) m.begin();
     for (let y = 0; y < S; y++) {
       for (let x = 0; x < S; x++) {
@@ -301,6 +304,14 @@ export class Terrain {
     for (const o of map.oil) {
       if (!shown(map.idx(o.x, o.y))) continue;
       this.oil.push(o.x + 1, this.heightAt(o.x + 1, o.y + 1), o.y + 1, 1, 0, 1, 1, 1, 1, 1, 1, 1);
+    }
+    for (const p of map.posts) {
+      if (!shown(map.idx(p.x, p.y))) continue;
+      // La barrière s'ouvre vers le milieu de la carte.
+      const dx = map.size / 2 - p.x;
+      const dy = map.size / 2 - p.y;
+      const d = Math.hypot(dx, dy) || 1;
+      this.posts.push(p.x + 0.5, this.heightAt(p.x + 0.5, p.y + 0.5), p.y + 0.5, dx / d, dy / d, 1, 1, 1, 1, 1, 1, 1);
     }
     for (const m of models) m.end();
   }

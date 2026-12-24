@@ -2,6 +2,7 @@ import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, UNITS, type BuildingKind, t
 import { distToEntity, distToRect, rangeOf, type Building, type Entity, type Unit } from './entities';
 import { inTrench, resetPath, steer } from './movement';
 import type { EntityId, PlayerId } from './types';
+import { plunder } from './trade';
 import { burst, exposed } from './decoy';
 import { navSpread } from './orbit';
 import { armorFactor, damageFactor, spreadFactor } from './tech';
@@ -162,6 +163,7 @@ export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by:
   if (u.hp > 0 || by === u.owner) return;
   if (u.def.mask) burst(w, u, by);
   else w.players[by].stats.kills++;
+  if (u.def.trader) plunder(w, u, by);
 }
 
 /** Protection active : le blindé visé détruit la roquette ou le missile avant l'impact. */

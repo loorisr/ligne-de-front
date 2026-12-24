@@ -484,7 +484,7 @@ export class Screens {
       ['Flèches, molette', "Bouger et zoomer. Le bord de l'écran et le clic molette déplacent aussi la vue."],
       ['Ctrl + 1 à 9', 'Enregistrer un groupe (ou Alt + chiffre). Le chiffre seul le rappelle, deux fois pour centrer la vue.'],
       ['Tab, G, B, H', "Sapeur inactif suivant, toute l'armée, toute l'aviation, quartier général."],
-      ['N', 'À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.'],
+      ['N', 'À trois camps ou plus : trêves, alliances, échanges, tributs et signaux aux alliés.'],
       ['Suppr', 'Supprimer les unités choisies ou démolir un bâtiment. Une seconde pression confirme.'],
       ['Espace', 'Aller à la dernière alerte.'],
       ['Échap, I', 'Annuler ou mettre en pause, afficher les performances.'],
@@ -494,7 +494,7 @@ export class Screens {
       ['Glisser, pincer', 'Déplacer la vue, zoomer.'],
       ['Fermer', "Vide la sélection. Les boutons du bas donnent alors l'armée, l'aviation et le quartier général."],
       ['Supprimer', 'Retire les unités choisies. Un second toucher confirme.'],
-      ['Diplomatie', 'À trois camps ou plus : trêves, alliances, dons et signaux aux alliés.'],
+      ['Diplomatie', 'À trois camps ou plus : trêves, alliances, échanges, tributs et signaux aux alliés.'],
     ];
     const rules: [string, string][] = [
       ['Sauvegarde', `Menu, puis Sauvegarder${TOUCH ? '' : ' (ou Ctrl + S)'}. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.`],
@@ -504,6 +504,9 @@ export class Screens {
       ['Camions-citernes', "Sans ordre, ils servent seuls les véhicules à court et rentrent se remplir. Garde-les derrière le front : ils explosent."],
       ['Courant', "Éclair en haut : demandé / produit. S'il en manque, les derniers bâtiments construits s'éteignent. S'il en reste, l'arsenal va plus vite."],
       ['Améliorations', "Boutons marqués I, II ou III au quartier général, à la caserne et à l'arsenal. Elles valent pour toute l'armée, présente et à venir."],
+      ['Marché', "Vends ou achète du pétrole et engage des volontaires. Le cours est le même pour tous les camps : chaque vente le fait baisser, chaque achat le fait monter, puis il revient lentement à la normale."],
+      ['Camions marchands', `Dix au plus. Ils partent seuls charger chez un partenaire, sinon au poste frontière le plus proche. ${TOUCH ? 'Touche' : 'Clic droit sur'} un marché en paix avec toi ou un poste frontière pour choisir la route : plus elle est longue, plus elle rapporte, et un marché partenaire paie un tiers de plus. L'ennemi qui en détruit un empoche une part du chargement : escorte-les, et coupe ses routes.`],
+      ['Négociation', "À trois camps ou plus. « Négocier » ajoute de l'acier ou du pétrole, donné ou demandé, à une trêve, une alliance, un échange ou un appel à la guerre contre un autre camp. L'ordinateur peut répondre par une autre offre. Rompre un accord se sait, et se paie."],
       ['Espion', `Formé à la caserne, deux au plus. ${TOUCH ? 'Touche' : 'Clic droit sur'} un bâtiment ennemi pour y entrer : tu vois ce qui s'y prépare, puis tu peux saboter ou voler. Évite les sapeurs, les tireurs d'élite, les autres espions et les abords du quartier général.`],
       ['Transport de troupes', `Semi-chenillé, blindés légers et hélicoptère de transport emmènent quatre à huit soldats à pied. ${TOUCH ? 'Choisis les soldats, « Embarquer », puis touche le véhicule.' : 'Choisis les soldats, puis clic droit sur le véhicule.'} Ils descendent seuls au contact pendant une marche d'attaque, ou là où tu les déposes.`],
       ['Bâtiment saboté', "Flamme orange : tout y est à l'arrêt. Un sapeur le remet en marche plus vite."],

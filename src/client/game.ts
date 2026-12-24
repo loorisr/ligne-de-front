@@ -1,8 +1,9 @@
-import { AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, HACK_TICKS, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, SPY_MAX, TECHS, techsAt, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
+import { AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, HACK_TICKS, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, MEN_LOT, OIL_LOT, SPY_MAX, TECHS, techsAt, TPS, TRADER_MAX, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
 import { F_FIBER, F_FLYING, F_INSIDE, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type Snapshot } from '../sim/snapshot';
 import { passPath, passWidth } from '../sim/orbit';
 import { nextLevel } from '../sim/tech';
-import type { Command, GameConfig, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
+import { purchase, sale, wages } from '../sim/trade';
+import type { Command, GameConfig, Good, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
 import type { SaveFile } from './saves';
 import { startGame, type GameHost } from '../host/host';
@@ -34,7 +35,7 @@ const BUILD_SLOTS: BuildingKind[] = [
   'trench', 'wire', 'pillbox', 'flaktower',
 ];
 /** Pages suivantes, dès que la partie dépasse la Grande Guerre. */
-const POWER_SLOTS: BuildingKind[] = ['powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter'];
+const POWER_SLOTS: BuildingKind[] = ['market', 'powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter'];
 const GUARD_SLOTS: BuildingKind[] = ['flaktower', 'sam', 'mines', 'dummysam', 'jamtower'];
 /** Ce que chaque âge apporte : chantiers annoncés à l'arrivée, puis résumé du bouton. */
 const AGE_NEWS: Record<number, string> = {
@@ -97,6 +98,8 @@ const NOTICES: Record<NoticeCode, string> = {
   noLanding: 'Pas de place pour descendre ici',
   hacked: 'Cyberattaque : le courant est coupé dans notre base',
   noSat: "Aucun satellite en service à abattre",
+  menFull: "Assez d'hommes mobilisables pour l'instant",
+  traderLimit: `${TRADER_MAX} camions marchands au maximum`,
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -136,6 +139,8 @@ export class Game {
   private aboard = new Map<number, number>();
   /** Des soldats ont déjà embarqué pendant cette partie. */
   private rode = false;
+  /** Un premier chargement est déjà rentré. */
+  private traded = false;
   private tick = 0;
   /** Dernière annonce d'un passage de satellite ennemi. */
   private skyWarned = -9999;
@@ -222,6 +227,7 @@ export class Game {
     this.intel = [];
     this.infiltrated = false;
     this.rode = false;
+    this.traded = from !== undefined;
     this.cargo.clear();
     this.aboard.clear();
     this.view.cargo.clear();
@@ -364,7 +370,7 @@ export class Game {
     this.stow(s.cargo);
     if (this.kind === 'demo') return;
     if (s.diplo && this.viewer >= 0) this.view.relations = s.diplo.relations[this.viewer];
-    this.diplo.update(s.diplo, s.tick);
+    this.diplo.update(s.diplo, s.tick, this.me?.oilPrice);
     for (const e of s.events) {
       this.report(e, s.events);
       switch (e.t) {
@@ -403,6 +409,12 @@ export class Game {
           this.audio.play('ready');
           break;
         }
+        case 'trade':
+          this.delivered(e);
+          break;
+        case 'plunder':
+          this.plundered(e);
+          break;
         case 'spy':
           this.spied(e);
           break;
@@ -434,6 +446,28 @@ export class Game {
       this.active = false;
       this.audio.play('lose');
       this.finish({ won: false, early: true, winner: '', tick: s.tick }, s.stats);
+    }
+  }
+
+  /** Un camion marchand décharge à notre marché. */
+  private delivered(e: Extract<SimEvent, { t: 'trade' }>): void {
+    if (e.owner !== this.viewer) return;
+    this.sound('coins', e.x, e.y);
+    if (this.traded) return;
+    this.traded = true;
+    this.hud.toast(`Premier chargement rentré : ${e.steel} acier. Une route plus longue rapporte davantage`, false, 6000);
+  }
+
+  /** Un camion marchand détruit laisse une part de sa marchandise au vainqueur. */
+  private plundered(e: Extract<SimEvent, { t: 'plunder' }>): void {
+    if (e.by === this.viewer) {
+      this.hud.toast(`Camion marchand ennemi détruit : ${e.steel} acier saisis`);
+      this.audio.play('coins');
+    } else if (e.to === this.viewer) {
+      this.hud.toast(`${this.foe(e.by)} a pillé un de nos camions marchands`, true);
+      this.lastAlert = { x: e.x, y: e.y, tick: this.tick };
+      this.minimap.alert(e.x, e.y);
+      this.audio.play('alert');
     }
   }
 
@@ -570,7 +604,8 @@ export class Game {
     if (this.kind === 'stress') return;
     const n = this.diplo.news(e, all);
     if (n) {
-      this.hud.toast(n.text, n.bad, 6000);
+      // Une offre a déjà son encadré, ou sa place dans le panneau.
+      if (e.t !== 'offer') this.hud.toast(n.text, n.bad, 6000);
       this.audio.play(n.sound);
     }
     if (e.t === 'signal' && e.kind !== 'steel') {
@@ -722,6 +757,8 @@ export class Game {
     if (found.some((u) => !UNITS[u.kind].flight)) found = found.filter((u) => !UNITS[u.kind].flight);
     // Un espion ne part pas à l'assaut avec les autres.
     if (found.some((u) => u.kind !== 'spy')) found = found.filter((u) => u.kind !== 'spy');
+    // Un camion marchand garde sa route.
+    if (found.some((u) => !UNITS[u.kind].trader)) found = found.filter((u) => !UNITS[u.kind].trader);
     // Un leurre reste où on l'a posé.
     if (found.some((u) => !UNITS[u.kind].mask)) found = found.filter((u) => !UNITS[u.kind].mask);
     const ids = found.map((u) => u.id);
@@ -738,7 +775,7 @@ export class Game {
   }
 
   selectArmy(): void {
-    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].mask && !UNITS[u.kind].flight).map((u) => u.id));
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].mask && !UNITS[u.kind].trader && !UNITS[u.kind].flight).map((u) => u.id));
   }
 
   /** Tous les appareils, ou seulement certains modèles. Les FPV en vol restent à leurs pilotes. */
@@ -879,6 +916,7 @@ export class Game {
       if (!this.infiltrateAt(px, py, queue)) this.orderMove(p.x, p.y, false, queue);
       return;
     }
+    if (units.every((u) => UNITS[u.kind].trader)) return this.route(ids, p, queue);
     const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy' && !UNITS[u.kind].auto) ?? this.foeBuilding(p.x, p.y);
     if (foe) {
       const x = isUnit(foe) ? foe.x : foe.tx + BUILDINGS[foe.kind].w / 2;
@@ -920,6 +958,23 @@ export class Game {
       }
     }
     this.orderMove(p.x, p.y, false, queue);
+  }
+
+  /** Camions marchands : un marché partenaire ou un poste frontière fixe la route, notre marché les remet au travail. */
+  private route(ids: number[], p: { x: number; y: number }, queue: boolean): void {
+    const b = this.view.buildingAt(p.x, p.y);
+    const post = this.postAt(p.x, p.y);
+    if (b?.kind === 'market' && b.owner !== this.viewer && this.stance(b.owner) === 'enemy') return this.refuse("Ce marché est à l'ennemi : une trêve l'ouvrirait");
+    if (b?.kind === 'market' && b.built < 1) return this.refuse('Ce marché est encore en chantier');
+    if (b?.kind === 'market') this.send(b.owner === this.viewer ? { t: 'trade', units: ids } : { t: 'trade', units: ids, market: b.id, queue });
+    else if (post >= 0) this.send({ t: 'trade', units: ids, post, queue });
+    else return this.orderMove(p.x, p.y, false, queue);
+    this.view.ping(p.x, p.y, '#f0c65a');
+    this.audio.play('order');
+  }
+
+  private postAt(x: number, y: number): number {
+    return this.view.map.posts.findIndex((o) => Math.hypot(o.x + 0.5 - x, o.y + 0.5 - y) < 1.8);
   }
 
   private foeBuilding(x: number, y: number): BuildingView | null {
@@ -973,7 +1028,9 @@ export class Game {
     const site = mine && !isUnit(hit) && (hit.built < 1 || hit.sab > 0) && this.commandable().some((u) => u.kind === 'worker');
     // Les sapeurs n'ont pas de bouton pour embarquer : il suffit de toucher le véhicule.
     const ride = mine && isUnit(hit) && UNITS[hit.kind].seats !== undefined && this.view.selected.size > 0 && this.commandable().every((u) => u.kind === 'worker');
-    if ((mine && !site && !ride) || this.view.selected.size === 0) this.selectHit(hit, false);
+    // Au marché, des camions marchands reprennent la route.
+    const depot = mine && !isUnit(hit) && hit.kind === 'market' && this.view.selected.size > 0 && this.commandable().length > 0 && this.commandable().every((u) => UNITS[u.kind].trader);
+    if ((mine && !site && !ride && !depot) || this.view.selected.size === 0) this.selectHit(hit, false);
     else this.contextOrder(px, py, false);
   }
 
@@ -1009,6 +1066,12 @@ export class Game {
     this.send({ t: 'build', units, kind, tiles: cells, queue });
     this.audio.play('build');
     return true;
+  }
+
+  /** Rappelle à quoi sert un poste frontière touché sans rien d'autre. */
+  signpost(px: number, py: number): void {
+    const p = this.kind === 'play' && this.view.selected.size === 0 ? this.view.pick(px, py) : null;
+    if (p && this.postAt(p.x, p.y) >= 0) this.hud.toast('Poste frontière, terrain neutre : les camions marchands de tous les camps viennent y charger', false, 5000);
   }
 
   /** Supprime les unités choisies ou démolit le bâtiment choisi, après confirmation. */
@@ -1165,6 +1228,22 @@ export class Game {
       }
       if (this.spyOnly()) return this.spyButtons(units, ids);
       if (units.every((u) => UNITS[u.kind].mask)) return [this.stopButton(1, ids)];
+      if (units.every((u) => UNITS[u.kind].trader)) {
+        return [
+          {
+            slot: 0,
+            title: 'Reprendre la route',
+            desc: `Va charger chez un partenaire, sinon au poste frontière le plus proche, puis rentre au marché. Pour choisir : ${TOUCH ? 'touche' : 'clic droit sur'} le marché d'un partenaire ou un poste frontière.`,
+            icon: ICONS.route,
+            run: () => {
+              if (!this.has('market')) return this.refuse("Il faut d'abord : marché");
+              this.send({ t: 'trade', units: ids });
+              this.audio.play('order');
+            },
+          },
+          this.stopButton(1, ids),
+        ];
+      }
       const trucks = units.every((u) => UNITS[u.kind].tanker);
       if (!trucks) list.push({
         slot: 0,
@@ -1250,6 +1329,7 @@ export class Game {
       });
     }
     if (b.built >= 1 && d.power) list.push(this.powerButton(0, b.kind, b.id, lack));
+    if (b.built >= 1 && b.kind === 'market') list.push(...this.marketButtons(b, lack));
     if (b.built >= 1 && b.kind === 'satellite') list.push(...this.orbitButtons(b));
     if (b.built >= 1 && b.kind === 'silo') list.push(...this.asatButtons(b, lack));
     const sure = performance.now() < this.doomed;
@@ -1413,6 +1493,33 @@ export class Game {
     return list;
   }
 
+  /** Échanges au cours du jour, le même pour tous les camps. */
+  private marketButtons(b: BuildingView, lack: (c: Cost) => boolean): CommandButton[] {
+    const m = this.me;
+    if (!m) return [];
+    const shut = b.on ? undefined : "Le marché est à l'arrêt";
+    const offers: [Good, string, string, Cost, string, string | undefined][] = [
+      ['steel', `Vendre ${OIL_LOT} pétrole`, `Rapporte ${sale(m.oilPrice)} acier au cours du jour. Chaque vente fait baisser le cours, pour tous les camps. Il remonte ensuite.`, { steel: 0, oil: OIL_LOT, men: 0 }, ICONS.oilOut, `+${sale(m.oilPrice)}`],
+      ['oil', `Acheter ${OIL_LOT} pétrole`, 'Au cours du jour. Chaque achat fait monter le cours, pour tous les camps. Il redescend ensuite.', { steel: purchase(m.oilPrice), oil: 0, men: 0 }, ICONS.oilIn, undefined],
+      ['men', `Engager ${MEN_LOT} volontaires`, `Ajoute ${MEN_LOT} hommes à tes réserves. Le prix monte à chaque fois, puis redescend lentement.`, { steel: wages(m.menPrice), oil: 0, men: 0 }, ICONS.recruit, undefined],
+    ];
+    return offers.map(([want, title, desc, cost, icon, gain], i) => ({
+      slot: 1 + i,
+      title,
+      desc,
+      cost,
+      icon,
+      gain,
+      locked: shut,
+      run: () => {
+        if (shut) return this.refuse(shut);
+        if (lack(cost)) return;
+        this.send({ t: 'exchange', building: b.id, want });
+        this.audio.play('coins');
+      },
+    }));
+  }
+
   /** Les trois satellites qu'une station peut mettre en orbite. */
   private orbitButtons(b: BuildingView): CommandButton[] {
     const o = this.orbits.find((x) => x.station === b.id);
@@ -1535,10 +1642,10 @@ export class Game {
   /** Pages de construction utiles dans cette partie. */
   private buildPages(): { title: string; slots: BuildingKind[] }[] {
     const open = (list: BuildingKind[]): BuildingKind[] => list.filter((k) => BUILDINGS[k].age <= this.maxAge);
-    if (this.maxAge < 2) return [{ title: 'Bâtiments', slots: open(BUILD_SLOTS) }];
     const first = { title: 'Premiers bâtiments', slots: BUILD_SLOTS.slice(0, 11) };
-    if (this.maxAge < 3) return [first, { title: 'Énergie et défense antiaérienne', slots: open([...POWER_SLOTS, ...GUARD_SLOTS]) }];
-    return [first, { title: 'Énergie et technologie', slots: open(POWER_SLOTS) }, { title: 'Défenses et leurres', slots: open(GUARD_SLOTS) }];
+    if (this.maxAge < 2) return [{ title: 'Bâtiments', slots: [...open(BUILD_SLOTS), 'market'] }];
+    if (this.maxAge < 3) return [first, { title: 'Commerce, énergie et défense antiaérienne', slots: open([...POWER_SLOTS, ...GUARD_SLOTS]) }];
+    return [first, { title: 'Commerce, énergie et technologie', slots: open(POWER_SLOTS) }, { title: 'Défenses et leurres', slots: open(GUARD_SLOTS) }];
   }
 
   /** Sans sélection : retrouver ses troupes d'un geste, utile surtout au doigt. */
@@ -1551,7 +1658,7 @@ export class Game {
       if (u.owner !== this.viewer || u.kind === 'worker' || UNITS[u.kind].auto) continue;
       if (UNITS[u.kind].flight) air = true;
       else if (UNITS[u.kind].spy) spy = true;
-      else if (UNITS[u.kind].mask) continue;
+      else if (UNITS[u.kind].mask || UNITS[u.kind].trader) continue;
       else army = true;
     }
     const list: CommandButton[] = [{ slot: 0, title: 'Quartier général', desc: 'Le choisit et centre la vue sur lui (touche H).', image: this.hud.portrait('hq'), run: () => this.gotoHq() }];
@@ -1567,6 +1674,19 @@ export class Game {
       }
       if (best) list.push(this.powerButton(4 + i, kind, best.id, lack));
     });
+    const market = [...this.view.buildings.values()].find((b) => b.owner === this.viewer && b.kind === 'market' && b.built >= 1);
+    if (market) {
+      list.push({
+        slot: 7,
+        title: 'Marché',
+        desc: 'Vendre ou acheter du pétrole, engager des volontaires, former des camions marchands.',
+        image: this.hud.portrait('market'),
+        run: () => {
+          this.select([market.id]);
+          this.audio.play('click');
+        },
+      });
+    }
     return list;
   }
 
@@ -1665,12 +1785,12 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, pilots: 0, jammer: false, trucks: 0, traders: this.me?.traders ?? 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
       else if (UNITS[u.kind].tanker) p.trucks++;
-      else if (UNITS[u.kind].spy || UNITS[u.kind].mask) continue;
+      else if (UNITS[u.kind].spy || UNITS[u.kind].mask || UNITS[u.kind].trader) continue;
       else if (!UNITS[u.kind].auto) p.army++;
       if (u.kind === 'operator') p.pilots++;
       if (u.kind === 'jammer') p.jammer = true;
