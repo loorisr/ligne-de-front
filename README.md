@@ -170,4 +170,4 @@ Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométri
 
 ## Suite prévue
 
-1. Multijoueur en ligne.
+Le multijoueur en ligne est l'objectif. Les autres idées, classées par priorité, sont dans [IDEES.md](IDEES.md).
