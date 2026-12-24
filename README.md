@@ -28,7 +28,7 @@ npm run build    # produit dist/index.html, un seul fichier autonome
 
 ## Mise en ligne
 
-`.github/workflows/pages.yml` lance les tests et la compilation à chaque envoi. Sur la branche `main`, il met ensuite le jeu en ligne sur GitHub Pages. Il faut une fois pour toutes choisir « GitHub Actions » comme source dans Settings, Pages.
+`.github/workflows/pages.yml` compile le jeu à chaque envoi, sans lancer les tests. Sur la branche `main`, il met ensuite le jeu en ligne sur GitHub Pages. Il faut une fois pour toutes choisir « GitHub Actions » comme source dans Settings, Pages.
 
 ## Jouer
 

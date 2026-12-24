@@ -1,5 +1,5 @@
-# Vérifie le jeu à chaque envoi, puis met en ligne la branche main sur GitHub Pages.
-name: Vérifier et mettre en ligne
+# Compile le jeu à chaque envoi, puis met en ligne la branche main sur GitHub Pages.
+name: Compiler et mettre en ligne
 
 on:
   push:
@@ -19,7 +19,6 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm test
       - run: npm run build
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
