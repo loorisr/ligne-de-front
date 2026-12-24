@@ -26,6 +26,10 @@ npm run build    # produit dist/index.html, un seul fichier autonome
 
 `dist/index.html` peut être ouvert directement ou déposé sur n'importe quel hébergement de pages.
 
+## Test de connexion
+
+`connexion.html`, mis en ligne à côté du jeu, prépare le mode à plusieurs. Deux personnes ouvrent la page avec le même code : elle dit si leurs navigateurs peuvent se parler directement, avec quel délai, et si leurs appareils calculent exactement la même partie. La liaison passe par [Trystero](https://github.com/dmotz/trystero) (WebRTC), sans compte ni serveur : des relais publics servent seulement à se trouver. Pour y travailler : `npx vite --config vite.connexion.config.ts`, puis `/connexion.html`.
+
 ## Mise en ligne
 
 `.github/workflows/pages.yml` compile le jeu à chaque envoi, sans lancer les tests. Sur la branche `main`, il met ensuite le jeu en ligne sur GitHub Pages. Il faut une fois pour toutes choisir « GitHub Actions » comme source dans Settings, Pages. Tant que le dépôt est privé, cette mise en ligne est sautée.

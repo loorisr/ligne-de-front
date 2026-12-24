@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <title>Test de connexion, Ligne de front</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+  </head>
+  <body>
+    <main>
+      <header>
+        <p>Ligne de front</p>
+        <h1>Test de connexion</h1>
+      </header>
+
+      <section aria-labelledby="t-device">
+        <h2 id="t-device">1. Ton appareil</h2>
+        <p id="device" role="status">Calcul d'une partie de dix minutes…</p>
+        <progress id="progress" max="1" value="0" aria-label="Partie calculée"></progress>
+      </section>
+
+      <section aria-labelledby="t-invite">
+        <h2 id="t-invite">2. Ton ami</h2>
+        <p id="state" role="status">Recherche des relais publics…</p>
+        <p>Envoie-lui le lien. Pour essayer seul avec ton téléphone, ouvre la même page dessus et tape ce code.</p>
+        <p id="code" aria-label="Code du salon"></p>
+        <div class="acts">
+          <button type="button" class="main" id="share">Envoyer le lien</button>
+          <button type="button" id="copy-link">Copier le lien</button>
+        </div>
+        <form id="join">
+          <label for="other">J'ai reçu un code</label>
+          <input id="other" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6" placeholder="6 caractères" />
+          <button type="submit">Rejoindre</button>
+        </form>
+      </section>
+
+      <section aria-labelledby="t-peers">
+        <h2 id="t-peers">3. La liaison</h2>
+        <p id="empty">Le résultat apparaît ici dès que vous êtes deux. Gardez la page ouverte et l'écran allumé pendant 30 secondes.</p>
+        <div id="peers"></div>
+        <button type="button" id="copy" hidden>Copier le résultat</button>
+        <p id="copied" role="status"></p>
+      </section>
+
+      <footer>
+        Des relais publics servent à vous trouver, puis tout passe directement entre vos deux navigateurs. Comme dans toute liaison directe, vos navigateurs échangent vos adresses IP. La page n'enregistre rien, et le résultat copié ne contient pas ces adresses. <a href="./">Aller au jeu</a>
+      </footer>
+    </main>
+    <script type="module" src="/src/net/connexion.ts"></script>
+  </body>
+</html>
