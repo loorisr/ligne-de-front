@@ -18,7 +18,8 @@
     "@fontsource/barlow": "^5.3.1",
     "@fontsource/barlow-condensed": "^5.3.1",
     "@fontsource/stardos-stencil": "^5.3.1",
-    "three": "^0.188.0"
+    "three": "^0.188.0",
+    "trystero": "0.27.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
