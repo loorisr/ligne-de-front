@@ -4,7 +4,7 @@ import type { BuildingView, UnitView } from '../render/view';
 import type { Game } from './game';
 import { GRID, learnKey } from './keys';
 
-export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | null;
+export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | { t: 'infiltrate' } | null;
 
 const EDGE = 7;
 
@@ -117,6 +117,7 @@ export class Input {
       return this.game.airOnly()
         ? `${TOUCH ? 'Touche' : 'Clique sur'} la cible à frapper, ou un point à surveiller ${cancel}`
         : `Marche d'attaque : ${click} la destination ${cancel}`;
+    if (m.t === 'infiltrate') return `Espion : ${click} le bâtiment ennemi où entrer ${cancel}`;
     if (m.t === 'power') return `${m.kind === 'satellite' ? 'Satellite' : 'Missile de croisière'} : ${click} la zone visée, sur la carte ou la mini-carte ${cancel}`;
     const { name, line } = BUILDINGS[m.kind];
     if (line) return `${name} : ${TOUCH ? 'pose le doigt' : 'maintiens le clic'} et trace une ligne ${cancel}`;
@@ -172,6 +173,11 @@ export class Input {
     if (m.t === 'attack') {
       this.game.attackMoveAt(px, py, shift);
       this.setMode(null);
+      return;
+    }
+    if (m.t === 'infiltrate') {
+      if (this.game.infiltrateAt(px, py, shift)) this.setMode(null);
+      else this.game.hud.toast('Vise un bâtiment ennemi terminé', true);
       return;
     }
     if (m.t === 'signal') {

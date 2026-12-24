@@ -149,7 +149,8 @@ export type UnitKind =
   | 'recon'
   | 'kamikaze'
   | 'fpv'
-  | 'truck';
+  | 'truck'
+  | 'spy';
 export type BuildingKind =
   | 'hq'
   | 'depot'
@@ -214,6 +215,8 @@ export interface UnitDef {
   engine?: { range: number; oil: number };
   /** Camion-citerne : pétrole transporté pour les véhicules. */
   tanker?: number;
+  /** Agent infiltré : ne se repère que de près, entre dans les bâtiments adverses. */
+  spy?: boolean;
 }
 
 export interface BuildingDef {
@@ -1261,6 +1264,24 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     escort: true,
     tanker: 60,
   },
+  spy: {
+    kind: 'spy',
+    name: 'Espion',
+    plural: 'Espions',
+    desc: "Invisible tant que personne ne s'approche. Entre dans un bâtiment ennemi, montre ce qui s'y prépare, puis sabote ou vole. Craint les sapeurs, les tireurs d'élite, les autres espions et le quartier général.",
+    age: 1,
+    hp: 50,
+    speed: perSec(2),
+    radius: 0.3,
+    sight: 8,
+    armor: 'infantry',
+    move: 'foot',
+    cost: { steel: 130, oil: 0, men: 2 },
+    buildTime: sec(20),
+    pop: 1,
+    weapon: null,
+    spy: true,
+  },
 };
 
 export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
@@ -1329,7 +1350,7 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     cost: { steel: 150, oil: 0, men: 0 },
     buildTime: sec(28),
     passable: false,
-    trains: ['rifle', 'mg', 'cavalry', 'soldier', 'lmg', 'bazooka', 'assault', 'ranger', 'trooper', 'gpmg', 'support', 'rpg', 'atgm', 'operator', 'manpads', 'sniper'],
+    trains: ['rifle', 'mg', 'cavalry', 'soldier', 'lmg', 'bazooka', 'assault', 'ranger', 'trooper', 'gpmg', 'support', 'rpg', 'atgm', 'operator', 'manpads', 'sniper', 'spy'],
     requires: null,
     weapon: null,
     line: false,
@@ -1673,6 +1694,128 @@ export function weaponOf(kind: UnitKind | BuildingKind): Weapon | null {
 export function trainable(kind: BuildingKind, age: AgeId): UnitKind[] {
   return BUILDINGS[kind].trains.filter((k) => UNITS[k].age <= age && (UNITS[k].until ?? 5) >= age);
 }
+
+// ------------------------------------------------------------------ améliorations
+
+export type TechId = 'mining' | 'optics' | 'concrete' | 'arms' | 'vest' | 'armor' | 'shells' | 'engines';
+
+export interface TechDef {
+  id: TechId;
+  name: string;
+  /** Bâtiment où elle s'étudie. */
+  at: BuildingKind;
+  /** Effet d'un niveau. Les niveaux s'ajoutent. */
+  desc: string;
+  levels: { name: string; age: AgeId; cost: Cost; time: number }[];
+}
+
+/** Chaque niveau s'ouvre avec un âge. */
+const levels = (...names: [string, string, string]): TechDef['levels'] => [
+  { name: names[0], age: 1, cost: { steel: 150, oil: 0, men: 0 }, time: sec(35) },
+  { name: names[1], age: 2, cost: { steel: 290, oil: 50, men: 0 }, time: sec(50) },
+  { name: names[2], age: 4, cost: { steel: 460, oil: 110, men: 0 }, time: sec(65) },
+];
+
+/** Gain de chaque niveau. */
+export const TECH_GAIN: Record<TechId, number> = {
+  mining: 0.08,
+  optics: 1,
+  concrete: 0.1,
+  arms: 0.1,
+  vest: 0.08,
+  armor: 0.08,
+  shells: 0.08,
+  engines: 0.07,
+};
+/** Dispersion des obus et consommation des moteurs en moins, par niveau. */
+export const OPTICS_SPREAD = 0.15;
+export const ENGINE_SAVING = 0.1;
+
+export const TECHS: Record<TechId, TechDef> = {
+  mining: {
+    id: 'mining',
+    name: 'Extraction',
+    at: 'hq',
+    desc: "8 % d'acier et de pétrole en plus.",
+    levels: levels('Marteaux-piqueurs', 'Engins de chantier', 'Extraction automatisée'),
+  },
+  optics: {
+    id: 'optics',
+    name: 'Optiques',
+    at: 'hq',
+    desc: 'Unités et bâtiments voient une case plus loin, les obus tombent plus groupés, les espions ennemis sont démasqués de plus loin.',
+    levels: levels('Périscopes de tranchée', 'Télémètres', 'Vision thermique'),
+  },
+  concrete: {
+    id: 'concrete',
+    name: 'Fortification',
+    at: 'hq',
+    desc: 'Les bâtiments subissent 10 % de dégâts en moins.',
+    levels: levels('Béton armé', 'Abris enterrés', 'Béton à haute résistance'),
+  },
+  arms: {
+    id: 'arms',
+    name: 'Armes légères',
+    at: 'barracks',
+    desc: 'Fusils, mitrailleuses et canons automatiques infligent 10 % de dégâts en plus.',
+    levels: levels('Balles perforantes', 'Tir automatique', 'Viseurs point rouge'),
+  },
+  vest: {
+    id: 'vest',
+    name: "Protection de l'infanterie",
+    at: 'barracks',
+    desc: 'Les soldats à pied et les cavaliers subissent 8 % de dégâts en moins.',
+    levels: levels("Casque d'acier", 'Gilet pare-éclats', 'Plaques céramiques'),
+  },
+  armor: {
+    id: 'armor',
+    name: 'Blindage',
+    at: 'arsenal',
+    desc: 'Les véhicules et les canons subissent 8 % de dégâts en moins.',
+    levels: levels('Acier cémenté', 'Blindage incliné', 'Blindage composite'),
+  },
+  shells: {
+    id: 'shells',
+    name: 'Munitions lourdes',
+    at: 'arsenal',
+    desc: 'Obus, roquettes, bombes et missiles infligent 8 % de dégâts en plus.',
+    levels: levels('Obus brisants', 'Charge creuse', 'Obus flèche'),
+  },
+  engines: {
+    id: 'engines',
+    name: 'Moteurs',
+    at: 'arsenal',
+    desc: 'Les véhicules roulent 7 % plus vite et consomment 10 % de carburant en moins.',
+    levels: levels('Suspension à ressorts', 'Moteur diesel', 'Turbine'),
+  },
+};
+export const TECH_IDS = Object.keys(TECHS) as TechId[];
+
+/** Améliorations qu'étudie ce bâtiment. */
+export const techsAt = (kind: BuildingKind): TechId[] => TECH_IDS.filter((t) => TECHS[t].at === kind);
+
+// ------------------------------------------------------------------ espionnage
+
+/** Espions au plus par camp, en jeu ou en formation. */
+export const SPY_MAX = 2;
+/** Distance à laquelle un espion est démasqué : par n'importe qui, puis par ceux qui savent chercher. */
+export const SPY_SPOT = 1.4;
+export const SPY_HUNTERS: Partial<Record<UnitKind | BuildingKind, number>> = { worker: 3, sniper: 6, spy: 5, hq: 4.5 };
+/** Portée gagnée par niveau d'optiques. */
+export const SPY_SPOT_GAIN = 0.5;
+/** Tics à l'intérieur avant de pouvoir agir, puis à découvert après l'action. */
+export const SPY_PREP = sec(6);
+export const SPY_COVER = sec(10);
+/** Un bâtiment saboté s'arrête pendant ce temps. Un sapeur au travail le raccourcit d'autant de tics par tic. */
+export const SABOTAGE_TICKS = sec(40);
+export const SABOTAGE_REPAIR = 2;
+/** Part de la structure perdue dans l'explosion. */
+export const SABOTAGE_HURT = 0.12;
+/** Part des réserves volée, et maximum. */
+export const THEFT_SHARE = 0.15;
+export const THEFT_MAX = { steel: 200, oil: 80 };
+/** Ce que l'espion voit autour du bâtiment où il se cache. */
+export const SPY_EYES = 6;
 
 /** Passage à l'âge indiqué, étudié au quartier général. */
 export interface AgeUp {

@@ -3,6 +3,7 @@ import type { Unit } from './entities';
 import { DIR_X, DIR_Y } from './flowfield';
 import { OVERLAY_MINE, OVERLAY_TRENCH, OVERLAY_WIRE } from './map';
 import { burn } from './supply';
+import { motorized, speedFactor } from './tech';
 import type { World } from './world';
 
 const WP_PERIOD = 10;
@@ -80,6 +81,7 @@ export function steer(
   if (u.suppress > 0) speed *= SUPPRESS_SPEED;
   if (u.jam > 0) speed *= JAM_SPEED;
   if (u.def.engine && u.fuel <= 0) speed *= DRY_SPEED;
+  if (motorized(u.def.armor)) speed *= speedFactor(w.players[u.owner]);
   const step = Math.min(speed, d);
   u.vx = (dx / d) * step;
   u.vy = (dy / d) * step;
@@ -145,7 +147,7 @@ export function moveUnits(w: World): void {
     const i = Math.floor(u.y) * map.size + Math.floor(u.x);
     if (map.overlay[i] === OVERLAY_MINE) {
       const mine = w.getBuilding(map.overlayId[i]);
-      if (mine && mine.hp > 0 && w.isEnemy(mine.owner, u.owner)) {
+      if (mine && mine.hp > 0 && !u.def.spy && w.isEnemy(mine.owner, u.owner)) {
         mine.hp = 0;
         // Un sapeur la désamorce au passage.
         if (u.kind !== 'worker') w.shells.push({ x: mine.cx, y: mine.cy, damage: MINE_DAMAGE, splash: MINE_SPLASH, type: 'bomb', owner: mine.owner, land: w.tick, target: 0 });
@@ -202,7 +204,7 @@ function separate(w: World): void {
   const units = w.units;
   for (let i = 0; i < units.length; i++) {
     const a = units[i];
-    if (ghost(a)) continue;
+    if (ghost(a) || a.inside) continue;
     const gx = g.cell(a.x);
     const gy = g.cell(a.y);
     for (let cy = gy - 1; cy <= gy + 1; cy++) {
@@ -286,6 +288,7 @@ export class Grid {
     // Parcours inverse pour que chaque liste soit triée par indice croissant.
     for (let i = units.length - 1; i >= 0; i--) {
       const u = units[i];
+      if (u.inside) continue;
       const c = this.cell(u.y) * this.n + this.cell(u.x);
       this.next[i] = this.head[c];
       this.head[c] = i;

@@ -2,6 +2,7 @@ import { DAMAGE_TABLE, SUPPRESS_TICKS, TRENCH_COVER, UNITS, type BuildingKind, t
 import { distToEntity, distToRect, rangeOf, type Building, type Entity, type Unit } from './entities';
 import { inTrench, resetPath, steer } from './movement';
 import type { EntityId, PlayerId } from './types';
+import { armorFactor, damageFactor, spreadFactor } from './tech';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -36,6 +37,7 @@ function targetScore(wp: Weapon, e: Entity, dist: number): number {
   else score -= Math.min(mult, 1.6) * 1.5;
   if (e.isUnit) {
     if (e.kind === 'worker') score += 2.5;
+    else if (e.def.spy) score -= 4;
     else if (e.def.flight && (wp.type === 'auto' || wp.alert)) score -= 6;
   } else {
     score += e.def.weapon ? 1 : 5;
@@ -76,10 +78,11 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
   const dx = tx - sx;
   const dy = ty - sy;
   const dist = Math.sqrt(dx * dx + dy * dy);
+  const damage = wp.damage * damageFactor(w.players[owner], wp.type);
   if (wp.type === 'bomb') {
     tx += w.rng.range(-0.35, 0.35);
     ty += w.rng.range(-0.35, 0.35);
-    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: 'bomb', owner, land: w.tick + BOMB_TICKS, target: 0 });
+    w.shells.push({ x: tx, y: ty, damage, splash: wp.splash, type: 'bomb', owner, land: w.tick + BOMB_TICKS, target: 0 });
     w.emit({ t: 'bomb', x: sx, y: sy, tx, ty, ticks: BOMB_TICKS, owner });
     return;
   }
@@ -92,26 +95,26 @@ export function fire(w: World, owner: PlayerId, sx: number, sy: number, wp: Weap
   if (wp.projectileSpeed > 0) {
     const ticks = Math.max(1, Math.round(dist / wp.projectileSpeed));
     if (wp.guided) {
-      w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: e.id });
+      w.shells.push({ x: tx, y: ty, damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: e.id });
       w.emit({ t: 'missile', from: id, kind, target: e.id, x: sx, y: sy, tx, ty, ticks, owner, air });
       return;
     }
     if (wp.spread > 0) {
-      const s = wp.spread * dist;
+      const s = wp.spread * dist * spreadFactor(w.players[owner]);
       tx += w.rng.range(-s, s);
       ty += w.rng.range(-s, s);
     }
-    w.shells.push({ x: tx, y: ty, damage: wp.damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: 0 });
+    w.shells.push({ x: tx, y: ty, damage, splash: wp.splash, type: wp.type, owner, land: w.tick + ticks, target: 0 });
     w.emit({ t: 'shell', from: id, x: sx, y: sy, tx, ty, ticks, heavy: wp.type === 'shell', rocket: wp.type === 'rocket' || wp.type === 'salvo', owner });
     w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner, air });
     return;
   }
   w.emit({ t: 'shot', kind, from: id, x: sx, y: sy, tx, ty, owner, air });
   if (e.isUnit) {
-    hitUnit(w, e, wp.damage, wp.type, owner);
+    hitUnit(w, e, damage, wp.type, owner);
     if (wp.suppress && e.def.armor === 'infantry' && !inTrench(w, e)) e.suppress = SUPPRESS_TICKS;
   } else {
-    w.damageBuilding(e, wp.damage * DAMAGE_TABLE[wp.type].building, owner);
+    w.damageBuilding(e, damage * DAMAGE_TABLE[wp.type].building, owner);
   }
 }
 
@@ -130,14 +133,15 @@ function launch(w: World, kind: UnitKind, x: number, y: number, dx: number, dy: 
 /** Explosion immédiate d'un drone kamikaze. */
 export function detonate(w: World, u: Unit, x: number, y: number): void {
   const wp = u.def.weapon!;
-  w.shells.push({ x, y, damage: wp.damage, splash: wp.splash, type: wp.type, owner: u.owner, land: w.tick, target: 0 });
+  const damage = wp.damage * damageFactor(w.players[u.owner], wp.type);
+  w.shells.push({ x, y, damage, splash: wp.splash, type: wp.type, owner: u.owner, land: w.tick, target: 0 });
   u.spent = true;
   u.hp = 0;
 }
 
 export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by: PlayerId): void {
   if (u.hp <= 0) return;
-  let d = damage * DAMAGE_TABLE[type][u.def.armor];
+  let d = damage * DAMAGE_TABLE[type][u.def.armor] * armorFactor(w.players[u.owner], u.def.armor);
   if (inTrench(w, u)) d *= TRENCH_COVER[type];
   u.hp -= d;
   // Un drone kamikaze est fait pour être perdu : ni alerte, ni victoire au compteur.

@@ -1,4 +1,4 @@
-import type { AgeId, BuildingKind, UnitKind } from './data';
+import type { AgeId, BuildingKind, TechId, UnitKind } from './data';
 
 export type PlayerId = number;
 export type EntityId = number;
@@ -49,6 +49,16 @@ export type SayLine =
   | 'poor'
   | 'sent';
 
+/** Ce qu'un espion peut faire dans un bâtiment. */
+export type MissionAct = 'sabotage' | 'steal' | 'leave';
+
+/** Butin d'un vol : des réserves, ou un niveau d'amélioration. */
+export interface Loot {
+  steel: number;
+  oil: number;
+  tech: TechId | null;
+}
+
 /**
  * Seules données qu'un joueur peut envoyer au moteur.
  * En multijoueur, ce sont les seules à circuler sur le réseau.
@@ -67,6 +77,12 @@ export type Command =
   | { t: 'cancelTrain'; building: EntityId; index: number }
   | { t: 'advance'; building: EntityId }
   | { t: 'cancelAdvance'; building: EntityId }
+  /** Étudie le niveau suivant d'une amélioration. */
+  | { t: 'study'; building: EntityId; tech: TechId }
+  | { t: 'cancelStudy'; building: EntityId }
+  /** Espions : entrer dans un bâtiment, puis agir de l'intérieur. */
+  | { t: 'infiltrate'; units: EntityId[]; building: EntityId; queue?: boolean }
+  | { t: 'mission'; units: EntityId[]; act: MissionAct }
   | { t: 'rally'; building: EntityId; x: number; y: number; node?: EntityId }
   | { t: 'demolish'; building: EntityId }
   /** Supprime ses propres unités. */
@@ -102,7 +118,13 @@ export type NoticeCode =
   | 'underAttack'
   | 'baseUnderAttack'
   | 'built'
-  | 'nodeEmpty';
+  | 'nodeEmpty'
+  | 'spyLimit'
+  /** Un de nos espions est démasqué, un espion ennemi est repéré. */
+  | 'spySeen'
+  | 'spyFound'
+  | 'spyReady'
+  | 'accord';
 
 /** Événements visuels et sonores : ils n'influencent jamais la simulation. */
 export type SimEvent =
@@ -133,6 +155,9 @@ export type SimEvent =
   | { t: 'collapse'; kind: BuildingKind; x: number; y: number; owner: PlayerId }
   | { t: 'trained'; id: EntityId; kind: UnitKind; owner: PlayerId }
   | { t: 'age'; player: PlayerId; age: AgeId }
+  | { t: 'tech'; player: PlayerId; tech: TechId; level: number }
+  /** Un espion vient d'agir. */
+  | { t: 'spy'; act: 'sabotage' | 'steal'; by: PlayerId; to: PlayerId; kind: BuildingKind; x: number; y: number; loot: Loot }
   | { t: 'notice'; code: NoticeCode; player: PlayerId; x?: number; y?: number; kind?: BuildingKind }
   | { t: 'offer'; from: PlayerId; to: PlayerId; kind: OfferKind }
   | { t: 'refused'; from: PlayerId; to: PlayerId; kind: OfferKind }

@@ -12,6 +12,7 @@ import {
 import { approachRect } from './combat';
 import { distToRect, type Building, type Unit } from './entities';
 import { resetPath, steer } from './movement';
+import { burnFactor } from './tech';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -28,13 +29,13 @@ const thirsty = (u: Unit): boolean => u.def.engine !== undefined && u.hp > 0 && 
 /** Un véhicule vient de rouler : son réservoir se vide. */
 export function burn(w: World, u: Unit): void {
   if (u.fuel <= 0) return;
-  u.fuel = Math.max(0, u.fuel - Math.sqrt(u.vx * u.vx + u.vy * u.vy));
+  u.fuel = Math.max(0, u.fuel - Math.sqrt(u.vx * u.vx + u.vy * u.vy) * burnFactor(w.players[u.owner]));
   if (u.fuel === 0) w.noteEmpty(u);
 }
 
 /** Bâtiment où l'on fait le plein : véhicules et camions se servent sur la réserve de leur camp. */
 export function serveStation(w: World, b: Building): void {
-  if ((w.tick + b.id) % PUMP_PERIOD !== 0) return;
+  if (b.sabotage > 0 || (w.tick + b.id) % PUMP_PERIOD !== 0) return;
   const reach = Math.max(b.def.w, b.def.h) / 2 + STATION_RANGE + 1;
   w.grid.query(w.units, b.cx, b.cy, reach * 1.42, (u) => {
     if (u.hp <= 0 || !w.isAlly(b.owner, u.owner)) return;
@@ -75,7 +76,7 @@ function nearestStation(w: World, u: Unit): Building | null {
   let best: Building | null = null;
   let bestD = Infinity;
   for (const b of w.solid) {
-    if (!b.def.station || !b.done || b.hp <= 0 || b.owner !== u.owner) continue;
+    if (!b.def.station || !b.done || b.hp <= 0 || b.sabotage > 0 || b.owner !== u.owner) continue;
     const d = distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h);
     if (d < bestD) {
       bestD = d;
@@ -164,7 +165,7 @@ export function updatePower(w: World): void {
     let made = 0;
     let used = 0;
     const own = w.solid.filter((b) => b.owner === p.id && b.done && b.hp > 0);
-    for (const b of own) made += b.def.supply ?? (b.kind === 'hq' ? BASE_POWER : 0);
+    for (const b of own) if (b.sabotage <= 0) made += b.def.supply ?? (b.kind === 'hq' ? BASE_POWER : 0);
     for (const vital of [true, false]) {
       for (const b of own) {
         const draw = b.def.draw ?? 0;
@@ -180,5 +181,7 @@ export function updatePower(w: World): void {
   }
 }
 
-/** Ce bâtiment fonctionne-t-il ? Vrai aussi pour ceux qui n'ont pas besoin de courant. */
-export const running = (b: Building): boolean => b.def.draw === undefined || b.def.boost !== undefined || b.powered;
+/** Ce bâtiment fonctionne-t-il ? Vrai aussi pour ceux qui n'ont pas besoin de courant, faux après un sabotage. */
+export const running = (b: Building): boolean => b.sabotage <= 0 && lit(b);
+/** Reçoit-il le courant qu'il lui faut ? */
+export const lit = (b: Building): boolean => b.def.draw === undefined || b.def.boost !== undefined || b.powered;

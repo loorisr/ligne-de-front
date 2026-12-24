@@ -6,27 +6,23 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Améliorations à rechercher | moyen | Le plus gros manque face à Age of Empires, et la base de plusieurs idées suivantes |
-| 2 | Espion | moyen | Utile dès 1914, et la centrale électrique lui donne déjà une cible |
-| 3 | Transport de troupes | moyen | Donne un vrai rôle aux blindés légers et aux hélicoptères |
-| 4 | Datacenter et satellites | moyen | Donne de la profondeur au dernier âge et un usage au courant en trop |
-| 5 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
-| 6 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
-| 7 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+| 1 | Transport de troupes | moyen | Donne un vrai rôle aux blindés légers et aux hélicoptères |
+| 2 | Datacenter et satellites | moyen | Donne de la profondeur au dernier âge et un usage au courant en trop |
+| 3 | Nuit et leurres | moyen | Change la guerre des drones et l'aviation |
+| 4 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
+| 5 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+
+Déjà faits : les améliorations à rechercher et l'espion, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
 ### Espion
 
-De 1914 à aujourd'hui, formé à la caserne. Cher, sans arme, un ou deux à la fois.
+**Déjà dans le jeu** : il s'infiltre, renseigne, sabote et vole. Ce qui peut s'y ajouter :
 
-- **Déguisé**, il ressemble à un fantassin adverse et passe les lignes. L'ennemi ne le voit que de très près.
-- **Infiltrer un bâtiment** montre ce que l'ennemi y forme et ce qu'il recherche.
-- **Saboter** le met hors service un moment : centrale éteinte 30 secondes, réserve de pétrole entamée, radar aveuglé. L'espion est alors repéré.
-- **Contre-mesures** : sapeurs et tireurs d'élite le démasquent à courte distance, le quartier général d'un peu plus loin.
-- **Diplomatie** : espionner un allié est possible, mais se faire prendre rompt l'accord.
-
-À surveiller : au doigt, il faut pouvoir le guider en deux gestes, et prévenir clairement celui qui se fait saboter.
+- **Déguisement** : l'ennemi le voit, mais comme un de ses propres fantassins. À lui de remarquer le soldat qui n'obéit pas.
+- **Retournement** : un espion démasqué par un autre espion peut changer de camp.
+- **Fausse information** : montrer à l'ennemi une armée qui n'existe pas.
 
 ### Datacenter
 
@@ -58,7 +54,7 @@ Aujourd'hui seulement. Grand bâtiment coûteux, gourmand en courant (6, soit pl
 
 ## Par rapport à Age of Empires et à Empire Earth
 
-- **Améliorations** à rechercher dans chaque bâtiment : blindage, obus, moteurs, extraction, optiques. Chacune oblige à choisir entre économie et armée.
+- **Améliorations** : les huit premières sont faites. À voir ensuite : aviation, drones, et des choix qui s'excluent (vitesse ou blindage).
 - **Marché** : échanger acier et pétrole, à un cours qui se dégrade quand on en abuse.
 - **Expérience** : une unité qui survit devient plus précise, puis plus résistante.
 - **Nations** : un bonus économique, une unité propre et un défaut pour chacune.
