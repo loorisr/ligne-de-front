@@ -9,9 +9,11 @@ import type { Command, GameConfig, Good, MissionAct, NoticeCode, Relation, Signa
 import type { PlayerStats } from '../sim/world';
 import type { SaveFile } from './saves';
 import { startGame, type GameHost } from '../host/host';
+import type { Hold, Match } from '../net/match';
 import { WorldView, type BuildingView, type UnitView } from '../render/view';
 import { Audio } from './audio';
 import { DiploPanel } from './diplomacy';
+import { HoldBoard } from './hold';
 import { Hud, ICONS, lootText, type CommandButton, type Progress } from './hud';
 import { Input, isUnit, TOUCH } from './input';
 import { detectLayout } from './keys';
@@ -121,6 +123,11 @@ export class Game {
   readonly minimap: Minimap;
   readonly diplo = new DiploPanel();
   private readonly alarm = new StrikeBoard();
+  private readonly banner = new HoldBoard();
+  /** Partie à plusieurs en cours. */
+  match: Match | null = null;
+  private hold: Hold | null = null;
+  private pausedBy: number | null = null;
   readonly input: Input;
   kind: Kind = 'demo';
   /** Vrai quand le joueur a la main (ni menu ni pause). */
@@ -209,6 +216,8 @@ export class Game {
       this.audio.play('click');
     };
     this.alarm.onFlee = (d) => this.flee(d);
+    this.banner.onResume = () => this.match?.setPaused(false);
+    this.banner.onSkip = () => this.match?.skip();
     $('idle').addEventListener('click', () => this.nextIdle());
     $('unselect').addEventListener('click', () => this.select([]));
     $('dismiss').addEventListener('click', () => this.dismiss());
@@ -222,7 +231,7 @@ export class Game {
     window.addEventListener('resize', () => this.fit());
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) return;
-      if (this.active && this.kind === 'play') this.escape();
+      if (this.active && this.kind === 'play' && !this.match) this.escape();
       // La page peut disparaître sans prévenir, surtout sur téléphone.
       this.onAutoSave();
     });
@@ -231,8 +240,15 @@ export class Game {
 
   // ------------------------------------------------------------------ partie
 
-  start(config: GameConfig, kind: Kind, from?: SaveFile): void {
+  /** `match` : partie à plusieurs, où l'on tient un camp parmi d'autres. */
+  start(config: GameConfig, kind: Kind, from?: SaveFile, match?: Match): void {
     this.host?.dispose();
+    this.match = match ?? null;
+    this.hold = null;
+    this.pausedBy = null;
+    this.banner.clear();
+    // Copie : les noms et les relèves de l'affichage ne regardent pas le moteur.
+    if (match) config = { ...config, players: config.players.map((p, i) => ({ ...p, name: i === match.player ? 'Toi' : p.name })) };
     // Le test de charge ne doit pas dégrader les parties suivantes.
     if (this.kind === 'stress') this.view.setQuality(this.normalQuality);
     if (kind === 'stress') this.normalQuality = this.view.quality;
@@ -240,7 +256,7 @@ export class Game {
     const session = ++this.session;
     this.config = config;
     this.kind = kind;
-    this.viewer = kind === 'play' ? 0 : -1;
+    this.viewer = match ? match.player : kind === 'play' ? 0 : -1;
     this.me = null;
     this.own.clear();
     this.intel = [];
@@ -282,8 +298,11 @@ export class Game {
     }
     this.host = startGame(config, this.viewer, (s) => {
       if (session === this.session) this.receive(s);
-    }, from?.host);
-    this.applySpeed();
+    }, from?.host, match);
+    // À plusieurs, tout le monde joue au même rythme.
+    $('speed').hidden = match !== undefined;
+    if (match) this.follow(match);
+    else this.applySpeed();
     $('stocks').style.visibility = kind === 'play' ? '' : 'hidden';
     $('advice').hidden = kind !== 'play';
     this.perf = kind === 'stress';
@@ -296,9 +315,14 @@ export class Game {
     this.refreshCommands();
   }
 
+  /** La partie est jouée. */
+  get over(): boolean {
+    return this.ended;
+  }
+
   /** Une partie du joueur ou une observation, tant qu'elle n'est pas finie. */
   get canSave(): boolean {
-    return (this.kind === 'play' || this.kind === 'watch') && !this.ended && !this.surrendered && this.tick > 0;
+    return !this.match && (this.kind === 'play' || this.kind === 'watch') && !this.ended && !this.surrendered && this.tick > 0;
   }
 
   /** État complet de la partie en cours, prêt à être rangé. */
@@ -360,8 +384,48 @@ export class Game {
   }
 
   setPaused(p: boolean): void {
-    this.host?.setPaused(p);
+    // À plusieurs, ouvrir le menu n'arrête pas les autres.
+    if (!this.match) this.host?.setPaused(p);
     this.active = !p;
+  }
+
+  /** Suit ce qui arrive aux autres joueurs. */
+  private follow(match: Match): void {
+    const name = (p: number): string => this.config.players[p].name;
+    match.attach(this.host!, {
+      hold: (h) => {
+        this.hold = h;
+        this.drawHold();
+      },
+      pause: (on, by) => {
+        this.pausedBy = on ? by : null;
+        this.drawHold();
+        if (!on) this.hud.toast(by === match.player ? 'Tu relances la partie' : `${name(by)} relance la partie`);
+        this.audio.play('click');
+      },
+      split: (p) => this.hud.toast(`Défaut du jeu : ${name(p)} ne voit plus la même partie que toi. Vous continuez chacun de votre côté.`, true, 12000),
+      apart: () => this.hud.toast("Absence trop longue : les autres ont continué sans toi. Ici, l'ordinateur prend leurs places.", true, 12000),
+      relief: (p) => {
+        const setup = this.config.players[p];
+        // Un camp vaincu n'a plus besoin de personne.
+        if (!match.isOut(p)) {
+          this.hud.toast(`${setup.name} n'est plus là : l'ordinateur prend sa place`, true, 8000);
+          this.audio.play('alert');
+          setup.name = `${setup.name} (IA)`;
+        }
+        setup.ai = match.level;
+      },
+    });
+  }
+
+  private drawHold(): void {
+    const { match, hold, pausedBy } = this;
+    if (!match || this.ended) return this.banner.clear();
+    if (hold) {
+      const others = this.config.players.filter((p, i) => i !== match.player && p.ai === null).length;
+      this.banner.wait(hold.players.map((p) => this.config.players[p].name), hold.left, hold.skip, hold.players.length === others);
+    } else if (pausedBy !== null) this.banner.pause(pausedBy === match.player ? null : this.config.players[pausedBy].name);
+    else this.banner.clear();
   }
 
   escape(): void {
@@ -374,7 +438,9 @@ export class Game {
   }
 
   private send(cmd: Command): void {
-    if (this.viewer >= 0) this.host?.send(cmd);
+    if (this.viewer < 0) return;
+    if (this.match) this.match.order(cmd);
+    else this.host?.send(cmd);
   }
 
   private receive(s: Snapshot): void {
@@ -468,6 +534,8 @@ export class Game {
     if (s.over && !this.ended) {
       this.ended = true;
       this.active = false;
+      this.match?.finish();
+      this.banner.clear();
       const names = this.config.players.map((p) => p.name);
       const won = this.viewer < 0 ? null : s.over.winners.includes(this.viewer);
       if (won !== null) this.audio.play(won ? 'win' : 'lose');
@@ -744,6 +812,7 @@ export class Game {
   /** Dépêches diplomatiques, appels des alliés. */
   private report(e: SimEvent, all: SimEvent[]): void {
     if (this.kind === 'stress') return;
+    if (e.t === 'defeat') this.match?.defeated(e.player);
     const n = this.diplo.news(e, all);
     if (n) {
       // Une offre a déjà son encadré, ou sa place dans le panneau.

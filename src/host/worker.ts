@@ -12,7 +12,7 @@ ctx.onmessage = (e: MessageEvent<ToHost>) => {
       if (r.snap.vis) transfer.push(r.snap.vis.buffer);
       ctx.postMessage(r, transfer);
     };
-    runner = new Runner(m.config, m.viewer, reply, m.from);
+    runner = new Runner(m.config, m.viewer, reply, m.from, m.net);
   } else {
     runner?.receive(m);
   }

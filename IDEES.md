@@ -6,9 +6,11 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+| 1 | Revenir dans une partie à plusieurs après une coupure ou un rechargement | moyen | Aujourd'hui, l'ordinateur garde le camp jusqu'à la fin |
+| 2 | Messages rapides entre joueurs, sauvegarde à plusieurs | moyen | Vient naturellement après le retour en partie : les deux demandent d'envoyer l'état complet |
+| 3 | Regarder une partie d'amis sans jouer | petit | Le mode observation existe déjà |
 
-Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée et le missile intercontinental, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée, le missile intercontinental et le jeu en ligne à plusieurs, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -72,4 +74,4 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 - Chaque ajout doit créer un **choix**, pas une corvée. Ce qui se répète s'automatise, comme les camions-citernes.
 - Tout doit se jouer **au doigt** sur un téléphone.
 - L'**IA** doit savoir s'en servir et s'en défendre avant que l'ajout soit livré.
-- Le moteur reste **déterministe**, sans quoi le multijoueur devient impossible.
+- Le moteur reste **déterministe**, sans quoi le jeu à plusieurs casse. Les tests de `tests/longue.test.ts` le vérifient à travers un réseau simulé.

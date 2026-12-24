@@ -1,38 +1,17 @@
 import { TEAM_COLORS } from '../render/palette';
-import { ABM_RELOAD, AGES, AGE_PATH, BUILDINGS, ICBM_FLIGHT, MAX_AGE, TPS, type AgeId } from '../sim/data';
+import { ABM_RELOAD, AGES, AGE_PATH, BUILDINGS, ICBM_FLIGHT, TPS, type AgeId } from '../sim/data';
 import { MAP_SIZES } from '../sim/map';
 import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
+import type { Match } from '../net/match';
+import { NATIONS, type Pact } from '../net/salon';
+import { eraHint, LEVELS, loadPrefs, PACTS, randomSeed, savePrefs, year } from './choices';
 import type { EndReport, Game } from './game';
 import { esc } from './hud';
 import { TOUCH } from './input';
 import { keyLabel } from './keys';
+import { Multi } from './multi';
 import { canExport, clearAuto, exportSave, FullError, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, type SaveMeta } from './saves';
-
-const LEVELS: { id: Difficulty; name: string; hint: string }[] = [
-  { id: 'easy', name: 'Facile', hint: 'Première attaque après 5 minutes, petites vagues. Idéal pour apprendre.' },
-  { id: 'normal', name: 'Normal', hint: "L'adversaire se retranche, s'étend et attaque dès 3 ou 4 minutes." },
-  { id: 'hard', name: 'Difficile', hint: 'Économie poussée et assauts combinés de fantassins, canons et chars.' },
-];
-
-/** « 1914-1918 » donne 1914 au départ et 1918 à l'arrivée. */
-const year = (age: AgeId, end: boolean): string => {
-  const y = AGES[age - 1].years;
-  return y.includes('-') ? y.split('-')[end ? 1 : 0] : "Aujourd'hui";
-};
-
-/** Ce qu'offre chaque âge : joué seul, au départ, à l'arrivée. */
-const ERAS: Record<AgeId, { only: string; from: string; to: string }> = {
-  1: { only: 'La Grande Guerre seulement : tranchées, mitrailleuses, premiers chars.', from: 'dans les tranchées', to: '' },
-  2: { only: 'Tout de suite les blindés rapides, les lance-roquettes, les avions et le radar.', from: 'avec les blindés et les avions à hélice', to: 'aux blindés et aux avions' },
-  3: { only: 'La Guerre froide seulement : hélicoptères, avions à réaction, missiles sol-air et champs de mines.', from: 'avec les hélicoptères et les missiles sol-air', to: 'aux hélicoptères et aux avions à réaction' },
-  4: { only: 'La Guerre de précision seulement : satellite, missiles de croisière et avion furtif.', from: "avec le satellite et l'avion furtif", to: 'aux missiles de croisière et aux avions furtifs' },
-  5: { only: 'Tout de suite les drones, le brouillage, les robots et les missiles guidés.', from: '', to: "aux drones d'aujourd'hui" },
-};
-const eraHint = (from: AgeId, to: AgeId): string =>
-  from === to
-    ? ERAS[from].only
-    : `Commence ${ERAS[from].from} et va jusqu'${ERAS[to].to}, en changeant ${to - from === 1 ? 'une fois' : `${to - from} fois`} d'âge au quartier général.`;
 
 const clock = (tick: number): string => {
   const s = Math.floor(tick / TPS);
@@ -51,69 +30,20 @@ const saveDetail = (m: SaveMeta): string =>
     .filter(Boolean)
     .join(', ');
 
-type Pact = 'free' | 'teams' | 'war';
-
-const PACTS: { id: Pact; name: string; hint: (camps: number) => string }[] = [
-  { id: 'free', name: 'Diplomatie', hint: () => 'Tous ennemis au départ. Trêves, alliances et trahisons se négocient en jeu.' },
-  {
-    id: 'teams',
-    name: 'Équipes',
-    hint: (n) => (n === 4 ? 'Toi et une IA contre deux autres. Alliances définitives, victoire commune.' : 'Toi et une IA contre une troisième. Alliance définitive, victoire commune.'),
-  },
-  { id: 'war', name: 'Guerre totale', hint: () => 'Chacun pour soi, aucun accord possible.' },
-];
-
-/** Pays imaginaires, tirés avec la carte. */
-const NATIONS = ['Valmarie', 'Karsovie', 'Nordange', 'Estravie', 'Morvanie', 'Belgarde'];
-
-interface Prefs {
-  camps: number;
-  pact: Pact;
-  level: Difficulty;
-  color: number;
-  from: AgeId;
-  to: AgeId;
-  /** Mode test : ressources illimitées et construction instantanée pour le joueur. */
-  sandbox: boolean;
-  /** Missiles intercontinentaux autorisés. */
-  icbm: boolean;
-}
-
-const KEY = 'ligne-de-front';
-
-function loadPrefs(): Prefs {
-  try {
-    const p = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<Prefs>;
-    const from = AGE_PATH.includes(p.from!) ? p.from! : 1;
-    return {
-      camps: MAP_SIZES[p.camps ?? 0] ? p.camps! : 2,
-      pact: PACTS.some((x) => x.id === p.pact) ? p.pact! : 'free',
-      level: LEVELS.some((l) => l.id === p.level) ? p.level! : 'easy',
-      color: Number.isInteger(p.color) && p.color! >= 0 && p.color! < TEAM_COLORS.length ? p.color! : 0,
-      from,
-      to: AGE_PATH.includes(p.to!) && p.to! >= from ? p.to! : MAX_AGE,
-      sandbox: p.sandbox === true,
-      icbm: p.icbm === true,
-    };
-  } catch {
-    return { camps: 2, pact: 'free', level: 'easy', color: 0, from: 1, to: MAX_AGE, sandbox: false, icbm: false };
-  }
-}
-
-const randomSeed = (): number => 1 + Math.floor(Math.random() * 9998);
-
 /** Menu principal, pause, aide et bilan. */
 export class Screens {
   private el = document.getElementById('screen')!;
-  private prefs = loadPrefs();
+  readonly prefs = loadPrefs();
+  private readonly multi = new Multi(this);
   private seed = randomSeed();
   private current: { config: GameConfig; kind: 'play' | 'watch' | 'stress' } | null = null;
 
-  constructor(private game: Game) {
+  constructor(readonly game: Game) {
     game.onPause = () => this.pause();
     game.onEnd = (r) => this.end(r);
     game.onAutoSave = () => void this.autosave();
     game.onQuickSave = () => {
+      if (game.match) return game.hud.toast('Pas de sauvegarde pendant une partie à plusieurs');
       if (game.canSave)
         this.store(true).then(
           () => game.hud.toast('Partie sauvegardée'),
@@ -122,12 +52,12 @@ export class Screens {
     };
   }
 
-  private show(html: string, veil: boolean): void {
+  show(html: string, veil: boolean): void {
     this.el.className = veil ? 'veil' : '';
     this.el.innerHTML = html;
   }
 
-  private on(id: string, fn: () => void): void {
+  on(id: string, fn: () => void): void {
     document.getElementById(id)!.addEventListener('click', () => {
       this.game.audio.unlock();
       this.game.audio.play('click');
@@ -253,14 +183,6 @@ export class Screens {
     this.el.className = '';
   }
 
-  private savePrefs(): void {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(this.prefs));
-    } catch {
-      // Stockage refusé : les choix ne seront pas retenus.
-    }
-  }
-
   demo(): void {
     this.game.start(
       {
@@ -286,6 +208,7 @@ export class Screens {
         <h1>Ligne de front</h1>
         <p class="lead">Des tranchées de 1914 aux drones d'aujourd'hui. Bâtis ta base, modernise ton armée, perce le front.</p>
         ${last ? `<button type="button" class="alt last" id="last"><b>Reprendre ta partie</b><small>${esc(saveTitle(last))}</small></button>` : ''}
+        <button type="button" class="alt last" id="multi"><b>Jouer à plusieurs</b><small>De 2 à 4 joueurs, chacun sur son appareil</small></button>
         <fieldset class="field"><legend>Époque</legend>
           <div class="span">
             <b>De</b><div class="seg" id="from" role="group" aria-label="Époque de départ">${AGE_PATH.map((a) => `<button type="button" data-v="${a}">${year(a, false)}</button>`).join('')}</div>
@@ -360,7 +283,7 @@ export class Screens {
       input.value = String(this.seed);
     });
     this.on('play', () => {
-      this.savePrefs();
+      savePrefs(this.prefs);
       this.launch('play', this.setup(true));
     });
     this.on('watch', () => this.launch('watch', this.setup(false)));
@@ -376,6 +299,7 @@ export class Screens {
         ],
       }),
     );
+    this.on('multi', () => this.multi.door());
     this.on('help', () => this.help(() => this.menu()));
     this.on('load', () => this.saves(() => this.menu()));
     if (last)
@@ -420,6 +344,67 @@ export class Screens {
     this.game.start(config, kind);
   }
 
+  /** Partie lancée depuis un salon. */
+  launchMatch(m: Match): void {
+    this.current = { config: m.start.config, kind: 'play' };
+    this.close();
+    this.game.audio.play('ready');
+    this.game.start(m.start.config, 'play', undefined, m);
+  }
+
+  /** Suit le lien d'une invitation. Faux s'il n'y en a pas. */
+  invited(): boolean {
+    const code = Multi.invited();
+    if (code) this.multi.enter(code, false);
+    return code !== null;
+  }
+
+  /** Menu d'une partie à plusieurs, qui continue pendant ce temps. */
+  private matchMenu(m: Match): void {
+    const play = this.game.kind === 'play';
+    this.show(
+      `<div class="card mid" role="dialog" aria-label="Menu">
+        <h1>Menu</h1>
+        <p class="lead">${m.paused ? 'La partie est en pause pour tous.' : 'La partie continue pendant ce temps.'}</p>
+        <button type="button" class="go" id="resume">Revenir à la partie</button>
+        <button type="button" class="alt" id="hold-all">${m.paused ? 'Reprendre pour tous' : 'Mettre en pause pour tous'}</button>
+        <button type="button" class="alt" id="help">Commandes</button>
+        ${play ? '<button type="button" class="alt" id="giveup">Capituler</button>' : ''}
+        <button type="button" class="alt" id="quit">Quitter la partie</button>
+        <p class="note" id="menu-note" role="status"></p>
+      </div>`,
+      true,
+    );
+    this.on('resume', () => this.resume());
+    this.on('hold-all', () => {
+      m.setPaused(!m.paused);
+      this.resume();
+    });
+    this.on('help', () =>
+      this.help(() => {
+        this.close();
+        this.pause();
+      }),
+    );
+    // Un geste sans retour, sur un petit écran : à confirmer.
+    const sure = (id: string, text: string, note: string, act: () => void): void => {
+      this.on(id, () => {
+        const b = document.getElementById(id)!;
+        if (b.classList.contains('sure')) return act();
+        for (const x of document.querySelectorAll('.alt.sure')) x.classList.remove('sure');
+        b.classList.add('sure');
+        b.textContent = text;
+        document.getElementById('menu-note')!.textContent = note;
+      });
+    };
+    if (play)
+      sure('giveup', 'Confirmer la capitulation', 'Ton camp sera détruit et tu pourras regarder la suite.', () => {
+        this.resume();
+        this.game.surrender();
+      });
+    sure('quit', 'Confirmer le départ', play ? "L'ordinateur prendra ta place. Tu retrouveras le salon." : 'Tu retrouveras le salon.', () => this.multi.back());
+  }
+
   pause(): void {
     if (this.el.innerHTML) {
       // Échap referme aussi le menu de pause.
@@ -428,6 +413,7 @@ export class Screens {
     }
     this.game.setPaused(true);
     this.game.refreshCommands();
+    if (this.multi.match) return this.matchMenu(this.multi.match);
     const play = this.game.kind === 'play';
     this.show(
       `<div class="card mid" role="dialog" aria-label="Pause">
@@ -505,6 +491,7 @@ export class Screens {
     ];
     const rules: [string, string][] = [
       ['Sauvegarde', `Menu, puis Sauvegarder${TOUCH ? '' : ' (ou Ctrl + S)'}. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.`],
+      ['À plusieurs', "Un salon s'ouvre depuis le menu principal : envoie le lien ou le code. En partie, ouvrir le menu n'arrête pas les autres ; il propose une pause pour tous. Un joueur parti est remplacé par l'ordinateur."],
       ['Aviation', `${TOUCH ? 'Touche' : 'Clic droit sur'} une cible pour la frapper, ailleurs pour patrouiller. Les appareils rentrent seuls se réarmer et faire le plein, quatre par base.`],
       ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. Sans pétrole, un appareil attend au sol."],
       ['Véhicules', "Dès 1936, ils font le plein près du quartier général, d'un dépôt, d'un arsenal ou d'une raffinerie. Goutte orange : presque à sec. Un véhicule en panne se traîne, mais tire encore."],
@@ -539,6 +526,7 @@ export class Screens {
   }
 
   private end(r: EndReport): void {
+    const net = this.multi.match !== null;
     clearAuto(this.game.id);
     const m = Math.floor(r.tick / TPS / 60);
     const s = String(Math.floor(r.tick / TPS) % 60).padStart(2, '0');
@@ -560,7 +548,7 @@ export class Screens {
         <table><thead><tr><th>Camp</th><th>Formées</th><th>Perdues</th><th>Détruits</th><th>Bâtis</th><th>Acier</th></tr></thead>
         <tbody>${r.rows.map((x) => `<tr><td>${esc(x.name)}</td><td>${x.trained}</td><td>${x.losses}</td><td>${x.kills}</td><td>${x.built}</td><td>${x.steel}</td></tr>`).join('')}</tbody></table>
         ${r.early ? '<button type="button" class="go" id="stay">Observer la suite</button>' : ''}
-        <button type="button" class="${r.early ? 'alt' : 'go'}" id="again">Rejouer cette carte</button>
+        <button type="button" class="${r.early ? 'alt' : 'go'}" id="again">${net ? 'Retour au salon' : 'Rejouer cette carte'}</button>
         <button type="button" class="alt" id="quit">Menu principal</button>
       </div>`,
       true,
@@ -570,7 +558,10 @@ export class Screens {
         this.close();
         this.game.spectate();
       });
-    this.on('again', () => this.launch(this.current!.kind, this.current!.config));
-    this.on('quit', () => this.menu());
+    this.on('again', () => (net ? this.multi.back() : this.launch(this.current!.kind, this.current!.config)));
+    this.on('quit', () => {
+      if (net) this.multi.leave();
+      this.menu();
+    });
   }
 }

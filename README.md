@@ -2,7 +2,7 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, des camions marchands relient les camps en paix, et le dernier âge se joue aussi en orbite et dans les réseaux. Une case du menu ajoute les missiles intercontinentaux.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, des camions marchands relient les camps en paix, et le dernier âge se joue aussi en orbite et dans les réseaux. Une case du menu ajoute les missiles intercontinentaux. On joue seul contre l'ordinateur, ou [à plusieurs](#jouer-à-plusieurs) en ligne.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ npm run build    # produit dist/index.html, un seul fichier autonome
 
 ## Test de connexion
 
-`connexion.html`, mis en ligne à côté du jeu, prépare le mode à plusieurs. Deux personnes ouvrent la page avec le même code : elle dit si leurs navigateurs peuvent se parler directement, avec quel délai, et si leurs appareils calculent exactement la même partie. La liaison passe par [Trystero](https://github.com/dmotz/trystero) (WebRTC), sans compte ni serveur : des relais publics servent seulement à se trouver. Pour y travailler : `npx vite --config vite.connexion.config.ts`, puis `/connexion.html`.
+`connexion.html`, mis en ligne à côté du jeu, sert quand deux joueurs n'arrivent pas à se relier. Ils ouvrent la page avec le même code : elle dit si leurs navigateurs peuvent se parler directement, avec quel délai, et si leurs appareils calculent exactement la même partie. La liaison passe par [Trystero](https://github.com/dmotz/trystero) (WebRTC), sans compte ni serveur : des relais publics servent seulement à se trouver. Pour y travailler : `npx vite --config vite.connexion.config.ts`, puis `/connexion.html`.
 
 ## Mise en ligne
 
@@ -242,6 +242,21 @@ Il lance aussi des **cyberattaques** (60 acier, 30 pétrole, toutes les 80 secon
 
 Un espion entré dans un datacenter peut y voler n'importe quelle amélioration.
 
+## Jouer à plusieurs
+
+De 2 à 4 joueurs, chacun sur son ordinateur ou son téléphone, sans inscription. « Jouer à plusieurs » ouvre un salon : envoie le lien, ou dicte le code de six caractères. Il n'y a pas de liste publique, on n'entre que sur invitation.
+
+- Celui qui ouvre le salon règle la partie : époque, nombre de camps, relations, carte, missiles. Chacun choisit son nom, sa couleur, et son équipe s'il y en a. S'il s'en va, un autre prend la main.
+- L'ordinateur tient les camps libres. On peut donc jouer à deux contre lui, l'un contre l'autre, à deux contre deux, ou négocier à trois ou quatre.
+- Un ordre part chez tous et s'exécute au même moment partout, 0,2 à 0,6 seconde plus tard selon la liaison.
+- Ouvrir le menu n'arrête pas la partie. Le menu propose une **pause pour tous**, que chacun peut lever.
+- Si un joueur ne répond plus, la partie l'attend une minute, avec un compte à rebours, et reprend où elle en était s'il revient. Passé ce délai, ou s'il quitte la partie, l'ordinateur prend son camp. Après 10 secondes, les autres peuvent aussi choisir de ne plus attendre.
+- La vitesse reste à ×1, et ces parties ne se sauvegardent pas encore.
+
+Il n'y a pas de serveur de jeu. Des relais publics servent à se trouver, puis les navigateurs se parlent directement et échangent donc leurs adresses IP : joue avec des gens que tu connais. Si deux joueurs d'une partie à trois ou quatre n'arrivent pas à se relier, un troisième fait passer leurs messages. Certains réseaux d'entreprise ou d'hôtel refusent toute liaison directe : la [page de test](#test-de-connexion) le dit.
+
+Tous les joueurs doivent avoir la même version du jeu. Le salon la compare, et demande de recharger la page si elle diffère.
+
 ## Plusieurs camps
 
 À trois ou quatre camps, le menu propose trois sortes de relations :
@@ -282,17 +297,27 @@ Pour les deux dernières commandes, `AGES=1-5` joue de 1914 à aujourd'hui et `A
 | `src/sim` | Règles du jeu, sans affichage. Déterministe : mêmes ordres, même partie. |
 | `src/ai` | IA adverse. Elle passe par les mêmes ordres que le joueur et ne triche pas. |
 | `src/host` | Fait tourner les règles dans un Web Worker, à 20 pas par seconde. |
+| `src/net` | Jeu à plusieurs : liaison directe, relais entre joueurs, tours verrouillés, salon. |
 | `src/render` | Affichage 3D (Three.js), modèles construits par le code. |
 | `src/client` | Interface, commandes, mini-carte, sons, menus. |
 
-Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométriques, dont le résultat peut varier d'un navigateur à l'autre ; un test le vérifie. C'est ce qui permettra le multijoueur en n'échangeant que les ordres. L'équilibrage est regroupé dans `src/sim/data.ts`.
+Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométriques, dont le résultat peut varier d'un navigateur à l'autre ; un test le vérifie. À plusieurs, seuls les ordres circulent, et chaque appareil calcule toute la partie :
+
+- `link.ts` est le seul fichier qui connaît Trystero.
+- `mesh.ts` livre chaque message à tous, dans l'ordre, par un tiers s'il le faut, et renvoie ce qui s'est perdu.
+- `lockstep.ts` découpe la partie en tours d'un dixième de seconde. Un tour ne se joue qu'une fois reçus les ordres de tous. Quand un joueur part, les autres se mettent d'accord sur son dernier tour, pour que l'IA le remplace au même instant partout. Une empreinte de la partie est comparée toutes les cinq secondes.
+- `salon.ts` tient la liste des joueurs et les réglages.
+
+Les tests simulent des réseaux lents, coupés, ou des départs au même moment. `LONGUE=15 npx vitest run tests/longue.test.ts` joue des parties de quinze minutes à travers ce réseau.
+
+L'équilibrage est regroupé dans `src/sim/data.ts`.
 
 ## Limites actuelles
 
-- Pas encore de multijoueur.
+- À plusieurs, un joueur qui recharge la page ne peut pas reprendre son camp, et la partie ne se sauvegarde pas.
 - Les sauvegardes ne suivent pas d'un appareil à l'autre sans passer par un fichier.
 - Une sauvegarde faite avec une version plus récente du jeu peut être refusée par une plus ancienne.
 
 ## Suite prévue
 
-Le multijoueur en ligne est l'objectif. Les autres idées, classées par priorité, sont dans [IDEES.md](IDEES.md).
+Pour le jeu à plusieurs : revenir dans une partie quittée, la sauvegarder, s'envoyer des messages rapides. Les autres idées, classées par priorité, sont dans [IDEES.md](IDEES.md).
