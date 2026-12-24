@@ -1161,6 +1161,13 @@ export class World {
     this.brains.splice(at < 0 ? this.brains.length : at, 0, new AiBrain(player, level, this.config));
   }
 
+  /** Le joueur est de retour : l'IA lui rend son camp en l'état. */
+  restore(player: PlayerId): void {
+    this.players[player].setup.ai = null;
+    const at = this.brains.findIndex((b) => b.player === player);
+    if (at >= 0) this.brains.splice(at, 1);
+  }
+
   private defeat(p: Player): void {
     if (p.defeated) return;
     p.defeated = true;

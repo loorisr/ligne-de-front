@@ -144,6 +144,7 @@ Le **marché** (140 acier, après la caserne) sert à deux choses.
 - La partie est enregistrée **toute seule** toutes les 90 secondes, quand la page passe en arrière-plan et quand on la quitte. Le menu propose alors « Reprendre ta partie ».
 - **Sauvegarder** et **Charger** sont dans le menu de pause ; « Sauvegardes » dans le menu principal.
 - Tout reste dans le navigateur. **Exporter** crée un fichier, qu'**Importer un fichier** rouvre sur un autre appareil.
+- Une partie à plusieurs se reprend [dans un salon](#jouer-à-plusieurs), avec les mêmes joueurs ou d'autres.
 - Une partie rechargée continue exactement comme elle aurait continué : positions, ordres en cours, brouillard, accords et intentions des IA.
 
 ## Mode test
@@ -251,7 +252,12 @@ De 2 à 4 joueurs, chacun sur son ordinateur ou son téléphone, sans inscriptio
 - Un ordre part chez tous et s'exécute au même moment partout, 0,2 à 0,6 seconde plus tard selon la liaison.
 - Ouvrir le menu n'arrête pas la partie. Le menu propose une **pause pour tous**, que chacun peut lever.
 - Si un joueur ne répond plus, la partie l'attend une minute, avec un compte à rebours, et reprend où elle en était s'il revient. Passé ce délai, ou s'il quitte la partie, l'ordinateur prend son camp. Après 10 secondes, les autres peuvent aussi choisir de ne plus attendre.
-- La vitesse reste à ×1, et ces parties ne se sauvegardent pas encore.
+- **On peut revenir.** Une page rechargée ramène toute seule dans la partie, en quelques secondes. Après un vrai départ, rouvrir le lien suffit : le salon montre la partie en cours et les places que l'ordinateur garde. Un ami peut aussi prendre l'une d'elles.
+- Après une longue coupure de réseau, chacun a pu continuer de son côté. Dès que la liaison revient, tout le monde se retrouve dans une seule partie : celle qui réunit le plus de joueurs, sinon la plus avancée.
+- Le bouton **Message**, ou la touche Entrée, envoie une phrase toute prête ou quelques mots, à tous ou aux seuls alliés.
+- La vitesse reste à ×1.
+
+La partie s'enregistre toutes les 90 secondes chez chaque joueur, et quand l'un d'eux choisit « Sauvegarder pour tous » (ou Ctrl + S). Pour la **reprendre un autre jour**, un seul la charge depuis le menu : un salon s'ouvre, il envoie le lien, et chacun retrouve sa place. L'ordinateur joue pour les absents, qui peuvent arriver en cours de partie.
 
 Il n'y a pas de serveur de jeu. Des relais publics servent à se trouver, puis les navigateurs se parlent directement et échangent donc leurs adresses IP : joue avec des gens que tu connais. Si deux joueurs d'une partie à trois ou quatre n'arrivent pas à se relier, un troisième fait passer leurs messages. Certains réseaux d'entreprise ou d'hôtel refusent toute liaison directe : la [page de test](#test-de-connexion) le dit.
 
@@ -305,19 +311,26 @@ Le moteur n'utilise ni `Math.random`, ni l'heure, ni les fonctions trigonométri
 
 - `link.ts` est le seul fichier qui connaît Trystero.
 - `mesh.ts` livre chaque message à tous, dans l'ordre, par un tiers s'il le faut, et renvoie ce qui s'est perdu.
-- `lockstep.ts` découpe la partie en tours d'un dixième de seconde. Un tour ne se joue qu'une fois reçus les ordres de tous. Quand un joueur part, les autres se mettent d'accord sur son dernier tour, pour que l'IA le remplace au même instant partout. Une empreinte de la partie est comparée toutes les cinq secondes.
-- `salon.ts` tient la liste des joueurs et les réglages.
+- `lockstep.ts` découpe la partie en tours d'un dixième de seconde. Un tour ne se joue qu'une fois reçus les ordres de tous. Quand un joueur part, les autres se mettent d'accord sur son dernier tour, pour que l'IA le remplace au même instant partout. Une empreinte de la partie est comparée toutes les cinq secondes ; celui dont le calcul s'écarte des autres reprend leur partie.
+- `match.ts` relie le moteur, les ordres et les autres joueurs. Pour accueillir quelqu'un, tous enregistrent la partie au même tour, le premier joueur lui envoie cet état, et il suit la partie avant de reprendre son camp.
+- `salon.ts` tient la liste des joueurs et les réglages, `party.ts` réunit le tout.
 
-Les tests simulent des réseaux lents, coupés, ou des départs au même moment. `LONGUE=15 npx vitest run tests/longue.test.ts` joue des parties de quinze minutes à travers ce réseau.
+Les tests simulent des réseaux lents, coupés, ou des départs au même moment. `LONGUE=15 npx vitest run tests/longue.test.ts` joue des parties de quinze minutes à travers ce réseau. `TEMPETE=200 npx vitest run tests/tempete.test.ts` tire au sort des rechargements, des pages tuées, des téléphones endormis et des coupures, puis vérifie que tout le monde finit dans la même partie.
 
 L'équilibrage est regroupé dans `src/sim/data.ts`.
 
 ## Limites actuelles
 
-- À plusieurs, un joueur qui recharge la page ne peut pas reprendre son camp, et la partie ne se sauvegarde pas.
+- À plusieurs, si tous les joueurs ferment la page, la partie s'arrête : on la reprend à la dernière sauvegarde.
 - Les sauvegardes ne suivent pas d'un appareil à l'autre sans passer par un fichier.
 - Une sauvegarde faite avec une version plus récente du jeu peut être refusée par une plus ancienne.
 
 ## Suite prévue
 
-Pour le jeu à plusieurs : revenir dans une partie quittée, la sauvegarder, s'envoyer des messages rapides. Les autres idées, classées par priorité, sont dans [IDEES.md](IDEES.md).
+Les idées, classées par priorité, sont dans [IDEES.md](IDEES.md).
+
+## Licence
+
+Copyright © 2026 loorisr. *Ligne de front* est un logiciel libre, sous [licence publique générale GNU Affero, version 3](LICENSE) (`AGPL-3.0-only`) : chacun peut l'utiliser, l'étudier, le modifier et le partager. Qui en propose une version modifiée, même simplement en ligne, doit en donner le code sous la même licence. Il est fourni sans aucune garantie.
+
+Le jeu embarque Three.js, Trystero et noble-secp256k1 (licence MIT), et les polices Barlow, Barlow Condensed et Stardos Stencil (SIL Open Font License 1.1). Leurs textes sont dans le jeu : menu principal, « Crédits et licences ».

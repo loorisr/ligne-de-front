@@ -6,14 +6,15 @@ import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
 import type { Match } from '../net/match';
 import { NATIONS, type Pact } from '../net/salon';
 import { eraHint, LEVELS, loadPrefs, PACTS, randomSeed, savePrefs, year } from './choices';
+import { credits, SOURCE } from './credits';
 import type { EndReport, Game } from './game';
 import { esc } from './hud';
 import { TOUCH } from './input';
 import { keyLabel } from './keys';
 import { Multi } from './multi';
-import { canExport, clearAuto, exportSave, FullError, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, type SaveMeta } from './saves';
+import { canExport, clearAuto, exportSave, FullError, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, type ClientSave, type SaveFile, type SaveMeta } from './saves';
 
-const clock = (tick: number): string => {
+export const clock = (tick: number): string => {
   const s = Math.floor(tick / TPS);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
@@ -21,8 +22,9 @@ const saveTitle = (m: SaveMeta): string => `${AGES.find((a) => a.id === m.age)?.
 const saveDetail = (m: SaveMeta): string =>
   [
     new Date(m.date).toLocaleString('fr-FR', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }),
+    m.net ? `à plusieurs, avec ${m.net.was.filter((w, i) => w && i !== m.net!.player).join(' et ')}` : '',
     m.camps > 2 ? `${Number(m.camps)} camps` : '',
-    (LEVELS.find((l) => l.id === m.level)?.name ?? '').toLowerCase(),
+    m.net ? '' : (LEVELS.find((l) => l.id === m.level)?.name ?? '').toLowerCase(),
     m.sandbox ? 'mode test' : '',
     m.watch ? 'observation' : '',
     m.auto ? 'enregistrée automatiquement' : '',
@@ -43,13 +45,14 @@ export class Screens {
     game.onEnd = (r) => this.end(r);
     game.onAutoSave = () => void this.autosave();
     game.onQuickSave = () => {
-      if (game.match) return game.hud.toast('Pas de sauvegarde pendant une partie à plusieurs');
+      if (game.match) return game.over ? undefined : game.match.askSave();
       if (game.canSave)
         this.store(true).then(
           () => game.hud.toast('Partie sauvegardée'),
           (e) => game.hud.toast(this.why(e), true, 6000),
         );
     };
+    game.onMatchSave = (file, by) => this.keep(file, by);
   }
 
   show(html: string, veil: boolean): void {
@@ -76,6 +79,28 @@ export class Screens {
       : 'Sauvegarde impossible : le moteur ne répond pas.';
   }
 
+  /** Partie à plusieurs : chacun en garde une copie, et n'importe lequel pourra la reprendre. */
+  private keep(file: SaveFile, by: number | null): void {
+    const { hud, match } = this.game;
+    try {
+      if (by === null) return writeAuto(file);
+      writeSave(file, true);
+      hud.toast(by === match?.player ? 'Partie sauvegardée chez tous les joueurs' : `${file.net!.was[by] || 'Un joueur'} a sauvegardé la partie : tu en as une copie`);
+    } catch (e) {
+      if (by !== null || !this.autoFailed) hud.toast(this.why(e), true, 6000);
+      this.autoFailed ||= by === null;
+    }
+  }
+
+  /** Ce que la dernière sauvegarde de cette partie retient de notre vue. */
+  lastGlance(game: string): ClientSave | undefined {
+    try {
+      return parseSave(rawSave(listSaves().find((m) => m.game === game)!.id)).client;
+    } catch {
+      return undefined;
+    }
+  }
+
   private autoFailed = false;
 
   private async autosave(): Promise<void> {
@@ -98,6 +123,10 @@ export class Screens {
   private restore(id: string): boolean {
     try {
       const file = parseSave(rawSave(id));
+      if (file.net) {
+        this.multi.reopen(file);
+        return true;
+      }
       const config = file.host.world.config;
       this.current = { config, kind: file.kind };
       this.close();
@@ -110,17 +139,17 @@ export class Screens {
     }
   }
 
-  /** Liste des sauvegardes. */
-  private saves(back: () => void, note = '', bad = false): void {
-    const list = listSaves();
+  /** Liste des sauvegardes. `pick` : celle que l'on reprend au salon, parmi les parties à plusieurs. */
+  saves(back: () => void, note = '', bad = false, pick?: (file: SaveFile) => void): void {
+    const list = listSaves().filter((m) => !pick || m.net);
     this.show(
       `<div class="card mid" role="dialog" aria-label="Charger une partie">
         <h1>Sauvegardes</h1>
-        <p class="lead">${list.length ? 'Elles restent dans ce navigateur. Un fichier exporté peut être rouvert sur un autre appareil.' : 'Aucune sauvegarde pour le moment. Ta partie en cours est enregistrée toute seule toutes les 90 secondes.'}</p>
+        <p class="lead">${list.length ? 'Elles restent dans ce navigateur. Un fichier exporté peut être rouvert sur un autre appareil.' : 'Aucune sauvegarde pour le moment. Ta partie en cours est enregistrée toute seule toutes les 90 secondes.'}${pick ? ' Une partie à plusieurs est gardée chez chaque joueur : un seul suffit pour la reprendre.' : ''}</p>
         <div id="saves">${list
           .map(
             (m) => `<article data-id="${esc(m.id)}"><p><b>${esc(saveTitle(m))}</b><small>${esc(saveDetail(m))}</small></p>
-              <div class="acts"><button type="button" class="yes" data-act="load">Charger</button><button type="button" data-act="export" hidden>Exporter</button><button type="button" data-act="remove">Supprimer</button></div></article>`,
+              <div class="acts"><button type="button" class="yes" data-act="load">${pick ? 'Choisir' : 'Charger'}</button><button type="button" data-act="export" hidden>Exporter</button><button type="button" data-act="remove">Supprimer</button></div></article>`,
           )
           .join('')}</div>
         <p class="note${bad ? ' bad' : ''}" id="save-note" role="status">${esc(note)}</p>
@@ -145,15 +174,23 @@ export class Screens {
       if (!b || !id) return;
       this.game.audio.unlock();
       this.game.audio.play('click');
-      if (b.dataset.act === 'load') {
+      const broken = 'Sauvegarde illisible : elle est abîmée ou vient d’une autre version du jeu.';
+      if (b.dataset.act === 'load' && pick) {
+        try {
+          pick(parseSave(rawSave(id)));
+        } catch (err) {
+          console.error(err);
+          say(broken, true);
+        }
+      } else if (b.dataset.act === 'load') {
         this.leave(() => {
-          if (!this.restore(id)) say('Sauvegarde illisible : elle est abîmée ou vient d’une autre version du jeu.', true);
+          if (!this.restore(id)) say(broken, true);
         });
       } else if (b.dataset.act === 'export') {
         void exportSave(id).then((ok) => say(ok ? 'Fichier enregistré.' : "Le fichier n'a pas été enregistré.", !ok));
       } else if (b.classList.contains('no')) {
         removeSave(id);
-        this.saves(back, 'Sauvegarde supprimée.');
+        this.saves(back, 'Sauvegarde supprimée.', false, pick);
       } else {
         b.classList.add('no');
         b.textContent = 'Confirmer ?';
@@ -169,7 +206,7 @@ export class Screens {
       if (!file) return;
       try {
         importSave(await file.text());
-        this.saves(back, 'Sauvegarde importée.');
+        this.saves(back, 'Sauvegarde importée.', false, pick);
       } catch (e) {
         say(e instanceof FullError ? this.why(e) : "Ce fichier n'est pas une sauvegarde du jeu, ou il est abîmé.", true);
         input.value = '';
@@ -202,12 +239,12 @@ export class Screens {
   menu(): void {
     if (this.game.kind !== 'demo') this.demo();
     this.current = null;
-    const last = listSaves().find((m) => m.auto);
+    const last = listSaves().find((m) => m.auto || m.net);
     this.show(
       `<main class="card side">
         <h1>Ligne de front</h1>
         <p class="lead">Des tranchées de 1914 aux drones d'aujourd'hui. Bâtis ta base, modernise ton armée, perce le front.</p>
-        ${last ? `<button type="button" class="alt last" id="last"><b>Reprendre ta partie</b><small>${esc(saveTitle(last))}</small></button>` : ''}
+        ${last ? `<button type="button" class="alt last" id="last"><b>Reprendre ta partie${last.net ? ' à plusieurs' : ''}</b><small>${esc(saveTitle(last))}</small></button>` : ''}
         <button type="button" class="alt last" id="multi"><b>Jouer à plusieurs</b><small>De 2 à 4 joueurs, chacun sur son appareil</small></button>
         <fieldset class="field"><legend>Époque</legend>
           <div class="span">
@@ -246,6 +283,7 @@ export class Screens {
           <button type="button" class="alt" id="watch">Observer les IA</button>
           <button type="button" class="alt" id="stress">Test à 1 000 unités</button>
         </div>
+        <p class="legal">Logiciel libre, licence AGPL v3. <a href="${SOURCE}" target="_blank" rel="noopener">Code source</a> <button type="button" id="credits">Crédits et licences</button></p>
       </main>`,
       false,
     );
@@ -301,6 +339,7 @@ export class Screens {
     );
     this.on('multi', () => this.multi.door());
     this.on('help', () => this.help(() => this.menu()));
+    this.on('credits', () => this.credits());
     this.on('load', () => this.saves(() => this.menu()));
     if (last)
       this.on('last', () => {
@@ -345,11 +384,11 @@ export class Screens {
   }
 
   /** Partie lancée depuis un salon. */
-  launchMatch(m: Match): void {
+  launchMatch(m: Match, glance?: ClientSave): void {
     this.current = { config: m.start.config, kind: 'play' };
     this.close();
     this.game.audio.play('ready');
-    this.game.start(m.start.config, 'play', undefined, m);
+    this.game.start(m.start.config, 'play', undefined, m, glance);
   }
 
   /** Suit le lien d'une invitation. Faux s'il n'y en a pas. */
@@ -368,6 +407,7 @@ export class Screens {
         <p class="lead">${m.paused ? 'La partie est en pause pour tous.' : 'La partie continue pendant ce temps.'}</p>
         <button type="button" class="go" id="resume">Revenir à la partie</button>
         <button type="button" class="alt" id="hold-all">${m.paused ? 'Reprendre pour tous' : 'Mettre en pause pour tous'}</button>
+        ${play ? '<button type="button" class="alt" id="save">Sauvegarder pour tous</button>' : ''}
         <button type="button" class="alt" id="help">Commandes</button>
         ${play ? '<button type="button" class="alt" id="giveup">Capituler</button>' : ''}
         <button type="button" class="alt" id="quit">Quitter la partie</button>
@@ -398,11 +438,16 @@ export class Screens {
       });
     };
     if (play)
+      this.on('save', () => {
+        m.askSave();
+        this.resume();
+      });
+    if (play)
       sure('giveup', 'Confirmer la capitulation', 'Ton camp sera détruit et tu pourras regarder la suite.', () => {
         this.resume();
         this.game.surrender();
       });
-    sure('quit', 'Confirmer le départ', play ? "L'ordinateur prendra ta place. Tu retrouveras le salon." : 'Tu retrouveras le salon.', () => this.multi.back());
+    sure('quit', 'Confirmer le départ', play ? "L'ordinateur prendra ta place. Tu pourras la reprendre depuis le salon." : 'Tu retrouveras le salon.', () => this.multi.back());
   }
 
   pause(): void {
@@ -465,6 +510,17 @@ export class Screens {
     this.game.refreshCommands();
   }
 
+  credits(): void {
+    this.show(
+      `<div class="card mid credits" role="dialog" aria-label="Crédits et licences">
+        <h1>Crédits</h1>${credits()}
+        <button type="button" class="go" id="back">Retour</button>
+      </div>`,
+      true,
+    );
+    this.on('back', () => this.menu());
+  }
+
   private help(back: () => void): void {
     const k = keyLabel;
     const keyboard: [string, string][] = [
@@ -491,7 +547,9 @@ export class Screens {
     ];
     const rules: [string, string][] = [
       ['Sauvegarde', `Menu, puis Sauvegarder${TOUCH ? '' : ' (ou Ctrl + S)'}. La partie est aussi enregistrée toute seule toutes les 90 secondes et quand tu la quittes.`],
-      ['À plusieurs', "Un salon s'ouvre depuis le menu principal : envoie le lien ou le code. En partie, ouvrir le menu n'arrête pas les autres ; il propose une pause pour tous. Un joueur parti est remplacé par l'ordinateur."],
+      ['À plusieurs', "Un salon s'ouvre depuis le menu principal : envoie le lien ou le code. En partie, ouvrir le menu n'arrête pas les autres ; il propose une pause pour tous. Un joueur parti est remplacé par l'ordinateur jusqu'à son retour : il lui suffit de rouvrir le lien."],
+      ['Partie à reprendre', "À plusieurs, sauvegarder garde une copie chez chaque joueur. Un autre jour, l'un de vous la charge : un salon s'ouvre, et chacun y retrouve sa place."],
+      ['Messages', `${TOUCH ? 'Bouton « Message » en haut' : 'Entrée'} : une phrase toute prête ou quelques mots, à tous ou aux alliés seulement.`],
       ['Aviation', `${TOUCH ? 'Touche' : 'Clic droit sur'} une cible pour la frapper, ailleurs pour patrouiller. Les appareils rentrent seuls se réarmer et faire le plein, quatre par base.`],
       ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. Sans pétrole, un appareil attend au sol."],
       ['Véhicules', "Dès 1936, ils font le plein près du quartier général, d'un dépôt, d'un arsenal ou d'une raffinerie. Goutte orange : presque à sec. Un véhicule en panne se traîne, mais tire encore."],
@@ -528,6 +586,7 @@ export class Screens {
   private end(r: EndReport): void {
     const net = this.multi.match !== null;
     clearAuto(this.game.id);
+    this.multi.tear();
     const m = Math.floor(r.tick / TPS / 60);
     const s = String(Math.floor(r.tick / TPS) % 60).padStart(2, '0');
     const title = r.nobody ? 'Match nul' : r.won === null ? 'Fin des combats' : r.won ? 'Victoire' : 'Défaite';

@@ -262,7 +262,9 @@ export class Hud {
     grid.addEventListener('contextmenu', (e) => e.preventDefault());
     $('steps').innerHTML = STEPS.map((s) => `<li>${esc(s.text)}</li>`).join('');
     document.addEventListener('pointerover', (e) => {
-      const t = (e.target as HTMLElement).closest?.<HTMLElement>('[data-tip],.cmd');
+      const over = (e.target as HTMLElement).closest?.<HTMLElement>('[data-tip],.cmd');
+      // Au doigt, l'infobulle d'un bouton du haut couvrirait le panneau qu'il vient d'ouvrir.
+      const t = e.pointerType === 'touch' && over?.closest('#status') ? null : over;
       if (t === this.tipFor) return;
       this.tipFor = t ?? null;
       this.showTip();

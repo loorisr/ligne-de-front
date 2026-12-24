@@ -2,6 +2,7 @@
   "name": "ligne-de-front",
   "version": "0.1.0",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "description": "Jeu de stratégie en temps réel, de 1914 à aujourd'hui, dans le navigateur.",
   "scripts": {

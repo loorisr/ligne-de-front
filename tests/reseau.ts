@@ -84,6 +84,8 @@ export class SimNode {
   snap: Snapshot | null = null;
   relieved: PlayerId[] = [];
   splits: PlayerId[] = [];
+  /** Fois où notre calcul était en minorité. */
+  stray = 0;
   /** Fois où les autres nous ont remplacés. */
   apart = 0;
   pauses: boolean[] = [];
@@ -147,9 +149,11 @@ export class SimNode {
         },
         speed: (v) => this.runner!.receive({ type: 'speed', value: v }),
         relief: (p) => this.relieved.push(p),
+        back: () => {},
         pause: (on) => this.pauses.push(on),
         apart: () => this.apart++,
-        split: (_, p) => this.splits.push(p),
+        split: (list) => this.splits.push(...list),
+        astray: () => this.stray++,
       },
       () => this.net.now,
     );

@@ -1,8 +1,18 @@
 import type { HostSave } from '../host/runner';
 import type { AgeId } from '../sim/data';
 import { loadWorld } from '../sim/save';
-import type { Difficulty } from '../sim/types';
+import type { Difficulty, PlayerId } from '../sim/types';
 import type { Remembered } from '../render/view';
+
+/** Partie à plusieurs : qui tenait quoi. */
+export interface NetSave {
+  /** Camp de celui qui garde cette sauvegarde. */
+  player: PlayerId;
+  /** Nom du joueur de chaque camp, ou null si l'ordinateur l'a toujours tenu. */
+  was: (string | null)[];
+  /** Niveau des IA qui remplacent les absents. */
+  level: Difficulty;
+}
 
 /** Ce que la page ajoute à l'état du moteur : la vue du joueur. */
 export interface ClientSave {
@@ -24,6 +34,7 @@ export interface SaveFile {
   kind: 'play' | 'watch';
   client: ClientSave;
   host: HostSave;
+  net?: NetSave;
 }
 
 /** Fiche affichée dans la liste, sans ouvrir la sauvegarde. */
@@ -39,6 +50,8 @@ export interface SaveMeta {
   sandbox: boolean;
   watch: boolean;
   auto: boolean;
+  /** Partie à plusieurs : elle se reprend dans un salon. */
+  net?: { player: PlayerId; was: (string | null)[] };
 }
 
 /** Le stockage du navigateur est plein. */
@@ -67,7 +80,8 @@ export function listSaves(): SaveMeta[] {
 export function describe(id: string, file: SaveFile, date = Date.now()): SaveMeta {
   const { world } = file.host;
   const c = world.config;
-  const mine = world.players[0] as { age?: AgeId };
+  const { net } = file;
+  const mine = world.players[net?.player ?? 0] as { age?: AgeId };
   return {
     id,
     game: file.game,
@@ -80,6 +94,7 @@ export function describe(id: string, file: SaveFile, date = Date.now()): SaveMet
     sandbox: c.sandbox === true,
     watch: file.kind === 'watch',
     auto: id === AUTO || id === PREVIOUS,
+    ...(net && { net: { player: net.player, was: net.was } }),
   };
 }
 
@@ -117,6 +132,11 @@ export function writeAuto(file: SaveFile): void {
   put(AUTO, file);
 }
 
+/** Camp que nous tenions dans cette partie à plusieurs, si nous en avons gardé une sauvegarde. */
+export function seatIn(game: string): PlayerId | null {
+  return listSaves().find((m) => m.net && m.game === game)?.net?.player ?? null;
+}
+
 /** Partie finie : sa sauvegarde automatique ne sert plus. */
 export function clearAuto(game: string): void {
   for (const m of readIndex()) if (m.auto && m.game === game) removeSave(m.id);
@@ -140,10 +160,16 @@ export function rawSave(id: string): string | null {
   }
 }
 
+/** À plusieurs, chaque camp doit avoir sa ligne. */
+function seated({ net, host }: SaveFile): boolean {
+  const { players } = host.world.config;
+  return !net || (Array.isArray(net.was) && net.was.length === players.length && players[net.player] !== undefined);
+}
+
 /** Lit et vérifie une sauvegarde. Lève une erreur si elle est abîmée ou étrangère au jeu. */
 export function parseSave(text: string | null): SaveFile {
   const f = JSON.parse(text ?? 'null') as SaveFile | null;
-  if (f?.app !== 'ligne-de-front' || f.v !== 1 || !f.host?.world || !f.client) throw new Error('fichier étranger au jeu');
+  if (f?.app !== 'ligne-de-front' || f.v !== 1 || !f.host?.world || !f.client || !seated(f)) throw new Error('fichier étranger au jeu');
   // Reconstruit la partie une première fois ici : une erreur n'arrête pas celle en cours.
   loadWorld(f.host.world);
   return f;

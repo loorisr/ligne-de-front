@@ -113,6 +113,21 @@ describe('diffusion entre joueurs', () => {
     expect(texts(c, 'b')).toEqual(['aussi']);
   });
 
+  it('n’attend pas sans fin un message que plus personne ne peut redonner', () => {
+    const net = new SimNet(9);
+    const b = new SimNode(net, 'b');
+    b.mesh.linked('a');
+    b.mesh.receive('a', { k: 's', me: 'a', topo: { a: [2, ['b']] }, have: { a: 0 }, gone: [] });
+    b.mesh.receive('a', { k: 'm', o: 'a', n: 1, d: 'un' });
+    for (const n of [4, 5]) b.mesh.receive('a', { k: 'm', o: 'a', n, d: `n${n}` });
+    net.run(10_000);
+    expect(texts(b, 'a')).toEqual(['un']);
+    net.run(8000);
+    expect(texts(b, 'a')).toEqual(['un', 'n4', 'n5']);
+    b.mesh.receive('a', { k: 'm', o: 'a', n: 6, d: 'n6' });
+    expect(texts(b, 'a')).toEqual(['un', 'n4', 'n5', 'n6']);
+  });
+
   it('remet dans l’ordre et ignore ce qui n’a pas de sens', () => {
     const net = new SimNet(8);
     const [a, b] = gather(net, ['a', 'b']);

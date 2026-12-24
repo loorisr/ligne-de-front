@@ -128,7 +128,8 @@ export function saveWorld(w: World): WorldSave {
   w.settle();
   return {
     v: 1,
-    config: w.config,
+    // Copie : une IA qui prend ou rend un camp change la composition de la partie en cours.
+    config: structuredClone(w.config),
     tick: w.tick,
     nextId: w.nextId,
     rng: w.rng.state,

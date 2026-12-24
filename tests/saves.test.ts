@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { clearAuto, importSave, listSaves, parseSave, rawSave, removeSave, writeAuto, writeSave, FullError, type SaveFile } from '../src/client/saves';
+import { clearAuto, importSave, listSaves, parseSave, rawSave, removeSave, seatIn, writeAuto, writeSave, FullError, type SaveFile } from '../src/client/saves';
 import { Runner, type HostSave } from '../src/host/runner';
 import { loadWorld } from '../src/sim/save';
 import type { GameConfig } from '../src/sim/types';
@@ -124,5 +124,26 @@ describe('sauvegardes côté page', () => {
     expect(() => writeSave(file('g', h))).toThrow(FullError);
     expect(listSaves()).toHaveLength(1);
     expect(parseSave(rawSave(listSaves()[0].id)).game).toBe('g');
+  });
+
+  it('retient qui tenait quel camp dans une partie à plusieurs', () => {
+    const { runner, save } = engine();
+    for (let t = 0; t < 2000; t += 50) runner.advance(t);
+    const solo = file('seul', save());
+    const f: SaveFile = { ...file('amis', save()), net: { player: 1, was: ['Ana', 'Bob'], level: 'hard' } };
+    writeAuto(solo);
+    writeAuto(f);
+    // La partie jouée seul est gardée à côté.
+    expect(listSaves().map((m) => m.game).sort()).toEqual(['amis', 'seul']);
+    expect(listSaves().find((m) => m.game === 'amis')).toMatchObject({ auto: true, net: { player: 1, was: ['Ana', 'Bob'] } });
+    expect([seatIn('amis'), seatIn('seul'), seatIn('ailleurs')]).toEqual([1, null, null]);
+    // Sauvegarder pour tous remplace la copie précédente de la même partie.
+    writeSave(f, true);
+    writeSave(f, true);
+    expect(listSaves().filter((m) => m.game === 'amis')).toHaveLength(2);
+    expect(parseSave(JSON.stringify(f)).net).toEqual(f.net);
+    for (const net of [{ player: 5, was: ['Ana', 'Bob'], level: 'hard' }, { player: 0, was: ['Ana'], level: 'hard' }, { player: 0, level: 'hard' }]) {
+      expect(() => parseSave(JSON.stringify({ ...f, net }))).toThrow();
+    }
   });
 });

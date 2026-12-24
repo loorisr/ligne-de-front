@@ -202,6 +202,8 @@ describe('tours verrouillés', () => {
     net.run(9000);
     expect(nodes[0].splits).toEqual([1]);
     expect(nodes[2].splits).toEqual([1]);
-    expect(nodes[1].splits.sort()).toEqual([0, 2]);
+    // Lui sait qu'il est seul à calculer cela : il n'accuse personne.
+    expect(nodes[1].splits).toEqual([]);
+    expect(nodes[1].stray).toBe(1);
   });
 });

@@ -428,6 +428,7 @@ export class Input {
     switch (e.code) {
       case 'Escape':
         if (this.mode) this.setMode(null);
+        else if (game.talk.open) game.talk.toggle(false);
         else if (game.diplo.open) game.diplo.toggle(false);
         else if (game.view.selected.size > 0) game.select([]);
         else game.escape();
@@ -442,6 +443,13 @@ export class Input {
         break;
       case 'KeyH':
         game.gotoHq();
+        break;
+      case 'Enter':
+      case 'NumpadEnter':
+        // Sur un bouton, Entrée l'actionne déjà.
+        if ((e.target as HTMLElement).tagName === 'BUTTON') break;
+        e.preventDefault();
+        game.talk.toggle(true);
         break;
       case 'KeyN':
         game.diplo.toggle();

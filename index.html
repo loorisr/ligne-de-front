@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>Ligne de front</title>
-    <meta name="claude:search" content="Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires, de la Première Guerre mondiale à la guerre des drones d'aujourd'hui, en cinq âges. On récolte de l'acier, on construit une base, on creuse des tranchées, puis on change d'âge : chars rapides, avions, radar, camions-citernes, raffinerie et centrale électrique de 39-45, hélicoptères, avions à réaction et mines de la guerre froide, satellites, avion furtif et missiles de croisière des années 1990, et enfin drones FPV, brouillage, robots, datacenter et cyberattaques, contre une à trois IA, avec trêves, alliances et trahisons, tributs, échanges et entrées en guerre qui se négocient. Un marché au cours mouvant et des camions marchands à escorter, ou à piller. Améliorations à rechercher en trois niveaux, espions qui s'infiltrent, sabotent et volent, leurres. Transport de troupes en semi-chenillé, blindé et hélicoptère, avec débarquement derrière les lignes. Satellites d'observation, de navigation ou de communications qui balaient la carte, et missiles antisatellites pour les abattre. Parties sauvegardées, export et import d'un fichier. Jeu en ligne de 2 à 4 joueurs par simple lien, sans inscription ni serveur, en équipe contre l'ordinateur, l'un contre l'autre ou en négociant. Un mode test donne des ressources illimitées et une construction immédiate. Vue 3D low-poly posée sur une carte d'état-major en papier. RTS 14-18, 39-45, guerre froide et guerre moderne, drones, robots, avions, hélicoptères, espionnage, jeu de guerre." />
+    <meta name="claude:search" content="Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires, de la Première Guerre mondiale à la guerre des drones d'aujourd'hui, en cinq âges. On récolte de l'acier, on construit une base, on creuse des tranchées, puis on change d'âge : chars rapides, avions, radar, camions-citernes, raffinerie et centrale électrique de 39-45, hélicoptères, avions à réaction et mines de la guerre froide, satellites, avion furtif et missiles de croisière des années 1990, et enfin drones FPV, brouillage, robots, datacenter et cyberattaques, contre une à trois IA, avec trêves, alliances et trahisons, tributs, échanges et entrées en guerre qui se négocient. Un marché au cours mouvant et des camions marchands à escorter, ou à piller. Améliorations à rechercher en trois niveaux, espions qui s'infiltrent, sabotent et volent, leurres. Transport de troupes en semi-chenillé, blindé et hélicoptère, avec débarquement derrière les lignes. Satellites d'observation, de navigation ou de communications qui balaient la carte, et missiles antisatellites pour les abattre. Parties sauvegardées, export et import d'un fichier. Jeu en ligne de 2 à 4 joueurs par simple lien, sans inscription ni serveur, en équipe contre l'ordinateur, l'un contre l'autre ou en négociant, avec messages rapides, retour après une coupure et parties à reprendre un autre jour. Logiciel libre. Un mode test donne des ressources illimitées et une construction immédiate. Vue 3D low-poly posée sur une carte d'état-major en papier. RTS 14-18, 39-45, guerre froide et guerre moderne, drones, robots, avions, hélicoptères, espionnage, jeu de guerre." />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
   </head>
   <body>
@@ -37,6 +37,7 @@
         <div id="status">
           <span id="age">Grande Guerre, 1914-1918</span>
           <span id="clock">0:00</span>
+          <button id="talk-btn" type="button" hidden aria-pressed="false" data-tip="Écrire aux autres joueurs (Entrée)">Message</button>
           <button id="diplo-btn" type="button" hidden aria-pressed="false" data-tip="Trêves, alliances, échanges et signaux (N)">Diplomatie</button>
           <button id="speed" type="button" data-tip="Vitesse du jeu">×1</button>
           <button id="mute" type="button" data-tip="Couper ou remettre le son">Son</button>
@@ -51,6 +52,7 @@
       </aside>
 
       <aside id="diplo" aria-label="Diplomatie" hidden></aside>
+      <aside id="talk" aria-label="Messages" hidden></aside>
       <div id="strike" role="region" aria-label="Missiles en vol" hidden></div>
       <div id="dispatch" role="alert" hidden></div>
       <div id="hold" role="alert" hidden></div>

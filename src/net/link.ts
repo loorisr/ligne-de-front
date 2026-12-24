@@ -23,11 +23,23 @@ const APP = 'ligne-de-front';
 /** Adresse d'un réseau domestique, ou masquée par le navigateur parce qu'elle en est une. */
 const isPrivate = (ip: string): boolean => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|127\.|fe80:|f[cd])/i.test(ip) || ip === '::1' || ip.endsWith('.local');
 
+/**
+ * Trystero raccroche dès que la page demande à se fermer : trop tôt pour dire au revoir,
+ * et même si le joueur choisit finalement de rester. Écouteur posé avant le sien, une fois pour toutes.
+ */
+let guarded = false;
+function holdOn(): void {
+  if (guarded) return;
+  guarded = true;
+  addEventListener('beforeunload', (e) => e.stopImmediatePropagation());
+}
+
 export class Link {
   private readonly room: Room;
   private readonly post: (data: LinkData, to?: string) => void;
 
   constructor(code: string, on: LinkEvents, relays?: string[]) {
+    holdOn();
     // Pas d'identité gardée dans le navigateur : chaque visite est anonyme.
     this.room = joinRoom({ appId: APP, identity: 'none', relayConfig: { warnOnRelayFailure: false, ...(relays && { urls: relays }) } }, code);
     const action = this.room.makeAction<LinkData>('jeu');

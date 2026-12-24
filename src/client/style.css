@@ -663,7 +663,8 @@ input:focus-visible {
 }
 
 /* ---------------------------------------------------------------- diplomatie */
-#diplo-btn[aria-pressed='true'] {
+#diplo-btn[aria-pressed='true'],
+#talk-btn[aria-pressed='true'] {
   background: var(--ink);
   color: var(--paper);
 }
@@ -672,6 +673,7 @@ input:focus-visible {
   color: #fff;
 }
 #diplo,
+#talk,
 #dispatch {
   position: absolute;
   right: 10px;
@@ -686,16 +688,19 @@ input:focus-visible {
   overflow-y: auto;
   padding: 11px 14px 12px;
 }
-#diplo header {
+#diplo header,
+#talk header {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
 }
-#diplo h2 {
+#diplo h2,
+#talk h2 {
   margin: 0;
   font: 700 24px/1.1 var(--head);
 }
-#diplo header button {
+#diplo header button,
+#talk header button {
   padding: 4px;
   font: 600 16px/1.2 var(--head);
   text-decoration: underline;
@@ -988,6 +993,46 @@ input:focus-visible {
   margin: 6px 0 0;
   font-size: 14px;
 }
+.legal {
+  margin: 16px 0 0;
+  font-size: 14px;
+}
+.legal a,
+.legal button {
+  display: inline-block;
+  margin-right: 12px;
+  padding: 7px 0;
+  font: 700 14px/1.35 var(--body);
+  text-decoration: underline;
+}
+.credits h2 {
+  margin: 18px 0 8px;
+  font: 700 22px/1.2 var(--head);
+}
+.parts {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 16px;
+}
+.parts details {
+  background: var(--paper);
+}
+.parts summary {
+  padding: 11px 13px;
+  cursor: pointer;
+}
+.parts b {
+  font: 700 19px/1.2 var(--head);
+}
+.parts pre {
+  margin: 0;
+  padding: 0 13px 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 500 13px/1.4 var(--body);
+  user-select: text;
+  -webkit-user-select: text;
+}
 .go {
   display: block;
   width: 100%;
@@ -1199,6 +1244,26 @@ input:focus-visible {
 #salon-seats .team:disabled {
   cursor: default;
 }
+.now {
+  margin: 0 0 16px;
+  padding: 10px 14px 12px;
+  background: var(--paper);
+}
+.now p {
+  margin: 0;
+}
+.now .alt {
+  margin-top: 8px;
+}
+.now .flag {
+  display: inline-block;
+  width: 16px;
+  height: 14px;
+  margin-right: 9px;
+}
+#salon-rules > .alt {
+  margin: 0 0 14px;
+}
 .card .lead.bad {
   color: #7c150f;
   font-weight: 700;
@@ -1213,6 +1278,83 @@ input:focus-visible {
 }
 .alt.sure {
   background: var(--red);
+}
+/* ---------------------------------------------------------------- messages */
+/* Au-dessus de l'encadré d'attente : on se parle aussi pendant une pause. */
+#talk {
+  z-index: 7;
+  padding: 11px 14px 12px;
+}
+#talk-log {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+#talk-log:empty {
+  display: none;
+}
+#talk .seg,
+#talk .phrases,
+#talk form {
+  margin-top: 9px;
+}
+#talk .seg button {
+  min-height: 36px;
+  background: var(--paper-dim);
+}
+#talk .seg button[aria-pressed='true'] {
+  background: var(--ink);
+}
+.phrases {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.phrases button,
+#talk form button {
+  min-height: 38px;
+  padding: 4px 8px;
+  background: var(--blue-deep);
+  color: #fff;
+  font: 600 17px/1.1 var(--head);
+}
+.phrases button:hover,
+#talk form button:hover {
+  background: var(--blue-edge);
+}
+#talk form {
+  display: flex;
+  gap: 4px;
+}
+#talk form button {
+  min-height: 44px;
+  padding: 0 14px;
+}
+#talk input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 11px;
+  border: 0;
+  background: #fff9e6;
+  /* 16 px au moins : en dessous, un téléphone agrandit la page. */
+  font: 500 16px/1.2 var(--body);
+  user-select: text;
+  -webkit-user-select: text;
+}
+.toast.said {
+  max-width: 460px;
+  background: var(--paper);
+  color: var(--ink);
+}
+.said .flag,
+#talk-log .flag {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-right: 7px;
 }
 /* La partie est arrêtée : le message peut occuper le milieu de l'écran. */
 #hold {
@@ -1396,6 +1538,7 @@ input:focus-visible {
     min-width: 44px;
   }
   #diplo,
+  #talk,
   #dispatch {
     left: 8px;
     right: 8px;
@@ -1431,6 +1574,19 @@ input:focus-visible {
     top: 48px;
     height: 38px;
     background: var(--blue);
+  }
+  #talk-btn {
+    position: absolute;
+    right: 8px;
+    top: 48px;
+    height: 38px;
+    background: var(--blue);
+  }
+  #talk-btn:not([hidden]) ~ #diplo-btn {
+    right: 80px;
+  }
+  .phrases button {
+    min-height: 44px;
   }
   #toasts {
     top: calc(96px + var(--strike, 0px));
