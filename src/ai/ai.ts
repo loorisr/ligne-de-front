@@ -15,6 +15,7 @@ import { exposed, facadeOf, guiseOf } from '../sim/decoy';
 import { canSee, EXPLORED, VISIBLE } from '../sim/visibility';
 import type { World } from '../sim/world';
 import { Diplomat } from './diplomat';
+import { Doomsday, type Known } from './doomsday';
 import { Merchant } from './merchant';
 
 interface Level {
@@ -81,6 +82,12 @@ interface Level {
   marketAt: number;
   traders: number;
   hunters: number;
+  /** Missile intercontinental : silo, batteries antimissiles au plus, et tics d'hésitation avant une première frappe sans risque. */
+  icbm: boolean;
+  /** Soldats à avoir avant d'entreprendre un silo. */
+  standing: number;
+  shields: number;
+  patience: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -127,6 +134,10 @@ export const LEVELS: Record<Difficulty, Level> = {
     marketAt: sec(540),
     traders: 2,
     hunters: 0,
+    icbm: false,
+    standing: 99,
+    shields: 1,
+    patience: 0,
   },
   normal: {
     period: 24,
@@ -171,6 +182,10 @@ export const LEVELS: Record<Difficulty, Level> = {
     marketAt: sec(330),
     traders: 3,
     hunters: 2,
+    icbm: true,
+    standing: 12,
+    shields: 1,
+    patience: sec(90),
   },
   hard: {
     period: 12,
@@ -215,6 +230,10 @@ export const LEVELS: Record<Difficulty, Level> = {
     marketAt: sec(270),
     traders: 4,
     hunters: 3,
+    icbm: true,
+    standing: 12,
+    shields: 2,
+    patience: sec(20),
   },
 };
 
@@ -247,6 +266,8 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   refinery: 10,
   powerplant: 11,
   datacenter: 12,
+  icbm: 18,
+  abm: 9,
 };
 
 /** Intérêt d'un bâtiment pour nos espions. */
@@ -268,10 +289,12 @@ const SPY_VALUE: Partial<Record<BuildingKind, number>> = {
   derrick: 4,
   radar: 4,
   hq: 3,
+  icbm: 14,
+  abm: 8,
 };
 
 /** Ce que coûte à l'ennemi la perte du courant dans chaque bâtiment. */
-const HACK_VALUE: Partial<Record<BuildingKind, number>> = { powerplant: 7, jamtower: 4, sam: 3, datacenter: 3, radar: 1, silo: 1, satellite: 1, dronepad: 1, refinery: 1 };
+const HACK_VALUE: Partial<Record<BuildingKind, number>> = { powerplant: 7, jamtower: 4, sam: 3, datacenter: 3, radar: 1, silo: 1, satellite: 1, dronepad: 1, refinery: 1, icbm: 3, abm: 3 };
 
 /** Qui tient chaque rôle, de la Guerre froide à aujourd'hui. */
 const ROLES: Partial<Record<AgeId, { line: UnitKind; mg: UnitKind; at: UnitKind; tank: UnitKind; light: UnitKind; art: UnitKind }>> = {
@@ -300,7 +323,7 @@ export class AiBrain {
   private stageX = 0;
   private stageY = 0;
   /** Bâtiments ennemis déjà repérés. */
-  private known = new Map<EntityId, { x: number; y: number; owner: PlayerId; kind: BuildingKind }>();
+  private known = new Map<EntityId, Known>();
   private dugIn = false;
   private garrisoned = 0;
   private garrisonTick = 0;
@@ -312,6 +335,7 @@ export class AiBrain {
   /** Seulement à plus de deux camps. */
   readonly diplomat: Diplomat | null;
   private readonly merchant: Merchant;
+  private readonly doom: Doomsday;
   /** Détachement parti couper les routes commerciales de l'ennemi. */
   private hunt = new Set<EntityId>();
   private huntTick = 0;
@@ -359,6 +383,7 @@ export class AiBrain {
     this.diplomat = players.length > 2 ? new Diplomat(player, seed, players.length) : null;
     this.level = LEVELS[difficulty];
     this.merchant = new Merchant(player, this.level.traders);
+    this.doom = new Doomsday(player, this.level.icbm ? this.level.patience : null, difficulty !== 'easy');
     this.rng = new Rng(seed * 31 + player * 7919 + 5);
     this.wave = this.level.firstWave;
     this.age = this.firstAge = config.ages?.[0] ?? 1;
@@ -368,7 +393,10 @@ export class AiBrain {
     if (w.tick % this.level.period !== 0) return [];
     if (w.players[this.player].defeated) return [];
     const out: Command[] = [];
-    const mine = w.units.filter((u) => u.owner === this.player);
+    // Quitter une zone visée passe avant tout le reste.
+    const own = w.units.filter((u) => u.owner === this.player);
+    const away = w.config.icbm ? this.doom.evacuate(w, own, out) : null;
+    const mine = away && away.size > 0 ? own.filter((u) => !away.has(u.id)) : own;
     const workers = mine.filter((u) => u.kind === 'worker');
     const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy && !u.def.mask && !u.def.trader);
     const spies = mine.filter((u) => u.def.spy);
@@ -380,7 +408,7 @@ export class AiBrain {
     const bases = w.solid.filter((b) => b.owner === this.player);
     this.scout(w);
     this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
-    let saving = this.economy(w, workers, bases, out);
+    let saving = this.economy(w, workers, army.length, bases, out);
     saving += this.study(w, workers, army, bases, saving, out);
     this.merchant.think(w, mine, bases, { steel: saving, oil: this.oilSaving, army: army.length, attackedAt: this.lastDefend, workers: workers.length }, out);
     this.recruit(w, workers, army, planes, spies, bases, saving, out);
@@ -390,6 +418,7 @@ export class AiBrain {
     this.airborne(w, army, planes, out);
     if (this.age === 5) this.electronicWar(w, army, planes, bases, out);
     if (this.age >= 4) this.powers(w, army, bases, saving, out);
+    if (w.config.icbm) this.doom.fire(w, bases, this.known, w.tick - this.lastDefend < sec(20), this.diplomat?.temper === 'fierce', out);
     if (this.age > 1) this.refuel(army, bases, out);
     if (this.level.spies > 0) this.espionage(w, spies, bases, out);
     return out;
@@ -402,6 +431,11 @@ export class AiBrain {
       // Comme un joueur, il croit ce qu'il voit : un leurre compte tant qu'il n'est pas reconnu.
       if (exposed(this.player, b)) this.known.delete(b.id);
       else if (canSee(w, this.player, b)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner, kind: facadeOf(w, this.player, b) });
+    }
+    // Les silos intercontinentaux n'ont rien de secret.
+    if (w.config.icbm) {
+      for (const b of this.doom.threats(w)) this.known.set(b.id, { x: b.cx, y: b.cy, owner: b.owner, kind: 'icbm' });
+      for (const [id, k] of this.known) if (k.kind === 'icbm' && !w.getBuilding(id)) this.known.delete(id);
     }
     if (w.maxAge > 1) {
       for (const u of w.units) {
@@ -419,7 +453,7 @@ export class AiBrain {
   // ------------------------------------------------------------------ économie
 
   /** Renvoie l'acier à mettre de côté pour le prochain bâtiment. */
-  private economy(w: World, workers: Unit[], bases: Building[], out: Command[]): number {
+  private economy(w: World, workers: Unit[], troops: number, bases: Building[], out: Command[]): number {
     const p = w.players[this.player];
     this.oilSaving = 0;
     const done = (k: BuildingKind): number => bases.filter((b) => b.kind === k && b.done).length;
@@ -496,6 +530,17 @@ export class AiBrain {
           if (count('satellite') < this.level.stations && done('satellite') >= 1 && done('silo') >= 1 && since > sec(300) && p.steel > 600) plan.push('satellite');
         }
         add('heliport', (p.age === 3 && w.maxAge > 3) || since > sec(180));
+        if (w.config.icbm) {
+          const silos = this.doom.threats(w);
+          // Un silo coûte une armée : il en faut déjà une debout, un front calme, et le dernier âge atteint ou de l'acier en trop.
+          const { steel, oil } = BUILDINGS.icbm.cost;
+          const calm = w.tick - this.lastDefend > sec(30) && troops >= this.level.standing;
+          const late = p.age === w.maxAge && since > sec(silos.length > 0 ? 60 : 150);
+          if (this.level.icbm && done('powerplant') >= 1 && workers.length >= 12 && p.oil >= oil && ((calm && late) || p.steel > steel + 250)) add('icbm', true);
+          // Le chantier adverse est annoncé : la défense doit être prête avant le missile.
+          const want = silos.some((b) => b.done) ? this.level.shields : silos.length > 0 && this.level.fortify ? 1 : 0;
+          if (count('abm') < want && done('arsenal') >= 1) plan.unshift('abm');
+        }
       }
       if (p.age === 5) {
         if (count('dronepad') < 1 && done('arsenal') >= 1) plan.unshift('dronepad');
@@ -563,7 +608,7 @@ export class AiBrain {
           drop = Math.min(drop, distToRect(n.x + 0.5, n.y + 0.5, b.tx, b.ty, b.def.w, b.def.h));
         }
       }
-      if (drop > 14) continue;
+      if (drop > 14 || (w.config.icbm && this.doom.hot(w, n.x + 0.5, n.y + 0.5))) continue;
       const dx = n.x - u.x;
       const dy = n.y - u.y;
       const s = drop * 3 + Math.sqrt(dx * dx + dy * dy) * 0.4 + (w.harvesters.get(n.id) ?? 0) * 3;
@@ -1071,7 +1116,7 @@ export class AiBrain {
 
   private garrison(w: World, reserve: Unit[], front: { x: number; y: number }, out: Command[]): void {
     const loose = reserve.filter((u) => u.orders.length === 0 && !u.target && !u.returning && !u.inside && !thirsty(u));
-    if (loose.length === 0) return;
+    if (loose.length === 0 || (w.config.icbm && this.doom.hot(w, front.x, front.y))) return;
     if (Math.abs(reserve.length - this.garrisoned) < 3 && w.tick - this.garrisonTick < sec(25)) return;
     const far = loose.some((u) => (u.x - front.x) ** 2 + (u.y - front.y) ** 2 > 64);
     if (!far && Math.abs(reserve.length - this.garrisoned) < 3) return;
@@ -1261,7 +1306,10 @@ export class AiBrain {
     }
     for (const pos of this.known.values()) {
       if (!w.isEnemy(this.player, pos.owner)) continue;
-      const d = ((pos.x - x) ** 2 + (pos.y - y) ** 2) * (dip && pos.owner !== dip.foe ? 4 : 1);
+      let d = ((pos.x - x) ** 2 + (pos.y - y) ** 2) * (dip && pos.owner !== dip.foe ? 4 : 1);
+      // Faire taire un silo d'abord, mais pas en traversant des retombées.
+      if (pos.kind === 'icbm') d *= 0.4;
+      if (w.config.icbm && this.doom.hot(w, pos.x, pos.y)) d = d * 4 + 400;
       if (d < bestD) {
         bestD = d;
         best = pos;
@@ -1343,7 +1391,7 @@ export class AiBrain {
     this.orbit(w, army, bases, out);
     for (const b of bases) {
       const pw = b.def.power;
-      if (!pw || !b.done || b.charge > 0 || b.down > 0 || (pw.kind === 'scan' && b.sat !== 'watch') || p.oil - this.oilSaving < pw.cost.oil || p.steel - saving < pw.cost.steel) continue;
+      if (!pw || pw.kind === 'icbm' || !b.done || b.charge > 0 || b.down > 0 || (pw.kind === 'scan' && b.sat !== 'watch') || p.oil - this.oilSaving < pw.cost.oil || p.steel - saving < pw.cost.steel) continue;
       if (pw.kind === 'cyber') {
         const t = this.hackTarget(w, army, pw.radius);
         if (t) out.push({ t: 'power', building: b.id, x: t.x, y: t.y });
@@ -1439,7 +1487,8 @@ export class AiBrain {
     let best: { id: EntityId; x: number; y: number } | null = null;
     let bestS = -Infinity;
     for (const [id, k] of this.known) {
-      if (!w.isEnemy(this.player, k.owner)) continue;
+      // Un missile ne se guide que sur un point déjà exploré.
+      if (!w.isEnemy(this.player, k.owner) || (gps && w.players[this.player].vis[w.map.idx(Math.floor(k.x), Math.floor(k.y))] === 0)) continue;
       let s = (BOMB_VALUE[k.kind] ?? 0) - Math.sqrt((k.x - field.cx) ** 2 + (k.y - field.cy) ** 2) * 0.05;
       for (const f of this.known.values()) {
         const d2 = (f.x - k.x) ** 2 + (f.y - k.y) ** 2;

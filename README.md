@@ -2,13 +2,13 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, des camions marchands relient les camps en paix, et le dernier âge se joue aussi en orbite et dans les réseaux.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, l'infanterie monte dans les blindés et les hélicoptères, des camions marchands relient les camps en paix, et le dernier âge se joue aussi en orbite et dans les réseaux. Une case du menu ajoute les missiles intercontinentaux.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, camion marchand, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, marché, hôpital, casemate, tranchée, barbelés |
 | Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, faux char, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
-| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles, fausse batterie |
+| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles, fausse batterie ; en option, silo intercontinental et batterie antimissile |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, datacenter |
 
@@ -184,6 +184,20 @@ Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, l
 - Les **mines** sont invisibles tant que l'ennemi n'est pas à trois cases. Un sapeur les désamorce en marchant dessus.
 - La **rampe de missiles** frappe n'importe quel point déjà exploré. Le missile peut être abattu, et un brouilleur le dévie. Elle tire aussi sur les satellites.
 - L'**avion furtif** n'est vu que de tout près, par un radar proche ou par un satellite.
+
+## Missiles intercontinentaux
+
+**En option** : la case du menu est décochée au départ, et elle n'apparaît que si la partie atteint la Guerre froide.
+
+- **Silo** (700 acier, 300 pétrole, 4 de courant) : un seul par camp, avec une centrale. Son chantier, sa place et l'instant où il est armé sont annoncés à tous. Le premier missile est prêt 90 secondes après la fin des travaux, les suivants toutes les 3 minutes. Le tir lui-même est gratuit.
+- **Tir** : sur un point déjà exploré, en deux gestes. Le premier montre la zone, ce qu'elle contient et les accords que le tir romprait. Le second, dans la zone, lance le missile.
+- **Alerte** : sirène chez tout le monde et compte à rebours de 40 secondes. La zone visée, 9 cases de rayon, est visible de tous. Un bandeau propose d'évacuer les unités menacées. C'est aussi le temps de riposter.
+- **Impact** : tout le monde est touché, alliés et tireur compris. Au centre, presque rien ne reste debout ; un quartier général intact survit à un missile, pas à deux. L'infanterie enterrée s'en sort mieux.
+- **Retombées** : la zone reste dangereuse une minute, sauf pour les robots et ce qui vole.
+- **Batterie antimissile** (260 acier, 90 pétrole, 3 de courant, deux au plus) : arrête un missile qui vise à moins de 13 cases d'elle, puis recharge 2 minutes et demie. Sans courant ou sabotée, elle laisse tout passer. Deux tirs rapprochés la débordent.
+- **Diplomatie** : tirer sans avoir été visé rompt tous ses accords, et les IA s'en souviennent. Riposter ne coûte rien.
+
+L'IA évacue, riposte, et n'ouvre le feu que si aucun ennemi ne peut lui répondre, ou si tout est perdu. Au niveau facile, elle ne bâtit pas de silo et ne fuit que les retombées.
 
 ## Satellites
 

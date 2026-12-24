@@ -43,6 +43,7 @@ export class Terrain {
   private readonly posts: InstancedModel;
   private readonly deadOnly: Uint8Array;
   private shownKey = -1;
+  private ground!: Mesh;
   readonly amounts = new Map<number, number>();
   private readonly initial = new Map<number, number>();
 
@@ -55,7 +56,8 @@ export class Terrain {
     this.heights = new Float32Array((S + 1) * (S + 1));
     this.deadOnly = new Uint8Array(S * S);
     this.computeHeights();
-    this.group.add(this.buildGround());
+    this.ground = this.buildGround();
+    this.group.add(this.ground);
     this.group.add(this.buildWater());
     this.buildTable();
     this.trees = {
@@ -220,6 +222,29 @@ export class Terrain {
     return mesh;
   }
 
+  /** Sol calciné et arbres brûlés autour de ce point, pour le reste de la partie. */
+  scorch(x: number, y: number, r: number): void {
+    const pos = this.ground.geometry.getAttribute('position');
+    const color = this.ground.geometry.getAttribute('color') as BufferAttribute;
+    const [ash, soot] = [col('#4a4035'), col('#241e18')];
+    // Triangle par triangle : les facettes restent nettes.
+    for (let i = 0; i < pos.count; i += 3) {
+      const d = Math.hypot((pos.getX(i) + pos.getX(i + 1) + pos.getX(i + 2)) / 3 - x, (pos.getZ(i) + pos.getZ(i + 1) + pos.getZ(i + 2)) / 3 - y);
+      const n = hash2(i, 7, this.seed);
+      const k = Math.min(1, Math.max(0, (r + 0.6 - d) / 3.2 + (n - 0.5) * 0.5));
+      if (k <= 0) continue;
+      const c = d < r * 0.45 && n < 0.75 ? soot : ash;
+      const m = k * 0.88;
+      for (let v = i; v < i + 3; v++) color.setXYZ(v, color.getX(v) * (1 - m) + c.r * m, color.getY(v) * (1 - m) + c.g * m, color.getZ(v) * (1 - m) + c.b * m);
+    }
+    color.needsUpdate = true;
+    const { map } = this;
+    for (let cy = Math.max(0, Math.floor(y - r)); cy < Math.min(map.size, y + r); cy++) {
+      for (let cx = Math.max(0, Math.floor(x - r)); cx < Math.min(map.size, x + r); cx++) if (Math.hypot(cx + 0.5 - x, cy + 0.5 - y) < r) this.deadOnly[map.idx(cx, cy)] = 2;
+    }
+    this.shownKey = -1;
+  }
+
   private buildWater(): Mesh {
     const { map } = this;
     const S = map.size;
@@ -281,7 +306,7 @@ export class Terrain {
           );
           continue;
         }
-        const dead = this.deadOnly[i] === 1;
+        const dead = this.deadOnly[i] > 0;
         const pines = smooth(x / 8, y / 8, seed + 90) > 0.48;
         const count = dead ? 1 : 1 + (hash2(x, y, seed + 80) > 0.55 ? 1 : 0);
         for (let k = 0; k < count; k++) {
@@ -289,8 +314,8 @@ export class Terrain {
           const py = y + 0.2 + hash2(x, y, seed + 82 + k * 5) * 0.6;
           const a = hash2(x, y, seed + 83 + k * 5) * 6.28;
           const s = 0.85 + hash2(x, y, seed + 84 + k * 5) * 0.55;
-          const m = dead && hash2(x, y, seed + 85) > 0.25 ? this.trees.dead : pines ? this.trees.pine : this.trees.oak;
-          m.push(px, this.heightAt(px, py), py, Math.cos(a), Math.sin(a), s, s, s, 1, 1, 1, 0.85 + hash2(x, y, seed + 86) * 0.3);
+          const m = dead && (this.deadOnly[i] === 2 || hash2(x, y, seed + 85) > 0.25) ? this.trees.dead : pines ? this.trees.pine : this.trees.oak;
+          m.push(px, this.heightAt(px, py), py, Math.cos(a), Math.sin(a), s, s, s, 1, 1, 1, this.deadOnly[i] === 2 ? 0.4 : 0.85 + hash2(x, y, seed + 86) * 0.3);
         }
       }
     }

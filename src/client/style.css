@@ -490,7 +490,7 @@ input:focus-visible {
 #toasts {
   position: absolute;
   left: 50%;
-  top: 56px;
+  top: calc(56px + var(--strike, 0px));
   transform: translateX(-50%);
   display: grid;
   gap: 5px;
@@ -510,6 +510,9 @@ input:focus-visible {
 #mode {
   position: absolute;
   left: 50%;
+  width: max-content;
+  max-width: min(620px, calc(100% - 16px));
+  text-align: center;
   bottom: 214px;
   transform: translateX(-50%);
   padding: 7px 14px;
@@ -582,6 +585,81 @@ input:focus-visible {
   padding: 3px 4px;
   font: 600 15px/1.2 var(--head);
   text-decoration: underline;
+}
+
+/* ---------------------------------------------------------------- missile intercontinental */
+#strike {
+  position: absolute;
+  left: 50%;
+  top: 54px;
+  width: 440px;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: grid;
+  gap: 5px;
+}
+#strike[hidden] {
+  display: none;
+}
+#strike article {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) 58px;
+  align-items: stretch;
+  background: var(--paper);
+}
+#strike .count {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 700 38px/1 var(--head);
+  font-variant-numeric: tabular-nums;
+}
+#strike .count small {
+  font-size: 19px;
+  align-self: center;
+  padding-top: 11px;
+}
+#strike .flight.ours .count {
+  background: var(--red);
+  color: #fff;
+}
+#strike .ash .count {
+  background: #d7c53a;
+  color: var(--ink);
+}
+#strike article > div {
+  align-self: center;
+  padding: 7px 12px 8px;
+}
+#strike .see {
+  background: var(--blue-deep);
+  color: #fff;
+  font: 600 17px/1.1 var(--head);
+}
+#strike .see:hover {
+  background: var(--blue-edge);
+}
+#strike article:not(.ours) .count {
+  font-size: 26px;
+}
+#strike article:not(.ours) .count small {
+  padding-top: 6px;
+  font-size: 16px;
+}
+#strike h2 {
+  margin: 0;
+  font: 700 20px/1.15 var(--head);
+}
+#strike p {
+  margin: 2px 0 0;
+  font-size: 15px;
+  line-height: 1.3;
+}
+#strike .acts {
+  margin-top: 7px;
 }
 
 /* ---------------------------------------------------------------- diplomatie */
@@ -1091,6 +1169,11 @@ input:focus-visible {
     height: 56px;
   }
 }
+@media (max-width: 1180px) {
+  #dispatch {
+    top: calc(54px + var(--strike, 0px));
+  }
+}
 @media (max-width: 620px) {
   #bottom {
     grid-template-columns: 112px minmax(0, 1fr);
@@ -1189,6 +1272,16 @@ input:focus-visible {
     top: 92px;
     width: auto;
   }
+  #dispatch {
+    top: calc(92px + var(--strike, 0px));
+  }
+  #strike {
+    left: 8px;
+    right: 8px;
+    top: 92px;
+    width: auto;
+    transform: none;
+  }
   #diplo {
     max-height: calc(100% - 340px);
   }
@@ -1210,7 +1303,7 @@ input:focus-visible {
     background: var(--blue);
   }
   #toasts {
-    top: 96px;
+    top: calc(96px + var(--strike, 0px));
     width: calc(100% - 16px);
   }
   .acts button,
@@ -1225,7 +1318,7 @@ input:focus-visible {
   }
   /* Les messages laissent voir les boutons d'une offre, et passent sous le panneau ouvert. */
   #dispatch:not([hidden]) ~ #toasts {
-    top: 236px;
+    top: calc(236px + var(--strike, 0px));
   }
   #diplo:not([hidden]) ~ #toasts {
     top: auto;
@@ -1245,6 +1338,17 @@ input:focus-visible {
   .keys {
     grid-template-columns: 96px minmax(0, 1fr);
     gap: 8px 12px;
+  }
+}
+/* Bilan de fin : six colonnes sur un petit téléphone. */
+@media (max-width: 420px) {
+  .card table {
+    font-size: clamp(12px, 4vw, 16px);
+  }
+  .card th,
+  .card td {
+    padding-left: 2px;
+    padding-right: 2px;
   }
 }
 @media (max-height: 700px) and (min-width: 621px) {

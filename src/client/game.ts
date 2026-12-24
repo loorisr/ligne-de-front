@@ -1,4 +1,6 @@
-import { AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, HACK_TICKS, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, MEN_LOT, OIL_LOT, SPY_MAX, TECHS, techsAt, TPS, TRADER_MAX, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
+import { ABM_MAX, AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FALLOUT_HURT, FIBER_RANGE, HACK_TICKS, ICBM_FLIGHT, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, MEN_LOT, OIL_LOT, SPY_MAX, TECHS, techsAt, TPS, TRADER_MAX, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
+import { distToRect } from '../sim/entities';
+import { allowed, wayOut } from '../sim/icbm';
 import { F_FIBER, F_FLYING, F_INSIDE, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type Snapshot } from '../sim/snapshot';
 import { passPath, passWidth } from '../sim/orbit';
 import { nextLevel } from '../sim/tech';
@@ -14,6 +16,7 @@ import { Hud, ICONS, lootText, type CommandButton, type Progress } from './hud';
 import { Input, isUnit, TOUCH } from './input';
 import { detectLayout } from './keys';
 import { Minimap } from './minimap';
+import { StrikeBoard, type Danger } from './strikes';
 
 /** play : partie normale, watch : IA contre IA, stress : test de charge, demo : fond du menu. */
 export type Kind = 'play' | 'watch' | 'stress' | 'demo';
@@ -22,6 +25,8 @@ export interface EndReport {
   won: boolean | null;
   winner: string;
   surrendered: boolean;
+  /** Tous les camps sont tombés en même temps. */
+  nobody: boolean;
   /** Éliminé alors que les autres se battent encore. */
   early: boolean;
   tick: number;
@@ -35,8 +40,8 @@ const BUILD_SLOTS: BuildingKind[] = [
   'trench', 'wire', 'pillbox', 'flaktower',
 ];
 /** Pages suivantes, dès que la partie dépasse la Grande Guerre. */
-const POWER_SLOTS: BuildingKind[] = ['market', 'powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter'];
-const GUARD_SLOTS: BuildingKind[] = ['flaktower', 'sam', 'mines', 'dummysam', 'jamtower'];
+const POWER_SLOTS: BuildingKind[] = ['market', 'powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter', 'icbm'];
+const GUARD_SLOTS: BuildingKind[] = ['flaktower', 'sam', 'mines', 'dummysam', 'jamtower', 'abm'];
 /** Ce que chaque âge apporte : chantiers annoncés à l'arrivée, puis résumé du bouton. */
 const AGE_NEWS: Record<number, string> = {
   2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie et l'aérodrome. Les véhicules ont désormais besoin de carburant. L'arsenal fabrique de faux chars",
@@ -100,6 +105,9 @@ const NOTICES: Record<NoticeCode, string> = {
   noSat: "Aucun satellite en service à abattre",
   menFull: "Assez d'hommes mobilisables pour l'instant",
   traderLimit: `${TRADER_MAX} camions marchands au maximum`,
+  siloLimit: 'Un seul silo intercontinental par camp',
+  abmLimit: `${ABM_MAX} batteries antimissiles au maximum`,
+  fallout: 'Des troupes sont dans les retombées',
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -112,6 +120,7 @@ export class Game {
   readonly audio = new Audio();
   readonly minimap: Minimap;
   readonly diplo = new DiploPanel();
+  private readonly alarm = new StrikeBoard();
   readonly input: Input;
   kind: Kind = 'demo';
   /** Vrai quand le joueur a la main (ni menu ni pause). */
@@ -132,6 +141,10 @@ export class Game {
   private intel: Intel[] = [];
   /** Satellites de tous les camps. */
   private orbits: OrbitView[] = [];
+  /** Unités déjà priées de quitter une zone, et jusqu'à quel tic ne plus les compter. */
+  private fleeing = new Map<number, number>();
+  /** Camps à qui l'on peut répondre par un missile sans perdre ses accords. */
+  private owed: boolean[] = [];
   /** Un espion est déjà entré quelque part pendant cette partie. */
   private infiltrated = false;
   /** Passagers de nos transports, et véhicule de chaque passager. */
@@ -190,6 +203,12 @@ export class Game {
       this.audio.play('order');
     };
     this.diplo.onSignal = (kind) => this.signal(kind);
+    this.alarm.onSee = (x, y) => {
+      this.view.target = { x, y };
+      this.view.clampTarget();
+      this.audio.play('click');
+    };
+    this.alarm.onFlee = (d) => this.flee(d);
     $('idle').addEventListener('click', () => this.nextIdle());
     $('unselect').addEventListener('click', () => this.select([]));
     $('dismiss').addEventListener('click', () => this.dismiss());
@@ -225,6 +244,8 @@ export class Game {
     this.me = null;
     this.own.clear();
     this.intel = [];
+    this.owed = [];
+    this.fleeing.clear();
     this.infiltrated = false;
     this.rode = false;
     this.traded = from !== undefined;
@@ -322,6 +343,7 @@ export class Game {
   private makePortraits(color: number): void {
     for (const k of [...Object.keys(UNITS), ...Object.keys(BUILDINGS)]) {
       if ((UNITS[k as UnitKind] ?? BUILDINGS[k as BuildingKind]).age > this.maxAge) continue;
+      if (k in BUILDINGS && !allowed(this.config, k as BuildingKind)) continue;
       this.hud.portraits.set(k, this.view.portrait(k as UnitKind | BuildingKind, color));
     }
   }
@@ -370,7 +392,8 @@ export class Game {
     this.stow(s.cargo);
     if (this.kind === 'demo') return;
     if (s.diplo && this.viewer >= 0) this.view.relations = s.diplo.relations[this.viewer];
-    this.diplo.update(s.diplo, s.tick, this.me?.oilPrice);
+    if (s.diplo) this.owed = s.diplo.owed;
+    this.diplo.update(s.diplo, s.tick, this.me?.oilPrice, s.silos);
     for (const e of s.events) {
       this.report(e, s.events);
       switch (e.t) {
@@ -396,6 +419,15 @@ export class Game {
           break;
         case 'hack':
           this.hacked(e);
+          break;
+        case 'silo':
+          this.siloNews(e);
+          break;
+        case 'icbm':
+          this.strikeNews(e);
+          break;
+        case 'abm':
+          this.sound('missile', e.x, e.y);
           break;
         case 'intercept':
           this.sound('zap', e.x, e.y);
@@ -440,12 +472,12 @@ export class Game {
       const won = this.viewer < 0 ? null : s.over.winners.includes(this.viewer);
       if (won !== null) this.audio.play(won ? 'win' : 'lose');
       const allies = s.over.winners.filter((w) => w !== this.viewer).map((w) => names[w]);
-      this.finish({ won, early: false, winner: allies.join(' et '), tick: s.tick }, s.stats ?? []);
+      this.finish({ won, nobody: s.over.winners.length === 0, early: false, winner: allies.join(' et '), tick: s.tick }, s.stats ?? []);
     } else if (!this.ended && s.stats && this.viewer >= 0) {
       this.ended = true;
       this.active = false;
       this.audio.play('lose');
-      this.finish({ won: false, early: true, winner: '', tick: s.tick }, s.stats);
+      this.finish({ won: false, nobody: false, early: true, winner: '', tick: s.tick }, s.stats);
     }
   }
 
@@ -510,7 +542,7 @@ export class Game {
     const mine = player === this.viewer;
     const name = AGES.find((a) => a.id === age)!.name;
     const who = this.viewer >= 0 && this.config.players.length < 3 ? "L'ennemi" : this.config.players[player].name;
-    if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, ${AGE_NEWS[age]}`, false, 8000);
+    if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, ${AGE_NEWS[age]}${age === 3 && this.config.icbm ? '. Le silo intercontinental et la batterie antimissile aussi' : ''}`, false, 8000);
     else this.hud.toast(`${who} entre dans la ${name}`, this.viewer >= 0 && this.stance(player) === 'enemy', 6000);
     this.audio.play(mine ? 'age' : 'ready');
   }
@@ -554,6 +586,116 @@ export class Game {
     this.audio.play('static');
     this.minimap.alert(e.x, e.y, '#8fd8ff');
     this.hud.toast(e.n > 0 ? `Cyberattaque réussie : ${e.n} bâtiment${e.n > 1 ? 's' : ''} sans courant` : "Cyberattaque sans effet : aucun bâtiment électrique dans la zone", e.n === 0, 5000);
+  }
+
+  /** Les silos sont publics : tout le monde apprend leur chantier, leur armement et leur chute. */
+  private siloNews(e: Extract<SimEvent, { t: 'silo' }>): void {
+    if (this.kind === 'stress') return;
+    const mine = e.owner === this.viewer;
+    const hostile = this.viewer >= 0 && this.stance(e.owner) === 'enemy';
+    const who = this.viewer >= 0 ? this.foe(e.owner) : this.config.players[e.owner].name;
+    if (e.stage === 'start') {
+      if (mine) this.hud.toast('Silo en chantier : tous les camps le savent déjà', false, 5000);
+      else this.hud.toast(`${who} bâtit un silo intercontinental.${hostile ? ' Détruis-le, ou protège ta base avec une batterie antimissile' : ''}`, hostile, 9000);
+    } else if (e.stage === 'armed') {
+      this.hud.toast(mine ? 'Ton missile intercontinental est armé. Tous les camps le savent' : `${who} a armé son missile intercontinental`, hostile, 7000);
+    } else this.hud.toast(mine ? 'Notre silo intercontinental est détruit' : `Le silo intercontinental ${this.config.players.length < 3 && this.viewer >= 0 ? 'ennemi' : `de ${this.config.players[e.owner].name}`} est détruit`, mine, 6000);
+    if (!mine) this.minimap.alert(e.x, e.y, hostile ? undefined : '#fff6dd');
+    if (hostile && e.stage !== 'lost') this.lastAlert = { x: e.x, y: e.y, tick: this.tick };
+    this.audio.play(hostile && e.stage !== 'lost' ? 'alert' : 'ready');
+  }
+
+  /** Départ, impact ou interception d'un missile intercontinental : on l'entend de partout. */
+  private strikeNews(e: Extract<SimEvent, { t: 'icbm' }>): void {
+    if (this.kind === 'stress') return;
+    const mine = e.owner === this.viewer;
+    if (e.stage === 'launch') {
+      this.audio.play('siren');
+      this.sound('cruise', e.sx, e.sy);
+      this.minimap.alert(e.x, e.y);
+      this.lastAlert = { x: e.x, y: e.y, tick: this.tick };
+    } else if (e.stage === 'hit') {
+      const d = Math.hypot(e.x - this.view.target.x, e.y - this.view.target.y);
+      this.audio.play('nuke', Math.max(0.35, 1 - d / 90));
+    } else {
+      this.audio.play('sky');
+      this.hud.toast(mine ? 'Notre missile a été arrêté par une batterie antimissile' : `Missile ${this.config.players.length < 3 && this.viewer >= 0 ? 'ennemi' : `de ${this.config.players[e.owner].name}`} arrêté en vol`, mine, 6000);
+    }
+  }
+
+  /** Ce qui se trouve dans une zone, à notre connaissance. */
+  private within(x: number, y: number, r: number): { mine: number; troops: UnitView[]; others: Map<number, number> } {
+    let mine = 0;
+    const others = new Map<number, number>();
+    for (const b of this.view.buildings.values()) {
+      const { w, h, passable } = BUILDINGS[b.kind];
+      if (passable || distToRect(x, y, b.tx, b.ty, w, h) > r) continue;
+      if (b.owner === this.viewer) mine++;
+      else others.set(b.owner, (others.get(b.owner) ?? 0) + 1);
+    }
+    const troops: UnitView[] = [];
+    for (const u of this.view.units.values()) {
+      if (u.owner === this.viewer && !UNITS[u.kind].flight && !(u.flags & F_INSIDE) && (u.x - x) ** 2 + (u.y - y) ** 2 < (r + 0.4) ** 2) troops.push(u);
+    }
+    return { mine, troops, others };
+  }
+
+  /** Batterie antimissile connue qui couvre ce point : la nôtre ou celle d'un allié, sinon celle d'un autre camp. */
+  private shielded(x: number, y: number, ours: boolean): boolean {
+    for (const b of this.view.buildings.values()) {
+      const { shield, w, h } = BUILDINGS[b.kind];
+      if (!shield || b.built < 1 || !b.on || b.sab > 0 || Math.hypot(b.tx + w / 2 - x, b.ty + h / 2 - y) > shield) continue;
+      if ((this.stance(b.owner) === 'ally') !== ours || (this.own.get(b.id)?.charge ?? 0) > 0) continue;
+      return true;
+    }
+    return false;
+  }
+
+  /** Missiles en vol et retombées, pour le bandeau d'alerte. */
+  private dangers(): Danger[] {
+    const { strikes, fallout } = this.view.doom;
+    if (strikes.length === 0 && fallout.length === 0) return [];
+    const duel = this.config.players.length < 3 && this.viewer >= 0;
+    const plural = (n: number, noun: string): string => `${n} ${noun}${n > 1 ? 's' : ''}`;
+    const leaving = (us: UnitView[]): number[] => us.filter((u) => (this.fleeing.get(u.id) ?? 0) < this.tick).map((u) => u.id);
+    const list: Danger[] = [];
+    for (const s of strikes) {
+      const { mine, troops, others } = this.within(s.x, s.y, s.r);
+      const ours = mine > 0 || troops.length > 0;
+      const names = [...others.keys()].map((p) => (duel ? "l'ennemi" : this.config.players[p].name));
+      const from = s.owner === this.viewer ? 'Notre missile' : duel ? 'Missile ennemi' : `Missile de ${this.config.players[s.owner].name}`;
+      const at = mine > 0 ? 'sur notre base' : troops.length > 0 ? 'sur nos troupes' : names.length > 0 ? `sur ${names.join(' et ')}` : 'sur une zone mal connue';
+      const cover = s.met ? 'Un antimissile part à sa rencontre.' : this.shielded(s.x, s.y, true) ? 'Un antimissile couvre ce point.' : 'Aucun antimissile prêt.';
+      const facts = [mine > 0 && plural(mine, 'bâtiment'), troops.length > 0 && plural(troops.length, 'unité')].filter(Boolean).join(', ');
+      list.push({ id: s.id, x: s.x, y: s.y, left: s.left, title: `${from} ${at}`, detail: ours ? `${facts} dans la zone. ${cover}` : '', ours, units: leaving(troops) });
+    }
+    for (const f of fallout) {
+      if (this.viewer < 0) break;
+      const troops = this.within(f.x, f.y, f.r).troops.filter((u) => FALLOUT_HURT[UNITS[u.kind].armor] && !UNITS[u.kind].radio);
+      if (troops.length === 0) continue;
+      list.push({ id: 0, x: f.x, y: f.y, left: f.left, title: 'Retombées', detail: `${plural(troops.length, 'unité')} ${troops.length > 1 ? 'perdent' : 'perd'} de la vie dans cette zone.`, ours: true, units: leaving(troops) });
+    }
+    return list;
+  }
+
+  /** Fait sortir chaque unité de la zone par le chemin le plus court. */
+  private flee(d: Danger): void {
+    const { strikes, fallout } = this.view.doom;
+    const zones = [...strikes, ...fallout];
+    const r = BUILDINGS.icbm.power!.radius;
+    const hot = (x: number, y: number): boolean => zones.some((z) => (z.x - x) ** 2 + (z.y - y) ** 2 < (r + 0.8) ** 2);
+    let n = 0;
+    for (const id of d.units) {
+      const u = this.view.units.get(id);
+      const to = u && wayOut(this.view.map, d, u.x, u.y, r + 2.5, hot);
+      if (!to) continue;
+      n++;
+      this.fleeing.set(id, this.tick + 8 * TPS);
+      this.send({ t: 'move', units: [id], x: to.x, y: to.y, attack: false, queue: false });
+    }
+    if (n === 0) return this.refuse('Aucune issue trouvée');
+    this.hud.toast(n > 1 ? `${n} unités quittent la zone` : 'Une unité quitte la zone');
+    this.audio.play('order');
   }
 
   /** Nom d'un adversaire, en tête de phrase ou non. */
@@ -660,6 +802,14 @@ export class Game {
   }
 
   private notice(code: NoticeCode, x?: number, y?: number, kind?: BuildingKind): void {
+    // Le bandeau d'alerte le dit déjà, avec le bouton pour les faire sortir.
+    if (code === 'fallout') {
+      if (x !== undefined && y !== undefined) {
+        this.lastAlert = { x, y, tick: this.tick };
+        this.minimap.alert(x, y, '#f0c65a');
+      }
+      return this.audio.play('alert');
+    }
     let text = NOTICES[code];
     if (code === 'needBuilding' && kind) text = `Il faut d'abord : ${BUILDINGS[kind].name.toLowerCase()}`;
     if (code === 'built' && kind) text = `${BUILDINGS[kind].name} : construction terminée`;
@@ -1108,11 +1258,22 @@ export class Game {
 
   /** Utilise le satellite, la rampe de missiles ou le datacenter. Faux si le point ne convient pas. */
   usePower(building: number, kind: BuildingKind, x: number, y: number): boolean {
-    const what = BUILDINGS[kind].power!.kind;
+    const { kind: what, radius } = BUILDINGS[kind].power!;
     const strike = what === 'strike';
     if (what !== 'scan' && !this.view.isExplored(Math.floor(x), Math.floor(y))) {
       this.refuse("Zone inconnue : envoie d'abord un éclaireur ou un satellite");
       return false;
+    }
+    if (what === 'icbm') {
+      // Un premier geste vise, un second dans la zone tire : l'arme est trop lourde pour un doigt qui glisse.
+      const at = this.input.locked;
+      if (!at || Math.hypot(at.x - x, at.y - y) > radius) {
+        this.input.lock({ x, y }, this.verdict(x, y, radius));
+        this.audio.play('click');
+        return false;
+      }
+      this.send({ t: 'power', building, x: at.x, y: at.y });
+      return true;
     }
     // Sur un bâtiment, le missile vise son centre.
     const b = strike ? this.view.buildingAt(x, y) : null;
@@ -1124,6 +1285,22 @@ export class Game {
     this.view.ping(x, y, strike ? '#e5402f' : what === 'cyber' ? '#8fd8ff' : '#d9f2c4');
     if (strike) this.audio.play('attack');
     return true;
+  }
+
+  /** Ce que donnerait un tir ici : cibles connues, défense, accords perdus. */
+  private verdict(x: number, y: number, r: number): string {
+    const { mine, others } = this.within(x, y, r);
+    const names = (list: number[]): string => list.map((p) => (this.config.players.length < 3 ? "l'ennemi" : this.config.players[p].name)).join(' et ');
+    const n = [...others.values()].reduce((a, v) => a + v, 0);
+    const parts = [n > 0 ? `${n} bâtiment${n > 1 ? 's' : ''} de ${names([...others.keys()])} dans la zone.`.replace("de l'ennemi", n > 1 ? 'ennemis' : 'ennemi') : 'Aucun bâtiment connu dans la zone.'];
+    if (mine > 0) parts.push(n > 0 ? `Attention : ${mine} des tiens aussi !` : `Attention : ${mine} des tiens !`);
+    if (this.shielded(x, y, false)) parts.push('Une batterie antimissile couvre ce point.');
+    if (this.config.diplomacy) {
+      const answer = others.size > 0 ? [...others.keys()].every((p) => this.owed[p]) : this.owed.some(Boolean);
+      const friends = this.config.players.map((_, i) => i).filter((i) => i !== this.viewer && this.stance(i) !== 'enemy' && (!answer || others.has(i)));
+      if (friends.length > 0) parts.push(`${answer ? 'Ce tir' : 'Tirer le premier'} rompt tes accords avec ${names(friends)}.`);
+    }
+    return `${parts.join(' ')} ${TOUCH ? 'Touche encore la zone pour tirer.' : 'Clique encore dans la zone pour tirer.'}`;
   }
 
   // ------------------------------------------------------------------ panneaux
@@ -1581,6 +1758,7 @@ export class Game {
     const p = BUILDINGS[kind].power!;
     const scan = p.kind === 'scan';
     const cyber = p.kind === 'cyber';
+    const doom = p.kind === 'icbm';
     const sky = scan ? this.orbits.find((o) => o.station === id) : undefined;
     const wait = Math.ceil((this.own.get(id)?.charge ?? 0) / TPS);
     const dark = this.view.buildings.get(id)?.on === false;
@@ -1588,14 +1766,16 @@ export class Game {
     const locked = dark ? 'Pas de courant : construis une centrale électrique' : (absent ?? (wait > 0 ? `Prêt dans ${wait} s` : undefined));
     return {
       slot,
-      title: scan ? 'Photographier une bande' : cyber ? 'Lancer une cyberattaque' : 'Tirer un missile de croisière',
+      title: scan ? 'Photographier une bande' : cyber ? 'Lancer une cyberattaque' : doom ? 'Tirer le missile intercontinental' : 'Tirer un missile de croisière',
       desc: scan
         ? `Le satellite traverse toute la carte en ligne droite, au-dessus de la station puis du point choisi, et montre tout sur ${2 * passWidth(this.has('datacenter', true))} cases de large. L'ennemi voit sa trajectoire quelques secondes avant.`
         : cyber
           ? `Coupe pendant ${HACK_TICKS / TPS} s le courant de tous les bâtiments ennemis à moins de ${p.radius} cases du point visé. Moitié moins si l'ennemi a son propre datacenter.`
+          : doom
+            ? `Rase tout à moins de ${p.radius} cases d'un point déjà exploré, ${ICBM_FLIGHT / TPS} s après le tir : tous les camps voient la zone et peuvent fuir ou riposter. ${this.config.diplomacy ? "Tirer sans avoir été visé rompt tous tes accords. " : ''}Le suivant est prêt ${p.cooldown / TPS / 60} minutes plus tard.`
           : `Frappe un point déjà exploré, à n'importe quelle distance. L'ennemi peut l'abattre en vol.`,
-      cost: p.cost,
-      icon: scan ? ICONS.satellite : cyber ? ICONS.cyber : ICONS.cruise,
+      cost: doom ? undefined : p.cost,
+      icon: scan ? ICONS.satellite : cyber ? ICONS.cyber : doom ? ICONS.icbm : ICONS.cruise,
       wait,
       locked,
       active: this.input.mode?.t === 'power' && this.input.mode.kind === kind,
@@ -1641,7 +1821,7 @@ export class Game {
 
   /** Pages de construction utiles dans cette partie. */
   private buildPages(): { title: string; slots: BuildingKind[] }[] {
-    const open = (list: BuildingKind[]): BuildingKind[] => list.filter((k) => BUILDINGS[k].age <= this.maxAge);
+    const open = (list: BuildingKind[]): BuildingKind[] => list.filter((k) => BUILDINGS[k].age <= this.maxAge && allowed(this.config, k));
     const first = { title: 'Premiers bâtiments', slots: BUILD_SLOTS.slice(0, 11) };
     if (this.maxAge < 2) return [{ title: 'Bâtiments', slots: [...open(BUILD_SLOTS), 'market'] }];
     if (this.maxAge < 3) return [first, { title: 'Commerce, énergie et défense antiaérienne', slots: open([...POWER_SLOTS, ...GUARD_SLOTS]) }];
@@ -1666,13 +1846,13 @@ export class Game {
     if (air) list.push({ slot: 2, title: "Toute l'aviation", desc: 'Choisit tous tes avions et drones (touche B).', icon: ICONS.wings, run: () => this.selectPlanes() });
     if (spy) list.push({ slot: 3, title: 'Espions', desc: 'Choisit un espion et centre la vue sur lui, puis le suivant.', image: this.hud.portrait('spy'), run: () => this.selectSpy() });
     // Pouvoirs utilisables sans aller chercher le bâtiment : le plus tôt prêt répond.
-    (['satellite', 'silo', 'datacenter'] as const).forEach((kind, i) => {
+    (['satellite', 'silo', 'datacenter', 'icbm'] as const).forEach((kind, i) => {
       let best: BuildingView | null = null;
       for (const b of this.view.buildings.values()) {
         if (b.owner !== this.viewer || b.kind !== kind || b.built < 1) continue;
         if (!best || (this.own.get(b.id)?.charge ?? 0) < (this.own.get(best.id)?.charge ?? 0)) best = b;
       }
-      if (best) list.push(this.powerButton(4 + i, kind, best.id, lack));
+      if (best) list.push(this.powerButton(kind === 'icbm' ? 8 : 4 + i, kind, best.id, lack));
     });
     const market = [...this.view.buildings.values()].find((b) => b.owner === this.viewer && b.kind === 'market' && b.built >= 1);
     if (market) {
@@ -1718,7 +1898,7 @@ export class Game {
       slot: 4,
       title: `${next.name}, ${next.years}`,
       desc:
-        `Change d'âge en ${Math.round(up.time / TPS)} s : infanterie rééquipée sur place, ${AGE_GAINS[next.id]}. Acier et pétrole rentrent plus vite.`,
+        `Change d'âge en ${Math.round(up.time / TPS)} s : infanterie rééquipée sur place, ${AGE_GAINS[next.id]}${next.id === 3 && this.config.icbm ? ', missile intercontinental et antimissile' : ''}. Acier et pétrole rentrent plus vite.`,
       cost: up.cost,
       icon: ICONS.age,
       locked,
@@ -1757,7 +1937,7 @@ export class Game {
           ? '<h2>Aucune sélection</h2><p>Touche une unité, deux fois pour toutes celles du même modèle, puis la carte pour donner l’ordre.</p>'
           : '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
         : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Les IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
-    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, cargo: this.cargo, orbit: this.orbits.find((o) => o.station === building?.id) ?? null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
+    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, cargo: this.cargo, orbit: this.orbits.find((o) => o.station === building?.id) ?? null, silo: this.view.silos.find((x) => x.id === building?.id) ?? null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
     this.hud.clock(this.tick);
     $('unselect').hidden = this.view.selected.size === 0;
     const n = this.commandable().length;
@@ -1768,6 +1948,7 @@ export class Game {
     const label = !sure ? 'Supprimer' : n > 1 ? `Supprimer ${n} ?` : 'Confirmer ?';
     if (kill.textContent !== label) kill.textContent = label;
     if (this.me) this.hud.stocks(this.me);
+    this.alarm.update(this.ended ? [] : this.dangers());
     this.hud.idle(this.viewer < 0 ? 0 : this.idleWorkers().length);
     this.refreshCommands();
     if (this.kind === 'play' && !$('advice').hidden) this.hud.steps(this.progress());
@@ -1785,7 +1966,7 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, pilots: 0, jammer: false, trucks: 0, traders: this.me?.traders ?? 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, doom: this.config.icbm === true, abm: false, pilots: 0, jammer: false, trucks: 0, traders: this.me?.traders ?? 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
@@ -1805,6 +1986,7 @@ export class Game {
       if (b.kind === 'heliport') p.heliport = true;
       if (b.kind === 'satellite') p.satellite = true;
       if (b.kind === 'datacenter') p.datacenter = true;
+      if (b.kind === 'abm') p.abm = true;
       if (b.kind === 'powerplant') p.powerplant = true;
       if (b.kind === 'refinery') p.refinery = true;
       if (b.kind === 'jamtower') p.jammer = true;

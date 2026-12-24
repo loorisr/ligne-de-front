@@ -54,6 +54,9 @@ export class Diplomat {
   private gifts: number[];
   private betrayals: number[];
   private traded: number[];
+  /** Premières frappes intercontinentales de chacun, et missiles reçus de chacun, au dernier bilan. */
+  private firsts: number[];
+  private struck: number[];
   private heard: number[];
   /** Tic de réponse prévu à chaque offre reçue. */
   private answerAt: number[];
@@ -79,6 +82,8 @@ export class Diplomat {
     this.gifts = zeros();
     this.betrayals = zeros();
     this.traded = zeros();
+    this.firsts = zeros();
+    this.struck = zeros();
     this.nextCounter = zeros();
     this.nextDeal = Array.from({ length: n }, () => sec(150) + this.rng.int(sec(90)));
     this.heard = zeros();
@@ -170,6 +175,17 @@ export class Diplomat {
       const treason = d.betrayals[b] - this.betrayals[b];
       this.betrayals[b] = d.betrayals[b];
       if (treason > 0) o -= (d.warAt[this.me][b] > 0 ? 55 : 22) * treason;
+      // Une première frappe ne s'oublie pas, même des années après.
+      if (d.firsts[b] > this.firsts[b]) {
+        this.firsts[b] = d.firsts[b];
+        o -= 60;
+        this.base[b] -= 25;
+        if (d.strikes[b][this.me] > this.struck[b] || this.temper !== 'fierce') out.push({ t: 'say', to: b, line: 'horror' });
+      }
+      if (d.strikes[b][this.me] > this.struck[b]) {
+        this.struck[b] = d.strikes[b][this.me];
+        o -= 50;
+      }
       // Un ennemi commun plus fort que nous rapproche.
       if (lead !== null && lead !== b && w.isEnemy(b, lead) && pow[lead] > pow[this.me] * 1.15 && o < 40) o += 1;
       if (w.isAlly(this.me, b) && o < 60) o += 0.8;
@@ -223,6 +239,9 @@ export class Diplomat {
         s -= 18;
         why = 'strong';
       }
+      // Un missile pointé sur soi rend plus conciliant.
+      const armed = (p: PlayerId): boolean => w.solid.some((x) => x.kind === 'icbm' && x.owner === p && x.done && x.charge < sec(60));
+      if (w.config.icbm && armed(b) && !armed(this.me)) s += 16;
       if (b === this.foe) {
         s -= 14;
         if (why === 'notNow') why = 'target';

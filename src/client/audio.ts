@@ -1,7 +1,7 @@
 /** Tous les sons sont synthétisés : aucun fichier à charger. */
-type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'salvo' | 'cruise' | 'rotor' | 'scan' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'coins' | 'win' | 'lose';
+type Voice = 'rifle' | 'mg' | 'cannon' | 'gun' | 'auto' | 'rocket' | 'missile' | 'salvo' | 'cruise' | 'rotor' | 'scan' | 'drone' | 'moped' | 'zap' | 'static' | 'whistle' | 'age' | 'boom' | 'bigboom' | 'collapse' | 'click' | 'order' | 'attack' | 'build' | 'alert' | 'deny' | 'ready' | 'coins' | 'win' | 'lose' | 'siren' | 'nuke' | 'sky';
 
-const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, salvo: 0.06, rotor: 0.2, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, coins: 0.6, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
+const GAP: Partial<Record<Voice, number>> = { rifle: 0.035, mg: 0.05, cannon: 0.06, gun: 0.08, auto: 0.05, rocket: 0.08, missile: 0.08, salvo: 0.06, rotor: 0.2, drone: 0.12, moped: 0.3, zap: 0.1, static: 1, coins: 0.6, siren: 6, nuke: 1, whistle: 0.15, boom: 0.06, bigboom: 0.07 };
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -41,6 +41,8 @@ export class Audio {
     const t = c.currentTime;
     const src = c.createBufferSource();
     src.buffer = this.noise;
+    // Le bruit enregistré dure une seconde : il tourne en boucle pour les longs grondements.
+    src.loop = dur > 2;
     const f = c.createBiquadFilter();
     f.type = type;
     f.Q.value = q;
@@ -71,6 +73,34 @@ export class Audio {
     o.connect(g).connect(p).connect(this.out);
     o.start(t);
     o.stop(t + dur + 0.02);
+  }
+
+  /** Sirène d'alerte : la note monte, tient et retombe, trois fois. */
+  private wail(): void {
+    const c = this.ctx!;
+    for (let i = 0; i < 3; i++) {
+      const t = c.currentTime + i * 2.9;
+      const g = c.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(0.11, t + 0.5);
+      g.gain.setValueAtTime(0.11, t + 1.9);
+      g.gain.linearRampToValueAtTime(0.0001, t + 2.85);
+      const f = c.createBiquadFilter();
+      f.type = 'lowpass';
+      f.frequency.value = 1500;
+      g.connect(f).connect(this.out);
+      for (const k of [1, 1.19]) {
+        const o = c.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(190 * k, t);
+        o.frequency.exponentialRampToValueAtTime(440 * k, t + 1);
+        o.frequency.setValueAtTime(440 * k, t + 1.8);
+        o.frequency.exponentialRampToValueAtTime(200 * k, t + 2.85);
+        o.connect(g);
+        o.start(t);
+        o.stop(t + 2.9);
+      }
+    }
   }
 
   /** vol de 0 à 1 selon la distance, pan de -1 (gauche) à 1 (droite). */
@@ -182,6 +212,19 @@ export class Audio {
         break;
       case 'alert':
         for (let i = 0; i < 3; i++) this.tone(466, 440, 0.14, 0.2, 'sawtooth', i * 0.18);
+        break;
+      case 'siren':
+        this.wail();
+        break;
+      case 'nuke':
+        this.burst(1400, 0.4, 0.5, 0.9 * vol, pan, 'lowpass', 200);
+        this.burst(260, 0.5, 6, 1.2 * vol, pan, 'lowpass', 40);
+        this.tone(58, 21, 4, 0.9 * vol, 'sine', 0, pan);
+        this.tone(34, 22, 3, 0.7 * vol, 'sine', 0.5, pan);
+        break;
+      case 'sky':
+        this.burst(800, 0.5, 1.4, 0.55 * vol, pan, 'lowpass', 80);
+        this.tone(120, 40, 0.6, 0.4 * vol, 'sine', 0, pan);
         break;
       case 'win':
         [392, 392, 523, 659].forEach((f, i) => this.tone(f, f, i === 3 ? 0.7 : 0.18, 0.22, 'sawtooth', i * 0.2));

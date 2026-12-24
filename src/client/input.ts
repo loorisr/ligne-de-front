@@ -14,6 +14,8 @@ export const TOUCH = matchMedia('(pointer: coarse)').matches;
 /** Souris, clavier et écran tactile. Traduit les gestes en ordres. */
 export class Input {
   mode: Mode = null;
+  /** Point déjà visé par le missile intercontinental, à confirmer. */
+  locked: { x: number; y: number } | null = null;
   private held = new Set<string>();
   private mouse = { x: 0, y: 0, inside: false, overView: false };
   private drag: { x: number; y: number; box: boolean } | null = null;
@@ -59,6 +61,8 @@ export class Input {
         this.setMode(null);
       } else if (this.mode?.t === 'power' && e.type === 'pointerdown') {
         if (e.button === 2 || game.usePower(this.mode.building, this.mode.kind, p.x, p.y)) this.setMode(null);
+        // Visé depuis la mini-carte : on montre la zone avant de confirmer.
+        else if (this.locked) game.view.target = { ...this.locked };
       } else if (this.mode?.t === 'unload' && e.type === 'pointerdown') {
         if (e.button !== 2) game.unloadAt(p.x, p.y, e.shiftKey);
         this.setMode(null);
@@ -96,6 +100,7 @@ export class Input {
 
   setMode(m: Mode): void {
     this.mode = m;
+    this.locked = null;
     this.lineFrom = null;
     this.game.view.canvas.classList.toggle('aim', m !== null);
     this.game.view.aim = null;
@@ -103,6 +108,12 @@ export class Input {
     if (!m) this.game.view.setGhost(null, []);
     this.game.hud.mode(m && this.hint(m));
     this.game.refreshCommands();
+  }
+
+  /** Fige la zone visée en attendant la confirmation. */
+  lock(at: { x: number; y: number }, text: string): void {
+    this.locked = at;
+    this.game.hud.mode(text);
   }
 
   /** Entre dans un mode, ou en sort si son bouton est pressé une seconde fois. */
@@ -124,7 +135,7 @@ export class Input {
     if (m.t === 'infiltrate') return `Espion : ${click} le bâtiment ennemi où entrer ${cancel}`;
     if (m.t === 'board') return `Embarquement : ${click} le véhicule où monter, ou ailleurs pour le plus proche ${cancel}`;
     if (m.t === 'unload') return `Débarquement : ${click} l'endroit où déposer les soldats ${cancel}`;
-    if (m.t === 'power') return `${m.kind === 'satellite' ? `Satellite : ${click} un point à survoler` : `${m.kind === 'silo' ? 'Missile de croisière' : 'Cyberattaque'} : ${click} la zone visée`}, sur la carte ou la mini-carte ${cancel}`;
+    if (m.t === 'power') return `${m.kind === 'satellite' ? `Satellite : ${click} un point à survoler` : `${m.kind === 'silo' ? 'Missile de croisière' : m.kind === 'icbm' ? 'Missile intercontinental' : 'Cyberattaque'} : ${click} la zone visée`}, sur la carte ou la mini-carte ${cancel}`;
     const { name, line } = BUILDINGS[m.kind];
     if (line) return `${name} : ${TOUCH ? 'pose le doigt' : 'maintiens le clic'} et trace une ligne ${cancel}`;
     if (m.kind === 'derrick') return `Derrick : ${click} une flaque de pétrole ${cancel}`;
@@ -491,6 +502,9 @@ export class Input {
       if (kind === 'scan') {
         const band = p && this.game.bandTo(this.mode.building, p.x, p.y);
         view.aimBand = band && { ...band, css: '#d9f2c4' };
+      } else if (kind === 'icbm') {
+        const at = this.locked ?? p;
+        view.aim = at && { ...at, r: radius, css: this.locked ? '#ff3b26' : '#ffb0a0' };
       } else view.aim = p && { ...p, r: kind === 'cyber' ? radius : UNITS.cruise.weapon!.splash, css: kind === 'cyber' ? '#8fd8ff' : '#ff6a55' };
     }
     if (this.mouse.overView && this.mouse.inside && !this.drag?.box && !this.pan) {

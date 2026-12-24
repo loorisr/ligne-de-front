@@ -1,4 +1,5 @@
 import {
+  ABM_RELOAD,
   AGE_UP,
   BUILDINGS,
   DATA_BOOST,
@@ -63,6 +64,7 @@ import type {
 } from './types';
 import { updateVisibility } from './visibility';
 import { burst, decoyCap, decoysOf } from './decoy';
+import { allowed, doomLimit, launch, updateStrikes, type Fallout, type Strike } from './icbm';
 import { AiBrain } from '../ai/ai';
 
 export interface PlayerStats {
@@ -132,6 +134,9 @@ export class World {
   solid: Building[] = [];
   shells: Shell[] = [];
   scans: Scan[] = [];
+  /** Missiles intercontinentaux en vol, et zones encore dangereuses. */
+  strikes: Strike[] = [];
+  fallout: Fallout[] = [];
   /** Satellites et datacenter en service, par camp. Recalculé à chaque tic. */
   readonly assets: Assets[];
   events: SimEvent[] = [];
@@ -712,12 +717,14 @@ export class World {
   private cmdBuild(p: Player, cmd: Extract<Command, { t: 'build' }>): void {
     const def = BUILDINGS[cmd.kind];
     const workers = this.ownUnits(p.id, cmd.units).filter((u) => u.kind === 'worker');
-    if (!def || def.age > p.age || workers.length === 0 || !Array.isArray(cmd.tiles)) return;
+    if (!def || def.age > p.age || workers.length === 0 || !Array.isArray(cmd.tiles) || !allowed(this.config, cmd.kind)) return;
     if (def.requires && !this.hasBuilding(p.id, def.requires)) {
       this.notice(p.id, 'needBuilding', undefined, undefined, def.requires);
       return;
     }
     if (def.mask && decoysOf(this, p.id, cmd.kind) >= decoyCap(cmd.kind)) return this.notice(p.id, 'decoyLimit');
+    const full = def.doom ? doomLimit(this, p.id, cmd.kind) : null;
+    if (full) return this.notice(p.id, full);
     const sites: Building[] = [];
     for (const [tx, ty] of cmd.tiles.slice(0, def.line ? 60 : 1)) {
       if (!Number.isInteger(tx) || !Number.isInteger(ty) || !canPlace(this, p.id, cmd.kind, tx, ty)) {
@@ -731,6 +738,7 @@ export class World {
       }
       this.pay(p, def.cost, 1);
       const b = this.addBuilding(p.id, cmd.kind, tx, ty, p.free);
+      if (cmd.kind === 'icbm') this.emit({ t: 'silo', stage: 'start', owner: p.id, x: b.cx, y: b.cy });
       if (p.free) this.onBuilt(b);
       else sites.push(b);
     }
@@ -780,7 +788,7 @@ export class World {
     b.studied = 0;
   }
 
-  /** Satellite n'importe où ; missile de croisière et cyberattaque, sur un point déjà exploré. */
+  /** Satellite n'importe où ; missiles et cyberattaque, sur un point déjà exploré. */
   private cmdPower(p: Player, cmd: Extract<Command, { t: 'power' }>): void {
     const b = this.getBuilding(cmd.building);
     const pw = b?.def.power;
@@ -798,6 +806,7 @@ export class World {
     b.charge = p.free ? sec(1) : pw.cooldown;
     if (pw.kind === 'scan') return startPass(this, b, x, y);
     if (pw.kind === 'cyber') return hack(this, p.id, x, y, pw.radius);
+    if (pw.kind === 'icbm') return launch(this, b, x, y);
     const u = this.spawn(p.id, 'cruise', b.cx, b.cy);
     const dx = x - u.x;
     const dy = y - u.y;
@@ -868,6 +877,7 @@ export class World {
     if (this.maxAge > 1) for (const b of this.solid) if (b.def.station && b.done && b.hp > 0) serveStation(this, b);
     if (this.maxAge > 2) this.updateJammers();
     landShells(this);
+    if (this.config.icbm) updateStrikes(this);
     for (const b of this.buildings) b.builders = 0;
     // Sens de parcours alterné : aucun joueur ne tire systématiquement en premier.
     const n = this.units.length;
@@ -960,7 +970,7 @@ export class World {
       }
       const p = this.players[b.owner];
       const on = running(b);
-      if (b.charge > 0 && on) b.charge--;
+      if (b.charge > 0 && on && --b.charge === 0 && b.kind === 'icbm' && !p.free) this.emit({ t: 'silo', stage: 'armed', owner: b.owner, x: b.cx, y: b.cy });
       if (b.kind === 'derrick') {
         const beat = Math.round(OIL_TICKS[p.age] / yieldFactor(p) / dataYield(this, p.id));
         if ((this.tick + b.id) % beat === 0) p.oil++;
@@ -1056,7 +1066,8 @@ export class World {
   onBuilt(b: Building): void {
     this.players[b.owner].stats.built++;
     // Un pouvoir neuf se prépare d'abord.
-    if (b.def.power && !this.players[b.owner].free) b.charge = b.def.power.cooldown >> 1;
+    const wait = b.def.power?.cooldown ?? (b.def.shield ? ABM_RELOAD : 0);
+    if (wait > 0) b.charge = this.players[b.owner].free ? 0 : wait >> 1;
     if (b.def.passable) this.setOverlay(b);
     else this.notice(b.owner, 'built', b.cx, b.cy, b.kind);
   }
@@ -1078,7 +1089,7 @@ export class World {
     if (!b.def.passable) this.noteAttack(b.owner, b.cx, b.cy, true);
     if (b.hp > 0 || b.def.passable) return;
     if (b.def.mask) burst(this, b, by);
-    else this.players[by].stats.kills++;
+    else if (by !== b.owner) this.players[by].stats.kills++;
   }
 
   private removeDead(): void {
@@ -1123,6 +1134,7 @@ export class World {
       }
       if (b.kind === 'refinery' && b.done) blast(this, b.owner, b.cx, b.cy, 1.8);
       this.emit({ t: 'collapse', kind: b.kind, x: b.cx, y: b.cy, owner: b.owner });
+      if (b.kind === 'icbm') this.emit({ t: 'silo', stage: 'lost', owner: b.owner, x: b.cx, y: b.cy });
     }
     if (deadBuildings) {
       this.buildings = this.buildings.filter((b) => b.hp > 0);
@@ -1132,20 +1144,24 @@ export class World {
 
   /** Un camp est vaincu quand il n'a plus ni QG, ni caserne, ni arsenal. */
   private checkDefeat(): void {
-    for (const p of this.players) {
-      const alive = this.solid.some((b) => b.owner === p.id && b.hp > 0 && BASTIONS.includes(b.kind));
-      if (!alive) this.defeat(p);
-    }
+    // D'abord le compte, ensuite les conséquences : deux camps peuvent tomber ensemble.
+    const fallen = this.players.filter((p) => !p.defeated && !this.solid.some((b) => b.owner === p.id && b.hp > 0 && BASTIONS.includes(b.kind)));
+    for (const p of fallen) p.defeated = true;
+    for (const p of fallen) this.ruin(p);
     this.checkVictory();
   }
 
   private defeat(p: Player): void {
     if (p.defeated) return;
     p.defeated = true;
+    this.ruin(p);
+    this.checkVictory();
+  }
+
+  private ruin(p: Player): void {
     for (const u of this.units) if (u.owner === p.id) u.hp = 0;
     for (const b of this.buildings) if (b.owner === p.id) b.hp = 0;
     this.emit({ t: 'defeat', player: p.id });
-    this.checkVictory();
   }
 
   private checkVictory(): void {
@@ -1197,11 +1213,13 @@ export class World {
       else if (u.inside) mix(u.inside);
     }
     for (const s of this.scans) mix(s.x * 512 + s.y);
+    for (const s of this.strikes) mix(s.x * 512 + s.y + s.land);
+    for (const f of this.fallout) mix(f.x * 512 + f.y + f.until);
     for (const b of this.buildings) {
       mix(b.id);
       mix(b.hp);
       mix(b.progress);
-      if (b.def.power) mix(b.charge);
+      if (b.def.power || b.def.shield) mix(b.charge);
       if (b.down > 0 || b.hack > 0) mix(b.down * 4096 + b.hack);
       if (b.sat !== 'watch') mix(b.sat === 'nav' ? 1 : 2);
       if (b.study || b.sabotage > 0) mix(b.studied * 4096 + b.sabotage);

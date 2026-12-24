@@ -2,6 +2,7 @@ import { expose } from './decoy';
 import { DARK_SIGHT, MINE_SPOT, SPY_EYES, SPY_HUNTERS, SPY_SPOT, SPY_SPOT_GAIN, STEALTH_RADAR, STEALTH_SPOT, TECH_GAIN } from './data';
 import { distToRect, type Entity } from './entities';
 import { commsSight, filming } from './orbit';
+import { glowing } from './icbm';
 import { running } from './supply';
 import { extraSight, levelOf } from './tech';
 import { riding } from './transport';
@@ -61,6 +62,7 @@ export function updateVisibility(w: World): void {
     if (sight > 0) mark(b.owner, b.cx, b.cy, !b.done ? Math.min(3, sight) : running(b) ? sight + extra[b.owner] : Math.min(DARK_SIGHT, sight));
   }
   for (const s of w.scans) if (filming(w, s)) mark(s.owner, s.x, s.y, s.r);
+  for (const f of w.fallout) if (glowing(w, f)) for (const p of w.players) mark(p.id, f.x, f.y, f.r);
   if (w.maxAge > 2) spot(w);
   if (spies) unmask(w);
   if (decoys) expose(w, w.players.map((p) => sharers(w, p.id)));

@@ -52,6 +52,9 @@ export class Diplomacy {
   readonly trade: number[][];
   /** Ce que chaque IA pense des autres, moods[de][à]. */
   readonly moods: Mood[][];
+  /** Missiles intercontinentaux tirés, strikes[de][à], et combien de fois chacun a tiré sans avoir été visé. */
+  readonly strikes: number[][];
+  readonly firsts: number[];
 
   constructor(private w: World) {
     const setups = w.config.players;
@@ -65,6 +68,8 @@ export class Diplomacy {
     this.gifts = square(n, 0);
     this.trade = square(n, 0);
     this.moods = square<Mood>(n, 2);
+    this.strikes = square(n, 0);
+    this.firsts = new Array<number>(n).fill(0);
     this.betrayals = new Array<number>(n).fill(0);
     this.signals = new Array<Signal | null>(n).fill(null);
   }
@@ -236,6 +241,34 @@ export class Diplomacy {
       this.truceEnd[from][to] = this.truceEnd[to][from] = kind === 'truce' ? this.w.tick + TRUCE_TICKS : 0;
       this.set(from, to, kind === 'truce' ? 'neutral' : 'ally');
     }
+  }
+
+  /**
+   * Un missile intercontinental part vers ces camps. Le tirer sans que la cible
+   * ait déjà tiré sur nous ou sur un allié fait perdre tous ses accords. Renvoie vrai dans ce cas.
+   */
+  fired(by: PlayerId, at: PlayerId[]): boolean {
+    const first = at.length > 0 ? !at.every((v) => this.provoked(by, v)) : !this.w.players.some((p) => this.provoked(by, p.id));
+    for (const v of at) this.strikes[by][v]++;
+    if (first) this.firsts[by]++;
+    if (!this.w.config.diplomacy) return first;
+    let broken = false;
+    for (const p of this.w.players) {
+      if (p.id === by || !this.alive(p.id) || this.relations[p.id][by] === 'enemy' || !(first || at.includes(p.id))) continue;
+      broken = true;
+      this.offers[p.id][by] = this.offers[by][p.id] = null;
+      if (this.warAt[p.id][by] > 0) continue;
+      this.warAt[p.id][by] = this.warAt[by][p.id] = this.w.tick + NOTICE_TICKS;
+      this.w.emit({ t: 'breach', from: p.id, to: by, was: this.relations[p.id][by] });
+    }
+    // La faute revient au tireur, même si ce sont les autres qui rompent.
+    if (broken) this.betrayals[by]++;
+    return first;
+  }
+
+  /** `v` a-t-il déjà tiré un missile intercontinental sur ce camp ou un de ses alliés ? */
+  provoked(p: PlayerId, v: PlayerId): boolean {
+    return this.w.players.some((s) => s.id !== v && this.relations[p][s.id] === 'ally' && this.strikes[v][s.id] > 0);
   }
 
   private set(a: PlayerId, b: PlayerId, now: Relation): void {

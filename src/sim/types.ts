@@ -27,6 +27,8 @@ export interface GameConfig {
   ages?: [AgeId, AgeId];
   /** Mode test : pour les joueurs humains, rien ne coûte et tout se construit aussitôt. */
   sandbox?: boolean;
+  /** Silos intercontinentaux et batteries antimissiles autorisés. */
+  icbm?: boolean;
   /** Nombre total d'unités pour le test de charge, 0 pour une partie normale. */
   stress?: number;
 }
@@ -60,7 +62,9 @@ export type SayLine =
   /** Échange trop désavantageux, promesse d'attaquer, parole donnée à la cible. */
   | 'unfair'
   | 'joining'
-  | 'sworn';
+  | 'sworn'
+  /** Première frappe intercontinentale : l'indignation générale. */
+  | 'horror';
 
 /** Ce qu'on demande au marché. */
 export type Good = 'steel' | 'oil' | 'men';
@@ -106,7 +110,7 @@ export type Command =
   | { t: 'demolish'; building: EntityId }
   /** Supprime ses propres unités. */
   | { t: 'disband'; units: EntityId[] }
-  /** Déclenche le pouvoir d'un bâtiment (satellite, missile de croisière, cyberattaque). */
+  /** Déclenche le pouvoir d'un bâtiment (satellite, missile de croisière ou intercontinental, cyberattaque). */
   | { t: 'power'; building: EntityId; x: number; y: number }
   /** Change le satellite d'une station. */
   | { t: 'orbit'; building: EntityId; sat: SatKind }
@@ -155,6 +159,11 @@ export type NoticeCode =
   | 'nodeEmpty'
   | 'spyLimit'
   | 'traderLimit'
+  /** Un seul silo intercontinental, deux batteries antimissiles. */
+  | 'siloLimit'
+  | 'abmLimit'
+  /** Des troupes souffrent des retombées. */
+  | 'fallout'
   | 'menFull'
   /** Un de nos espions est démasqué, un espion ennemi est repéré. */
   | 'spySeen'
@@ -196,6 +205,12 @@ export type SimEvent =
   | { t: 'pass'; x: number; y: number; tx: number; ty: number; r: number; owner: PlayerId }
   /** Un satellite vient d'être abattu depuis ce point. */
   | { t: 'asat'; x: number; y: number; owner: PlayerId; to: PlayerId; sat: SatKind }
+  /** Silo intercontinental, connu de tous : chantier ouvert, missile prêt, silo perdu. */
+  | { t: 'silo'; stage: 'start' | 'armed' | 'lost'; owner: PlayerId; x: number; y: number }
+  /** Missile intercontinental, connu de tous : il part, touche ou est arrêté. `first` : tir sans avoir été visé. */
+  | { t: 'icbm'; stage: 'launch' | 'hit' | 'stopped'; owner: PlayerId; x: number; y: number; sx: number; sy: number; first: boolean }
+  /** Un antimissile part à la rencontre du missile qui vise ce point. */
+  | { t: 'abm'; owner: PlayerId; x: number; y: number; tx: number; ty: number; ticks: number }
   /** Cyberattaque : `n` bâtiments privés de courant. */
   | { t: 'hack'; x: number; y: number; r: number; n: number; owner: PlayerId }
   /** Une protection active vient de détruire un projectile. */
