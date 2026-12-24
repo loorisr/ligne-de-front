@@ -505,6 +505,7 @@ export class Screens {
       ['Courant', "Éclair en haut : demandé / produit. S'il en manque, les derniers bâtiments construits s'éteignent. S'il en reste, l'arsenal va plus vite."],
       ['Améliorations', "Boutons marqués I, II ou III au quartier général, à la caserne et à l'arsenal. Elles valent pour toute l'armée, présente et à venir."],
       ['Espion', `Formé à la caserne, deux au plus. ${TOUCH ? 'Touche' : 'Clic droit sur'} un bâtiment ennemi pour y entrer : tu vois ce qui s'y prépare, puis tu peux saboter ou voler. Évite les sapeurs, les tireurs d'élite, les autres espions et les abords du quartier général.`],
+      ['Transport de troupes', `Semi-chenillé, blindés légers et hélicoptère de transport emmènent quatre à huit soldats à pied. ${TOUCH ? 'Choisis les soldats, « Embarquer », puis touche le véhicule.' : 'Choisis les soldats, puis clic droit sur le véhicule.'} Ils descendent seuls au contact pendant une marche d'attaque, ou là où tu les déposes.`],
       ['Bâtiment saboté', "Flamme orange : tout y est à l'arrêt. Un sapeur le remet en marche plus vite."],
       ['Satellite, missiles', 'Choisis la station ou la rampe, puis le point visé, sur la carte ou la mini-carte.'],
       ['Mines', "Invisibles pour l'ennemi tant qu'il n'est pas tout près. Un sapeur les désamorce en marchant dessus."],

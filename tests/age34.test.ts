@@ -65,11 +65,11 @@ describe('Guerre froide et Guerre de précision', () => {
     expect(trainable('barracks', 3)).toEqual(['assault', 'gpmg', 'rpg', 'manpads', 'spy']);
     expect(trainable('arsenal', 3)).toEqual(['apc', 'tank60', 'rockets', 'aav', 'truck']);
     expect(trainable('airfield', 3)).toEqual(['mig', 'striker']);
-    expect(trainable('heliport', 3)).toEqual(['heli']);
+    expect(trainable('heliport', 3)).toEqual(['heli', 'lifter']);
     expect(trainable('barracks', 4)).toEqual(['ranger', 'gpmg', 'atgm', 'manpads', 'sniper', 'spy']);
     expect(trainable('arsenal', 4)).toEqual(['ifv', 'tank90', 'rockets', 'spg', 'aav', 'truck']);
     expect(trainable('airfield', 4)).toEqual(['jet', 'stealth']);
-    expect(trainable('heliport', 4)).toEqual(['gunship']);
+    expect(trainable('heliport', 4)).toEqual(['gunship', 'lifter']);
   });
 
   it('un lance-roquettes tire douze coups puis recharge longtemps', () => {

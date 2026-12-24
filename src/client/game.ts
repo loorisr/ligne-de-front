@@ -1,5 +1,5 @@
 import { AGES, AGE_UP, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, nextAge, SABOTAGE_TICKS, SPY_MAX, TECHS, techsAt, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
-import { F_FIBER, F_FLYING, type Intel, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
+import { F_FIBER, F_FLYING, F_INSIDE, type Cargo, type Intel, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
 import { nextLevel } from '../sim/tech';
 import type { Command, GameConfig, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
@@ -83,9 +83,15 @@ const NOTICES: Record<NoticeCode, string> = {
   spyFound: 'Espion ennemi démasqué',
   spyReady: 'Espion en place : sabote, vole ou écoute',
   accord: "On ne s'en prend pas à un allié",
+  noCarrier: "Aucun transport à portée : forme un blindé à l'arsenal ou un hélicoptère à l'héliport",
+  noRider: 'Aucun soldat à pied à proximité',
+  noSeat: 'Plus de place à bord',
+  noLanding: 'Pas de place pour descendre ici',
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
+/** Fantassins qui peuvent monter dans un véhicule. */
+const rides = (k: UnitKind): boolean => UNITS[k].armor === 'infantry' && !UNITS[k].spy;
 
 export class Game {
   readonly view: WorldView;
@@ -113,6 +119,11 @@ export class Game {
   private intel: Intel[] = [];
   /** Un espion est déjà entré quelque part pendant cette partie. */
   private infiltrated = false;
+  /** Passagers de nos transports, et véhicule de chaque passager. */
+  private cargo = new Map<number, Cargo['crew']>();
+  private aboard = new Map<number, number>();
+  /** Des soldats ont déjà embarqué pendant cette partie. */
+  private rode = false;
   private tick = 0;
   private lastAlert: { x: number; y: number; tick: number } | null = null;
   private idleCursor = 0;
@@ -196,6 +207,10 @@ export class Game {
     this.own.clear();
     this.intel = [];
     this.infiltrated = false;
+    this.rode = false;
+    this.cargo.clear();
+    this.aboard.clear();
+    this.view.cargo.clear();
     this.tick = 0;
     this.ended = false;
     this.surrendered = false;
@@ -330,6 +345,7 @@ export class Game {
     for (const b of s.own) this.own.set(b.id, b);
     this.intel = s.intel;
     if (s.intel.length > 0) this.infiltrated = true;
+    this.stow(s.cargo);
     if (this.kind === 'demo') return;
     if (s.diplo && this.viewer >= 0) this.view.relations = s.diplo.relations[this.viewer];
     this.diplo.update(s.diplo, s.tick);
@@ -398,6 +414,24 @@ export class Game {
       this.audio.play('lose');
       this.finish({ won: false, early: true, winner: '', tick: s.tick }, s.stats);
     }
+  }
+
+  /** Met à jour les passagers. Un soldat choisi qui embarque laisse la main à son véhicule. */
+  private stow(cargo: Cargo[]): void {
+    this.cargo.clear();
+    this.aboard.clear();
+    this.view.cargo.clear();
+    for (const c of cargo) {
+      this.cargo.set(c.id, c.crew);
+      this.view.cargo.set(c.id, c.crew.length);
+      for (const p of c.crew) this.aboard.set(p.id, c.id);
+    }
+    if (cargo.length > 0) this.rode = true;
+    const chosen = [...this.view.selected];
+    if (!chosen.some((id) => this.aboard.has(id))) return;
+    const left = chosen.filter((id) => !this.aboard.has(id));
+    this.view.selected = new Set(left.length > 0 ? left : chosen.map((id) => this.aboard.get(id)!));
+    this.refreshCommands();
   }
 
   /** Bruit de moteur de l'hélicoptère ou du drone longue portée le plus proche. */
@@ -549,7 +583,8 @@ export class Game {
   // ------------------------------------------------------------------ sélection
 
   select(ids: number[]): void {
-    this.view.selected = new Set(ids);
+    // Un soldat à bord d'un véhicule se commande par son véhicule.
+    this.view.selected = new Set(ids.map((id) => this.aboard.get(id) ?? id));
     this.page = 0;
     this.doomed = 0;
     if (this.input.mode) this.input.setMode(null);
@@ -633,7 +668,7 @@ export class Game {
   }
 
   selectArmy(): void {
-    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !UNITS[u.kind].spy && !UNITS[u.kind].flight).map((u) => u.id));
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].flight).map((u) => u.id));
   }
 
   /** Tous les appareils, ou seulement certains modèles. Les FPV en vol restent à leurs pilotes. */
@@ -670,6 +705,40 @@ export class Game {
     this.view.ping(b.tx + w / 2, b.ty + h / 2, '#f3ead2');
     this.audio.play('order');
     return true;
+  }
+
+  /** Un de nos transports sous ce point, s'il n'est pas lui-même choisi. */
+  private carrierAt(px: number, py: number): UnitView | null {
+    return this.view.unitAt(px, py, (u) => u.owner === this.viewer && UNITS[u.kind].seats !== undefined && !this.view.selected.has(u.id));
+  }
+
+  /** Fait monter les fantassins choisis dans ce véhicule. Faux s'il n'y a ni l'un ni les autres. */
+  private boardInto(c: UnitView | null, queue: boolean): boolean {
+    const riders = this.commandable().filter((u) => rides(u.kind));
+    if (!c || riders.length === 0) return false;
+    this.send({ t: 'board', units: riders.map((u) => u.id), carrier: c.id, queue });
+    this.view.ping(c.x, c.y, '#f3ead2');
+    this.audio.play('order');
+    return true;
+  }
+
+  /** Embarquement : dans le véhicule touché, sinon au plus simple. */
+  boardAt(px: number, py: number, queue: boolean): void {
+    if (!this.boardInto(this.carrierAt(px, py), queue)) this.board(queue);
+  }
+
+  private board(queue = false): void {
+    this.send({ t: 'board', units: this.commandable().map((u) => u.id), queue });
+    this.audio.play('order');
+  }
+
+  /** Dépose les passagers des transports choisis à cet endroit. */
+  unloadAt(x: number, y: number, queue: boolean): void {
+    const units = this.commandable().filter((u) => UNITS[u.kind].seats).map((u) => u.id);
+    if (units.length === 0) return;
+    this.send({ t: 'unload', units, x, y, queue });
+    this.view.ping(x, y, '#f3ead2');
+    this.audio.play('order');
   }
 
   /** Vrai si la sélection ne contient que des avions. */
@@ -749,6 +818,7 @@ export class Game {
       this.audio.play('attack');
       return;
     }
+    if (this.boardInto(this.carrierAt(px, py), queue)) return;
     const under = this.view.buildingAt(p.x, p.y);
     if (this.airOnly() && under?.owner === this.viewer && BUILDINGS[under.kind].stands) {
       this.send({ t: 'stop', units: ids });
@@ -805,9 +875,13 @@ export class Game {
   }
 
   orderMove(x: number, y: number, attack: boolean, queue: boolean): void {
-    const units = this.commandable().map((u) => u.id);
-    if (units.length === 0) return;
-    this.send({ t: 'move', units, x, y, attack, queue });
+    const all = this.commandable();
+    if (all.length === 0) return;
+    // Un hélicoptère chargé va là pour y déposer ses hommes.
+    const full = all.filter((u) => UNITS[u.kind].flight && this.cargo.has(u.id)).map((u) => u.id);
+    const units = all.map((u) => u.id).filter((id) => !full.includes(id));
+    if (full.length > 0) this.send({ t: 'unload', units: full, x, y, queue });
+    if (units.length > 0) this.send({ t: 'move', units, x, y, attack, queue });
     this.view.ping(x, y, attack ? '#e5402f' : '#9fd66e');
     this.audio.play(attack ? 'attack' : 'order');
   }
@@ -827,7 +901,9 @@ export class Game {
     const mine = hit !== null && hit.owner === this.viewer;
     // Un chantier ou un bâtiment saboté se touche pour y envoyer les sapeurs choisis.
     const site = mine && !isUnit(hit) && (hit.built < 1 || hit.sab > 0) && this.commandable().some((u) => u.kind === 'worker');
-    if ((mine && !site) || this.view.selected.size === 0) this.selectHit(hit, false);
+    // Les sapeurs n'ont pas de bouton pour embarquer : il suffit de toucher le véhicule.
+    const ride = mine && isUnit(hit) && UNITS[hit.kind].seats !== undefined && this.view.selected.size > 0 && this.commandable().every((u) => u.kind === 'worker');
+    if ((mine && !site && !ride) || this.view.selected.size === 0) this.selectHit(hit, false);
     else this.contextOrder(px, py, false);
   }
 
@@ -975,22 +1051,26 @@ export class Game {
       }
       if (this.airOnly()) {
         const eyes = units.every((u) => !UNITS[u.kind].weapon);
+        const lift = units.every((u) => UNITS[u.kind].seats);
         const oneWay = units.every((u) => UNITS[u.kind].flight!.oneWay);
         list.push({
           slot: 0,
-          title: eyes ? 'Observer' : oneWay ? 'Frapper' : 'Attaquer ou patrouiller',
-          desc: eyes
+          title: lift ? 'Aller sur place' : eyes ? 'Observer' : oneWay ? 'Frapper' : 'Attaquer ou patrouiller',
+          desc: lift
+            ? "Va attendre à cet endroit, ou y déposer ses hommes s'il en porte. Il rentre seul avant de manquer de carburant."
+            : eyes
             ? 'Clique sur un point à surveiller ou sur un ennemi à suivre. Le drone revient seul changer de batterie.'
             : oneWay
               ? 'Clique sur la cible, ou sur une zone où chercher une proie. Le drone ne revient pas.'
               : 'Clique sur une cible pour la frapper jusqu’à sa destruction, ou sur un point à surveiller. Les appareils rentrent seuls se réarmer et faire le plein.',
-          icon: ICONS.attack,
+          icon: lift ? ICONS.rotor : ICONS.attack,
           active: this.input.mode?.t === 'attack',
           run: () => this.input.toggleMode({ t: 'attack' }),
         });
+        list.push(...this.transportButtons(units));
         if (oneWay) return list;
-        list.push({ ...this.stopButton(1, ids), title: 'Rentrer à la base', desc: 'Annule la mission. Les chasseurs au sol décollent seuls si un avion ennemi approche.', icon: ICONS.land });
-        list.push({
+        list.push({ ...this.stopButton(1, ids), title: 'Rentrer à la base', desc: lift ? 'Annule la mission et ramène tout le monde.' : 'Annule la mission. Les chasseurs au sol décollent seuls si un avion ennemi approche.', icon: ICONS.land });
+        if (!lift) list.push({
           slot: 2,
           title: 'Rester au sol',
           desc: 'Rentre et ne décolle plus sans ordre, même en cas de raid.',
@@ -1033,6 +1113,7 @@ export class Game {
           run: () => this.refuel(motors),
         });
       }
+      list.push(...this.transportButtons(units));
       const pilots = units.filter((u) => UNITS[u.kind].weapon?.launch);
       if (pilots.length > 0) {
         const fiber = pilots.every((u) => u.flags & F_FIBER);
@@ -1146,6 +1227,52 @@ export class Game {
         }
       },
     };
+  }
+
+  /** Embarquer, déposer plus loin, faire descendre sur place. */
+  private transportButtons(units: UnitView[]): CommandButton[] {
+    const list: CommandButton[] = [];
+    const room = (u: UnitView): number => (UNITS[u.kind].seats ?? 0) - (this.cargo.get(u.id)?.length ?? 0);
+    const cars = units.filter((u) => UNITS[u.kind].seats);
+    const foot = units.some((u) => rides(u.kind));
+    const free = [...this.view.units.values()].filter((u) => u.owner === this.viewer && room(u) > 0);
+    if (cars.some((u) => room(u) > 0) || (foot && cars.length === 0 && free.length > 0)) {
+      const pick = cars.length === 0 && free.length > 1;
+      list.push({
+        slot: 5,
+        title: foot ? 'Embarquer' : 'Faire monter des soldats',
+        desc: pick
+          ? `${TOUCH ? 'Touche' : 'Clique'} ensuite le véhicule où monter, ou n'importe où ailleurs pour laisser venir le plus proche.`
+          : foot
+            ? "Le véhicule vient à la rencontre des soldats. À l'abri dans un blindé, ils vont plus vite et ne craignent plus les balles."
+            : 'Appelle les soldats à pied des environs, tant qu’il reste de la place.',
+        icon: ICONS.board,
+        active: this.input.mode?.t === 'board',
+        run: () => (pick ? this.input.toggleMode({ t: 'board' }) : this.board()),
+      });
+    }
+    if (!cars.some((u) => this.cargo.has(u.id))) return list;
+    list.push(
+      {
+        slot: 6,
+        title: 'Déposer plus loin',
+        desc: `${TOUCH ? 'Touche' : 'Clique'} ensuite l'endroit où faire descendre les soldats, sur la carte ou la mini-carte. Pendant une marche d'attaque, les blindés le font seuls au contact.`,
+        icon: ICONS.drop,
+        active: this.input.mode?.t === 'unload',
+        run: () => this.input.toggleMode({ t: 'unload' }),
+      },
+      {
+        slot: 7,
+        title: 'Débarquer ici',
+        desc: 'Fait descendre tout le monde sur place.',
+        icon: ICONS.leave,
+        run: () => {
+          this.send({ t: 'unload', units: cars.map((u) => u.id) });
+          this.audio.play('order');
+        },
+      },
+    );
+    return list;
   }
 
   /** Espions : dehors, entrer quelque part ; dedans, agir ou ressortir. */
@@ -1362,7 +1489,7 @@ export class Game {
           ? '<h2>Aucune sélection</h2><p>Touche une unité, deux fois pour toutes celles du même modèle, puis la carte pour donner l’ordre.</p>'
           : '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
         : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Les IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
-    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
+    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, cargo: this.cargo, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
     this.hud.clock(this.tick);
     $('unselect').hidden = this.view.selected.size === 0;
     const n = this.commandable().length;
@@ -1390,7 +1517,7 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;

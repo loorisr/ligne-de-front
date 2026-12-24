@@ -36,6 +36,7 @@ import {
   F_INSIDE,
   F_JAMMED,
   F_LANDING,
+  F_LOW,
   F_MOVING,
   F_TRENCH,
   F_UNMASKED,
@@ -134,8 +135,10 @@ interface Corpse {
 const CRUISE = 3.6;
 const APPROACH = 1.1;
 /** Les drones volent plus bas ; en approche, un drone kamikaze plonge sur sa cible. */
-const LEVEL: Partial<Record<UnitKind, number>> = { fpv: 1.25, recon: 3, kamikaze: 2.7, male: 4.2, heli: 2.3, gunship: 2.3, stealth: 4.2, cruise: 1.7 };
+const LEVEL: Partial<Record<UnitKind, number>> = { fpv: 1.25, recon: 3, kamikaze: 2.7, male: 4.2, heli: 2.3, gunship: 2.3, lifter: 2.5, stealth: 4.2, cruise: 1.7 };
 const DIVE = 0.25;
+/** Au ras du sol, porte ouverte. */
+const DOOR = 0.12;
 const cruiseOf = (kind: UnitKind): number => LEVEL[kind] ?? CRUISE;
 
 /** Cercle en pointillés de rayon 1 : zone de brouillage. */
@@ -192,7 +195,7 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
   assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
-  truck: 1.15, spy: 1.1,
+  truck: 1.15, spy: 1.1, halftrack: 1.2, lifter: 1.45,
 };
 const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
@@ -225,6 +228,8 @@ export class WorldView {
   hovered = 0;
   /** Bâtiments où se cache un de nos espions : lequel, et s'il est prêt à agir. */
   hideouts = new Map<number, { spy: number; ready: boolean }>();
+  /** Nombre de soldats à bord de chacun de nos transports. */
+  cargo = new Map<number, number>();
   /** Zone visée par un satellite ou un missile, sous le curseur. */
   aim: { x: number; y: number; r: number; css: string } | null = null;
   viewer = 0;
@@ -260,6 +265,8 @@ export class WorldView {
   private flames!: InstancedMesh;
   private hats!: InstancedMesh;
   private eyes!: InstancedMesh;
+  /** Places d'un transport, occupées ou libres. */
+  private seats!: InstancedMesh;
   private hoses!: InstancedMesh;
   private rally!: Line;
   private range!: Mesh;
@@ -282,7 +289,7 @@ export class WorldView {
   /** Altitude des avions disparus dans le dernier état reçu. */
   private lost = new Map<number, { alt: number; jammed: boolean }>();
   private lastFrame = 0;
-  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, hoses: 0 };
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, seats: 0, hoses: 0 };
   private tileList: { x: number; y: number; ok: boolean }[] = [];
   private tmp = new Vector3();
   private m4 = new Matrix4();
@@ -381,6 +388,7 @@ export class WorldView {
     this.flames = overlay(badge(FLAME, '#ff7a3c'), 48, 1, false, 10);
     this.hats = overlay(badge(HAT, '#f3ead2'), 16, 1, false, 10);
     this.eyes = overlay(badge(EYE, '#ff8d7a', disc(0.2)), 48, 1, false, 10);
+    this.seats = overlay(badge(disc(0.6), '#ffffff'), 480, 1, false, 10);
     this.hoses = overlay(new BoxGeometry(1, 0.05, 0.05), 96, 1, true, 3);
     const ring = new RingGeometry(0.88, 1, 28);
     ring.rotateX(-Math.PI / 2);
@@ -837,7 +845,7 @@ export class WorldView {
     this.finish(this.zones, this.dirty.zones);
     this.finish(this.bolts, this.dirty.bolts);
     this.finish(this.drops, this.dirty.drops);
-    for (const k of ['flames', 'hats', 'eyes'] as const) this.finish(this[k], this.dirty[k]);
+    for (const k of ['flames', 'hats', 'eyes', 'seats'] as const) this.finish(this[k], this.dirty[k]);
     this.finish(this.hoses, this.dirty.hoses);
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn = this.renderer.info.render.triangles;
@@ -928,6 +936,7 @@ export class WorldView {
       if (chosen || this.hovered === u.id || u.hp < 0.999) {
         this.bar(tx, y + HEAD_HEIGHT[u.kind], ty, 0.55 + def.radius * 0.7, u.hp, u.owner);
       }
+      this.seatRow(u, y, chosen);
       if (def.tanker && u.flags & F_WORKING) this.drawHoses(u, y);
       // Notre espion est vu, ou un espion ennemi vient d'être démasqué.
       if (def.spy && (u.flags & F_UNMASKED || (this.viewer >= 0 && this.relations?.[u.owner] === 'enemy')) && now % 700 < 520) this.icon('eyes', tx, y + HEAD_HEIGHT.spy + 0.5, ty, 0.26, '#ffffff');
@@ -982,7 +991,7 @@ export class WorldView {
     const high = cruiseOf(u.kind);
     const dive = def.flight!.oneWay === true;
     const quad = u.kind === 'fpv' || u.kind === 'recon' || def.flight!.hover === true;
-    const goal = !flying ? 0 : (u.flags & F_LANDING) !== 0 ? (dive ? DIVE : Math.min(APPROACH, high)) : high;
+    const goal = !flying ? 0 : (u.flags & F_LOW) !== 0 ? DOOR : (u.flags & F_LANDING) !== 0 ? (dive ? DIVE : Math.min(APPROACH, high)) : high;
     const before = u.alt;
     u.alt += (goal - u.alt) * Math.min(1, dt * (goal === high ? 1.5 : dive && flying ? 4 : 2.6));
     if (!flying && u.alt < 0.02) u.alt = 0;
@@ -1010,6 +1019,22 @@ export class WorldView {
     if (!def.auto && (chosen || this.hovered === u.id || u.hp < 0.999)) this.bar(x, y + HEAD_HEIGHT[u.kind], z, 0.55 + def.radius * 0.7, u.hp, u.owner);
     // Jauge de carburant de ses propres appareils, au-dessus de la vie.
     if (chosen && u.owner === this.viewer) this.fuelBar(u, y, u.fuel);
+    this.seatRow(u, y, chosen);
+  }
+
+  /** Places de nos transports : une pastille claire par soldat à bord, les places libres si le véhicule est choisi. */
+  private seatRow(u: UnitView, y: number, chosen: boolean): void {
+    const { seats } = UNITS[u.kind];
+    const taken = this.cargo.get(u.id) ?? 0;
+    if (!seats || u.owner !== this.viewer || (taken === 0 && !chosen)) return;
+    const e = this.camera.matrixWorld.elements;
+    const k = Math.max(1, this.zoom / 30);
+    const n = chosen ? seats : taken;
+    const up = HEAD_HEIGHT[u.kind] + (chosen ? 0.42 : u.hp < 0.999 ? 0.24 : 0) * Math.max(1, this.zoom / 32);
+    for (let i = 0; i < n; i++) {
+      const s = (i - (n - 1) / 2) * 0.2 * k;
+      this.icon('seats', u.rx + e[0] * s, y + up + e[1] * s, u.ry + e[2] * s, 0.1, i < taken ? '#f3ead2' : '#5b5444');
+    }
   }
 
   /** Jauge jaune posée au-dessus de la barre de vie. */
@@ -1042,7 +1067,7 @@ export class WorldView {
   }
 
   /** Pictogramme tourné vers la caméra. */
-  private icon(kind: 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes', x: number, y: number, z: number, size: number, css: string): void {
+  private icon(kind: 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes' | 'seats', x: number, y: number, z: number, size: number, css: string): void {
     const mesh = this[kind];
     const n = this.dirty[kind];
     if (n >= mesh.instanceMatrix.count) return;

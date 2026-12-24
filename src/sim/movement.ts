@@ -116,6 +116,7 @@ function displace(w: World, u: Unit, dx: number, dy: number): void {
 export function moveUnits(w: World): void {
   const { map } = w;
   for (const u of w.units) {
+    if (u.inside) continue;
     if (u.def.flight) {
       if (!u.moving) continue;
       u.x = Math.min(map.size - 0.6, Math.max(0.6, u.x + u.vx));

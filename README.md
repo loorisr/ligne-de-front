@@ -2,17 +2,17 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, et des espions passent les lignes.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, des espions passent les lignes, et l'infanterie monte dans les blindés et les hélicoptères.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
-| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
-| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
+| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
+| Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage |
 
-Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le tireur sol-air, l'antiaérien mobile, l'hélicoptère d'attaque ou l'avion furtif.
+Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -44,6 +44,7 @@ Le but est de détruire le quartier général, les casernes et les arsenaux adve
 - **B** : toute l'aviation, drones compris.
 - **Suppr** : supprimer les unités choisies ou démolir un bâtiment ; une seconde pression confirme. Un bouton « Supprimer » fait la même chose à côté de la fiche.
 - **Ctrl + S** : sauvegarde rapide.
+- **Embarquer** : choisir des fantassins, puis clic droit sur un transport. Au doigt : bouton « Embarquer », puis le véhicule.
 - **Au doigt** : toucher une unité la choisit, deux touches rapides prennent toutes celles du même modèle, toucher la carte donne l'ordre. « Fermer » vide la sélection.
 
 ## Époques
@@ -86,6 +87,24 @@ Chacune a trois niveaux : le premier dès 1914, le deuxième à partir de la Gue
   - **Saboter** arrête le bâtiment pendant 40 secondes : une centrale coupe le courant, un arsenal ne forme plus rien, une base ne fait plus décoller. Un sapeur le remet en marche trois fois plus vite.
   - **Voler** rapporte un niveau d'amélioration que l'adversaire a de plus dans ce bâtiment. Sinon, 15 % de ses réserves : acier au dépôt, pétrole à la raffinerie ou au derrick, les deux au quartier général.
 - Espionner un partenaire est possible en diplomatie, mais agir contre lui **rompt l'accord**.
+
+## Transport de troupes
+
+| Transport | Âge | Formé à | Places |
+| --- | --- | --- | --- |
+| Semi-chenillé | Guerre mécanisée | arsenal | 6 |
+| Blindé léger | Guerre froide | arsenal | 6 |
+| Véhicule de combat | dès la Guerre de précision | arsenal | 4 |
+| Hélicoptère de transport | dès la Guerre froide | héliport | 8 |
+
+- Montent à bord les **soldats à pied** : fusiliers, mitrailleurs, tireurs antichars, pilotes de drones, sapeurs. Pas les espions, ni les cavaliers, ni les canons.
+- **Embarquer** fait venir le véhicule à la rencontre des soldats. Un transport choisi seul appelle ceux qui sont à moins de 9 cases. Un groupe mélangé se répartit tout seul.
+- À bord, un soldat ne craint rien, mais ne tire pas et ne voit rien. Des pastilles au-dessus du véhicule comptent les places prises.
+- **Déposer plus loin** conduit les soldats à un point de la carte. **Débarquer ici** les fait descendre sur place.
+- Pendant une **marche d'attaque**, les soldats descendent d'eux-mêmes au contact et combattent. Un déplacement ordinaire ou « Tenir la position » les garde à l'abri.
+- Véhicule détruit : les passagers sautent en perdant la moitié de leur santé. **Hélicoptère abattu : tout le monde est perdu.**
+- L'hélicoptère passe par-dessus les forêts et l'eau. Chargé, il attend tes ordres sur place, puis rentre à la base avant de manquer de carburant.
+- L'ordinateur fait porter son infanterie par ses blindés et dépose des renforts près de tes bâtiments isolés. Une batterie antiaérienne ou un tireur sol-air y suffit.
 
 ## Sauvegardes
 

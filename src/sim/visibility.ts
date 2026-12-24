@@ -2,6 +2,7 @@ import { DARK_SIGHT, MINE_SPOT, SPY_EYES, SPY_HUNTERS, SPY_SPOT, SPY_SPOT_GAIN, 
 import { distToRect, type Entity } from './entities';
 import { running } from './supply';
 import { extraSight, levelOf } from './tech';
+import { riding } from './transport';
 import type { PlayerId } from './types';
 import type { World } from './world';
 
@@ -48,7 +49,7 @@ export function updateVisibility(w: World): void {
   let spies = false;
   for (const u of w.units) {
     if (u.def.spy) spies = true;
-    if (!u.landed) mark(u.owner, u.x, u.y, u.inside ? SPY_EYES : u.def.sight + extra[u.owner]);
+    if (!u.landed && !riding(u)) mark(u.owner, u.x, u.y, u.inside ? SPY_EYES : u.def.sight + extra[u.owner]);
   }
   for (const b of w.buildings) {
     const { sight } = b.def;

@@ -16,7 +16,7 @@ import {
   type TechId,
   type UnitKind,
 } from '../sim/data';
-import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Intel, type MyState, type OwnBuilding } from '../sim/snapshot';
+import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OwnBuilding } from '../sim/snapshot';
 import { armorFactor, damageFactor, extraSight, type TechLevels } from '../sim/tech';
 import type { Loot } from '../sim/types';
 import type { BuildingView, UnitView } from '../render/view';
@@ -52,6 +52,8 @@ export interface Selection {
   tag: string;
   /** Ce que voit notre espion depuis le bâtiment choisi, ou depuis sa cachette s'il est lui-même choisi. */
   intel: Intel | null;
+  /** Passagers de nos transports. */
+  cargo: Map<number, Cargo['crew']>;
 }
 
 export const ICONS = {
@@ -72,6 +74,8 @@ export const ICONS = {
   fuel: '<svg viewBox="0 0 24 24"><path d="M4 3h9v18H4z" fill="#b22d25"/><path d="M6 5h5v5H6z" fill="#efe3c4"/><path d="M3 21h11v1.500H3z" fill="#1b2128"/><path d="M13 12h2.500v5.500a1.6 1.6 0 003.2 0V9L16 6" stroke="#1b2128" stroke-width="1.7" fill="none"/><path d="M8.5 13c1.3 1.9 2 2.8 2 3.900a2 2 0 01-4 0c0-1.1.7-2 2-3.900z" fill="#f0c65a"/></svg>',
   tanker: '<svg viewBox="0 0 24 24"><rect x="1" y="6" width="14" height="8.5" rx="3.5" fill="#efe3c4" stroke="#3f5563" stroke-width="1.6"/><path d="M16 8h3.500l3 3.500v4H16z" fill="#3f5563"/><path d="M1 15.500h21.500v2H1z" fill="#3f5563"/><circle cx="5" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="10" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="19" cy="18.5" r="2.3" fill="#1b2128"/><path d="M8 7.500c1.2 1.7 1.8 2.5 1.8 3.500a1.8 1.8 0 01-3.6 0c0-1 .6-1.8 1.8-3.500z" fill="#b22d25"/></svg>',
   infiltrate: '<svg viewBox="0 0 24 24"><path d="M12 3h9v18h-9z" fill="#5f7a8e"/><path d="M14 5h5v14h-5z" fill="#1b2128"/><path d="M2 14h9M7.500 9.500L12 14l-4.500 4.500" stroke="#b22d25" stroke-width="2.6" fill="none"/></svg>',
+  board: '<svg viewBox="0 0 24 24"><path d="M1 13h15l4 4v3H1z" fill="#5f7a8e"/><circle cx="5" cy="20.5" r="2.2" fill="#1b2128"/><circle cx="11" cy="20.5" r="2.2" fill="#1b2128"/><circle cx="17" cy="20.5" r="2.2" fill="#1b2128"/><path d="M8.5 1.500v8M4.500 6l4 4 4-4" stroke="#3f8a4c" stroke-width="2.6" fill="none"/><circle cx="17.5" cy="4" r="2.300" fill="#b22d25"/><path d="M14 12c0-3 1.500-5 3.500-5s3.500 2 3.500 5z" fill="#b22d25"/></svg>',
+  drop: '<svg viewBox="0 0 24 24"><path d="M1 3h9l3 3v4H1z" fill="#5f7a8e"/><circle cx="4" cy="11" r="1.900" fill="#1b2128"/><circle cx="9.500" cy="11" r="1.900" fill="#1b2128"/><path d="M4 15.500c.5 4 3.500 5.500 7 5.500" stroke="#3f8a4c" stroke-width="2.200" stroke-dasharray="2.600 1.800" fill="none"/><path d="M17.500 23s-5-5-5-8.500a5 5 0 0110 0c0 3.500-5 8.500-5 8.500z" fill="#b22d25"/><circle cx="17.500" cy="14.500" r="1.900" fill="#efe3c4"/></svg>',
   leave: '<svg viewBox="0 0 24 24"><path d="M3 3h9v18H3z" fill="#5f7a8e"/><path d="M5 5h5v14H5z" fill="#1b2128"/><path d="M11 12h10M16.500 7.500L21 12l-4.500 4.500" stroke="#3f8a4c" stroke-width="2.6" fill="none"/></svg>',
   sabotage: '<svg viewBox="0 0 24 24"><path d="M4 10h4v11H4zM9 10h4v11H9zM14 10h4v11h-4z" fill="#b22d25"/><path d="M3 13h16v3H3z" fill="#efe3c4"/><path d="M11 10V7c0-3 4-4 7-3" stroke="#1b2128" stroke-width="1.8" fill="none"/><path d="M20 0l.8 2.400L23.300 2l-1.500 2 1.500 2-2.500-.4L20 8l-.8-2.400L16.700 6l1.500-2-1.500-2 2.500.4z" fill="#f0c65a"/></svg>',
   steal: '<svg viewBox="0 0 24 24"><path d="M2 6h7l2 2.500h11V20H2z" fill="#8a6a2c"/><path d="M4 10.500h16l-1.500 8h-13z" fill="#efe3c4"/><path d="M12 11v5M9 14l3 3 3-3" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
@@ -126,6 +130,7 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.last < 2 },
   { text: 'Forme un espion à la caserne et glisse-le dans un bâtiment ennemi, par les côtés de la carte.', done: (h) => h.hidden },
   { text: "Dès cet âge, les véhicules brûlent du carburant : forme un camion-citerne à l'arsenal, il les sert tout seul.", done: (h) => h.trucks >= 1, skip: (h) => h.last < 2 },
+  { text: "Charge six soldats dans un blindé de transport (semi-chenillé, puis véhicule blindé) et lance une marche d'attaque : ils descendent seuls au contact.", done: (h) => h.rode, skip: (h) => h.last < 2 },
   { text: "Bâtis une centrale électrique avant de multiplier radars et missiles : sans courant, ils s'éteignent.", done: (h) => h.powerplant, skip: (h) => h.last < 2 },
   { text: 'Bâtis une raffinerie : trois derricks y donnent moitié plus de pétrole.', done: (h) => h.refinery, skip: (h) => h.last < 2 },
   { text: advance(3), done: (h) => h.age >= 3, skip: (h) => h.last < 3 },
@@ -162,6 +167,8 @@ export interface Progress {
   /** Niveaux d'amélioration étudiés, et espion déjà entré quelque part. */
   techs: number;
   hidden: boolean;
+  /** Des soldats ont déjà embarqué. */
+  rode: boolean;
 }
 
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
@@ -386,7 +393,7 @@ export class Hud {
     let html: string;
     if (sel.building) html = this.buildingSheet(sel);
     else if (sel.units.length === 1) html = this.unitSheet(sel.units[0], sel);
-    else if (sel.units.length > 1) html = this.troopSheet(sel.units);
+    else if (sel.units.length > 1) html = this.troopSheet(sel.units, sel.cargo);
     else html = empty;
     if (html === this.infoKey) return;
     this.infoKey = html;
@@ -395,8 +402,9 @@ export class Hud {
     morph($('info'), next);
   }
 
-  private unitSheet(u: UnitView, { mine, tag, intel }: Selection): string {
+  private unitSheet(u: UnitView, { mine, tag, intel, cargo }: Selection): string {
     const d = UNITS[u.kind];
+    const crew = cargo.get(u.id) ?? [];
     const w = d.weapon;
     const f = d.flight;
     const decimal = (n: number): string => String(n).replace('.', ',');
@@ -413,11 +421,12 @@ export class Hud {
     const pace = !w ? '' : w.reload >= 2 * TPS ? `<span>Recharge <b>${seconds(w.reload)} s</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span>`;
     const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
-      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, true) : ''}${mine && d.tanker ? this.gauge(u.ammo, true) : ''}</div>` +
-      `<div><h2>${esc(d.name)}</h2><p${intel ? ' class="report"' : ''}>${esc(state.join(', '))}</p>${intel ? this.intelBlock(intel) : `<p class="desc">${esc(d.desc)}</p>`}` +
+      `<div class="sheet${crew.length > 0 ? ' loaded' : ''}"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, true) : ''}${mine && d.tanker ? this.gauge(u.ammo, true) : ''}</div>` +
+      `<div><h2>${esc(d.name)}</h2><p${intel || crew.length > 0 ? ' class="report"' : ''}>${esc(state.join(', '))}</p>${intel ? this.intelBlock(intel) : crew.length > 0 ? this.crewBlock(crew, u.owner) : `<p class="desc">${esc(d.desc)}</p>`}` +
       // Caché : la jauge suffit, la place va au rapport.
       (intel ? '<div class="facts">' : `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>`) +
       (d.engine && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">Carburant <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
+      (d.seats ? `<span>${mine ? 'À bord' : 'Places'} <b>${mine ? `${crew.length}/` : ''}${d.seats}</b></span>` : '') +
       (d.tanker && mine ? `<span class="${u.ammo > 0.1 ? '' : 'dry'}">Citerne <b>${Math.round(u.ammo * d.tanker)}/${d.tanker} pétrole</b></span>` : '') +
       (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (w
@@ -430,6 +439,13 @@ export class Hud {
       (d.aps && mine ? `<span>Protection active <b>${u.ammo >= 1 ? 'prête' : `${Math.ceil(((1 - u.ammo) * d.aps) / TPS)} s`}</b></span>` : '') +
       `</div></div></div>`
     );
+  }
+
+  /** Passagers d'un transport, chacun avec sa santé. */
+  private crewBlock(crew: Cargo['crew'], owner: number): string {
+    return `<div class="queue crew">${crew
+      .map((p) => `<span class="seen" data-tip="${esc(UNITS[p.kind].name)} à bord, santé ${Math.round(p.hp * 100)} %"><img src="${this.portraitOf(p.kind, owner)}" alt="${esc(UNITS[p.kind].name)}"><i style="width:${Math.round(p.hp * 100)}%"></i></span>`)
+      .join('')}</div>`;
   }
 
   /** Rapport de l'espion : ce que le bâtiment forme, étudie et garde en réserve. */
@@ -455,7 +471,8 @@ export class Hud {
     return `<p class="study">Étude : ${esc(TECHS[s.tech].name.toLowerCase())}, ${Math.floor(s.frac * 100)} %${this.meter(s.frac)}</p>`;
   }
 
-  private troopSheet(units: UnitView[]): string {
+  private troopSheet(units: UnitView[], cargo: Selection['cargo']): string {
+    const inside = units.reduce((n, u) => n + (cargo.get(u.id)?.length ?? 0), 0);
     const by = new Map<UnitKind, UnitView[]>();
     for (const u of units) by.set(u.kind, [...(by.get(u.kind) ?? []), u]);
     const cards = [...by.entries()]
@@ -467,7 +484,7 @@ export class Hud {
         return `<button type="button" class="troop" data-kind="${k}" data-tip="${esc(UNITS[k].plural)} : cliquer pour ne garder qu'eux, Maj + clic pour les retirer"><img src="${this.portraits.get(k)}" alt="${esc(UNITS[k].plural)}"><b>${list.length}</b>${low < 1 ? `<s style="width:${Math.round(low * 100)}%"></s>` : ''}<i style="width:${Math.round(hp * 100)}%"></i></button>`;
       })
       .join('');
-    return `<h2>${units.length} unités</h2><div class="troops">${cards}</div>`;
+    return `<h2>${units.length} unités${inside > 0 ? `, ${inside} soldat${inside > 1 ? 's' : ''} à bord` : ''}</h2><div class="troops">${cards}</div>`;
   }
 
   private buildingSheet(sel: Selection): string {

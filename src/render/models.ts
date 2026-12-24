@@ -200,6 +200,63 @@ const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
     b.tube(0.08, 0.1, 8, -0.4, 0.72, -0.17, DARK, { part: PART.recoil });
     for (const z of [-0.06, 0.06]) b.cyl(0.03, 0.045, 0.32, 5, -0.24, 0.44, z, '#b79a4d', { rz: 0.15 });
   },
+  halftrack(b) {
+    // Roues devant, chenilles derrière, caisse ouverte avec deux bancs.
+    b.at(-0.3, 0, 0);
+    for (const z of [-0.33, 0.33]) track(b, 0.5, 0.32, z, 0.18, 4);
+    b.at(0, 0, 0);
+    for (const z of [-0.33, 0.33]) {
+      b.wheel(0.18, 0.14, 9, 0.62, 0.18, z, DARK);
+      b.wheel(0.08, 0.16, 6, 0.62, 0.18, z, OLIVE);
+      b.box(0.4, 0.04, 0.17, 0.62, 0.37, z, OLIVE_DARK);
+    }
+    b.box(1.6, 0.12, 0.46, 0, 0.2, 0, OLIVE_DARK);
+    // Capot, cabine blindée
+    b.prism(
+      [
+        [0.24, 0.3],
+        [0.84, 0.3],
+        [0.86, 0.5],
+        [0.3, 0.58],
+      ],
+      0.46,
+      0,
+      0,
+      0,
+      OLIVE,
+    );
+    b.box(0.02, 0.15, 0.32, 0.86, 0.33, 0, DARK);
+    b.prism(
+      [
+        [-0.08, 0.32],
+        [0.3, 0.32],
+        [0.3, 0.6],
+        [0.2, 0.74],
+        [-0.08, 0.74],
+      ],
+      0.62,
+      0,
+      0,
+      0,
+      OLIVE,
+    );
+    b.box(0.02, 0.08, 0.46, 0.27, 0.62, 0, DARK, { rz: 0.6 });
+    // Caisse : fond, ridelles, porte arrière, bancs
+    b.box(0.76, 0.03, 0.64, -0.46, 0.33, 0, OLIVE_DARK);
+    for (const z of [-0.33, 0.33]) {
+      b.box(0.78, 0.3, 0.035, -0.46, 0.33, z, OLIVE);
+      b.box(0.5, 0.16, 0.042, -0.46, 0.41, z, COAT, { team: 0.95 });
+      b.box(0.66, 0.1, 0.13, -0.46, 0.35, z * 0.72, WOOD);
+    }
+    b.box(0.035, 0.28, 0.64, -0.85, 0.33, 0, OLIVE);
+    b.box(0.045, 0.24, 0.24, -0.852, 0.34, 0, OLIVE_DARK);
+    // Mitrailleuse sur affût derrière la cabine
+    const pivot: [number, number, number] = [-0.02, 0.74, 0];
+    b.cyl(0.14, 0.16, 0.05, 8, -0.02, 0.73, 0, OLIVE_DARK, { part: PART.turret, pivot });
+    b.box(0.03, 0.18, 0.26, 0.12, 0.76, 0, OLIVE, { part: PART.turret, pivot, team: 0.5 });
+    b.box(0.26, 0.07, 0.06, 0.06, 0.82, 0, DARK, { part: PART.barrel, pivot });
+    b.tube(0.022, 0.4, 6, 0.36, 0.86, 0, DARK, { part: PART.barrel, pivot });
+  },
   car(b) {
     for (const x of [-0.36, 0.38]) {
       for (const z of [-0.33, 0.33]) {

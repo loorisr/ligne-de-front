@@ -243,6 +243,100 @@ export const coldUnits = {
     b.tube(0.02, 0.24, 5, 0.74, y - 0.15, 0, DARK);
     rotors(b, y + 0.52, 2.0, 2, -1.3, y + 0.36);
   },
+  lifter(b) {
+    // Hélicoptère lourd à deux rotors en tandem, rampe à l'arrière.
+    const y = 0.2;
+    b.prism(
+      [
+        [-0.92, 0.3],
+        [-0.62, 0],
+        [0.72, 0],
+        [0.98, 0.14],
+        [0.9, 0.36],
+        [0.72, 0.5],
+        [-0.9, 0.5],
+      ],
+      0.46,
+      0,
+      y,
+      0,
+      COLD,
+    );
+    b.prism(
+      [
+        [0.74, 0.2],
+        [0.985, 0.16],
+        [0.91, 0.35],
+        [0.74, 0.46],
+      ],
+      0.4,
+      0,
+      y + 0.012,
+      0,
+      GLASS,
+    );
+    // Rampe et soute sombre
+    b.box(0.34, 0.03, 0.36, -0.79, y + 0.125, 0, DARK, { rz: -0.785 });
+    // Pylônes des rotors, celui de l'arrière plus haut.
+    b.prism(
+      [
+        [0.4, 0.48],
+        [0.86, 0.44],
+        [0.72, 0.68],
+        [0.5, 0.68],
+      ],
+      0.26,
+      0,
+      y,
+      0,
+      COLD_DARK,
+    );
+    b.prism(
+      [
+        [-0.98, 0.42],
+        [-0.36, 0.48],
+        [-0.62, 0.92],
+        [-0.92, 0.92],
+      ],
+      0.24,
+      0,
+      y,
+      0,
+      COLD,
+    );
+    b.prism(
+      [
+        [-0.95, 0.66],
+        [-0.48, 0.68],
+        [-0.62, 0.93],
+        [-0.93, 0.93],
+      ],
+      0.25,
+      0,
+      y,
+      0,
+      COAT,
+      { team: 1 },
+    );
+    b.box(0.5, 0.2, 0.472, -0.1, y + 0.17, 0, COAT, { team: 0.95 });
+    for (const s of [-1, 1]) {
+      // Réservoirs latéraux, moteurs, hublots, roues.
+      b.box(1.16, 0.13, 0.1, 0.02, y + 0.02, s * 0.26, COLD_DARK);
+      b.tube(0.085, 0.34, 8, -0.7, y + 0.6, s * 0.19, GREY_DARK);
+      b.tube(0.06, 0.02, 8, -0.88, y + 0.6, s * 0.19, DARK);
+      for (const x of [-0.46, 0.28, 0.5]) b.box(0.08, 0.08, 0.478, x, y + 0.27, 0, GLASS);
+      for (const x of [-0.5, 0.54]) b.wheel(0.09, 0.07, 8, x, 0.09, s * 0.26, DARK);
+    }
+    for (const [x, top] of [[0.6, y + 0.72], [-0.77, y + 0.97]] as const) {
+      const pivot: P3 = [x, top, 0];
+      b.cyl(0.04, 0.05, 0.12, 6, x, top - 0.09, 0, DARK);
+      b.cyl(0.08, 0.08, 0.05, 7, x, top, 0, DARK, { part: PART.rotor, pivot });
+      for (const a of [0, 1, 2]) {
+        const t = (a * Math.PI * 2) / 3 + (x > 0 ? 0 : Math.PI / 3);
+        b.box(0.8, 0.022, 0.085, x + Math.cos(t) * 0.4, top + 0.02, -Math.sin(t) * 0.4, COMPOSITE, { ry: t, part: PART.rotor, pivot });
+      }
+    }
+  },
   mig(b) {
     const y = 0.44;
     // Fuselage en cigare, entrée d'air dans le nez, aile delta.

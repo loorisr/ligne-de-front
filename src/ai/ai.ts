@@ -2,6 +2,7 @@ import { BUILDINGS, MAX_POP, TECH_IDS, TECHS, UNITS, sec, type AgeId, type Build
 import { canHit } from '../sim/combat';
 import { distToRect, type Building, type Unit } from '../sim/entities';
 import { lootOf } from '../sim/spy';
+import { canRide } from '../sim/transport';
 import { lit } from '../sim/supply';
 import { nextLevel } from '../sim/tech';
 import { lineTiles } from '../sim/geometry';
@@ -58,6 +59,12 @@ interface Level {
   /** Aucune étude avant ce tic. */
   studyAt: number;
   spies: number;
+  /** Semi-chenillés pour porter l'infanterie, avant que les blindés légers ne s'en chargent. */
+  halftracks: number;
+  /** L'infanterie part à l'assaut dans les blindés qui ont de la place. */
+  mounted: boolean;
+  /** Hélicoptères de transport, pour débarquer dans le dos de l'ennemi. */
+  lifters: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -93,6 +100,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     studies: 1,
     studyAt: sec(480),
     spies: 0,
+    halftracks: 0,
+    mounted: false,
+    lifters: 0,
   },
   normal: {
     period: 24,
@@ -126,6 +136,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     studies: 2,
     studyAt: sec(330),
     spies: 1,
+    halftracks: 1,
+    mounted: true,
+    lifters: 1,
   },
   hard: {
     period: 12,
@@ -159,6 +172,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     studies: 3,
     studyAt: sec(300),
     spies: 2,
+    halftracks: 2,
+    mounted: true,
+    lifters: 1,
   },
 };
 
@@ -268,6 +284,9 @@ export class AiBrain {
   private hidden = new Map<EntityId, number>();
   private spies = 0;
   private spyLost = -9999;
+  /** Fantassins débarqués, ou en route pour l'être, dans le dos de l'ennemi. */
+  private raid = new Set<EntityId>();
+  private raidTick = -9999;
 
   constructor(
     readonly player: PlayerId,
@@ -303,6 +322,7 @@ export class AiBrain {
     this.recruit(w, workers, army, planes, spies, bases, saving, out);
     this.command(w, army, bases, out);
     if (planes.length > 0) this.fly(w, planes, bases, out);
+    this.airborne(w, army, planes, out);
     if (this.age === 5) this.electronicWar(w, army, planes, bases, out);
     if (this.age >= 4) this.powers(w, bases, saving, out);
     if (this.age > 1) this.refuel(army, bases, out);
@@ -721,8 +741,10 @@ export class AiBrain {
         if (fighters < this.level.fighters && (fighters <= bombers || raided)) order(b, FIGHTERS[p.age], reserve);
         else if (bombers < this.level.bombers) order(b, BOMBERS[p.age], reserve);
       } else if (b.kind === 'heliport') {
-        const flying = planes.filter((u) => u.def.flight!.hover).length + b.queue.length;
-        if (army.length >= 6 && flying < Math.min(this.level.helis, b.def.stands!.length)) order(b, p.age === 3 ? 'heli' : 'gunship', reserve);
+        const lifters = planes.filter((u) => u.def.seats).length + queued('lifter');
+        const flying = planes.filter((u) => u.def.flight!.hover && u.def.weapon).length + b.queue.length;
+        if (flying > 0 && army.length >= 14 && lifters < this.level.lifters && this.dropZone(w, { x: b.cx, y: b.cy }) && planes.filter((u) => u.home === b.id).length + b.queue.length < b.def.stands!.length) order(b, 'lifter', reserve);
+        else if (army.length >= 6 && flying < Math.min(this.level.helis, b.def.stands!.length)) order(b, p.age === 3 ? 'heli' : 'gunship', reserve);
       } else if (b.kind === 'dronepad') {
         const count = (k: UnitKind): number => planes.filter((u) => u.kind === k && (u.landed || k === 'recon')).length + queued(k);
         if (planes.filter((u) => u.home === b.id).length + b.queue.length >= b.def.stands!.length) continue;
@@ -771,6 +793,7 @@ export class AiBrain {
         let kind: UnitKind = 'medium';
         if (raided && has('flak') < (this.level.fortify ? 2 : 1)) kind = 'flak';
         else if (has('car') < 1) kind = 'car';
+        else if (tanks >= 2 && has('halftrack') < this.level.halftracks) kind = 'halftrack';
         else if (has('howitzer') + has('gun') < tanks * 0.6) kind = 'howitzer';
         else if (tanks >= 3 && has('heavy') < this.level.heavies) kind = 'heavy';
         if (!order(b, kind, reserve) && foot >= 10 && machines < foot && oil >= UNITS[kind].cost.oil) tankFund = UNITS[kind].cost.steel;
@@ -802,7 +825,7 @@ export class AiBrain {
       this.phase = 'gather';
       this.garrisoned = 0;
     }
-    const reserve = army.filter((u) => !this.force.has(u.id));
+    const reserve = army.filter((u) => !this.force.has(u.id) && !this.raid.has(u.id));
     const force = army.filter((u) => this.force.has(u.id));
 
     // Défense : toute menace armée près de nos bâtiments.
@@ -828,6 +851,9 @@ export class AiBrain {
     }
 
     if (this.phase === 'gather') {
+      // De retour au camp, tout le monde descend.
+      const home = reserve.filter((u) => u.cargo.length > 0 && u.orders.length === 0 && !u.target && w.tick - this.phaseTick > sec(4)).map((u) => u.id);
+      if (home.length > 0) out.push({ t: 'unload', units: home });
       const aid = !threat && dip !== null && this.aidAlly(w, dip, reserve, out);
       if (!threat && !aid) this.garrison(w, reserve, front, out);
       const size = reserve.reduce((n, u) => n + u.def.pop, 0);
@@ -862,17 +888,20 @@ export class AiBrain {
       return;
     }
 
+    this.convoy(force, out);
     if (this.phase === 'stage') {
       const arrived = force.filter((u) => (u.x - this.stageX) ** 2 + (u.y - this.stageY) ** 2 < 81).length;
       const waited = w.tick - this.phaseTick;
       if (arrived >= force.length * 0.75 || waited > sec(75)) {
         this.phase = 'assault';
         this.phaseTick = w.tick;
-        this.assault(w, force, out);
+        const lead = force.filter((u) => u.cargo.length === 0 && !u.inside);
+        this.assault(w, lead.length > 0 ? lead : force, out);
+        return;
       }
       return;
     }
-    const idle = force.filter((u) => u.orders.length === 0 && !u.target && !u.returning);
+    const idle = force.filter((u) => u.orders.length === 0 && !u.target && !u.returning && !u.inside && u.cargo.length === 0);
     if (idle.length > force.length * 0.4) this.assault(w, idle, out);
     // Les renforts rejoignent l'assaut par paquets.
     if (reserve.length >= 8 && !threat) {
@@ -926,7 +955,7 @@ export class AiBrain {
   }
 
   private garrison(w: World, reserve: Unit[], front: { x: number; y: number }, out: Command[]): void {
-    const loose = reserve.filter((u) => u.orders.length === 0 && !u.target && !u.returning && !thirsty(u));
+    const loose = reserve.filter((u) => u.orders.length === 0 && !u.target && !u.returning && !u.inside && !thirsty(u));
     if (loose.length === 0) return;
     if (Math.abs(reserve.length - this.garrisoned) < 3 && w.tick - this.garrisonTick < sec(25)) return;
     const far = loose.some((u) => (u.x - front.x) ** 2 + (u.y - front.y) ** 2 > 64);
@@ -964,7 +993,106 @@ export class AiBrain {
     const spot = w.map.nearestFree(front.x + (dx / d) * go, front.y + (dy / d) * go);
     this.stageX = spot ? spot[0] + 0.5 : front.x;
     this.stageY = spot ? spot[1] + 0.5 : front.y;
-    out.push({ t: 'move', units: units.map((u) => u.id), x: this.stageX, y: this.stageY, attack: true });
+    const mounted = this.level.mounted ? this.mount(units, out) : new Set<EntityId>();
+    const walk = units.filter((u) => !mounted.has(u.id)).map((u) => u.id);
+    if (walk.length > 0) out.push({ t: 'move', units: walk, x: this.stageX, y: this.stageY, attack: true });
+    // Pour ceux qui n'auraient pas pu monter.
+    const riders = units.filter((u) => mounted.has(u.id) && !u.def.seats).map((u) => u.id);
+    if (riders.length > 0) out.push({ t: 'move', units: riders, x: this.stageX, y: this.stageY, attack: true, queue: true });
+  }
+
+  /** Plus rapides, les blindés chargés de soldats suivent le gros de la troupe au lieu d'arriver seuls au contact. */
+  private convoy(force: Unit[], out: Command[]): void {
+    const idle = force.filter((u) => u.cargo.length > 0 && u.orders.length === 0 && !u.target);
+    if (idle.length === 0) return;
+    const pack = force.filter((u) => u.cargo.length === 0 && !u.inside && !u.def.tanker && u.orders[0]?.k !== 'board');
+    if (pack.length === 0) {
+      out.push({ t: 'move', units: idle.map((u) => u.id), x: this.stageX, y: this.stageY, attack: true });
+      return;
+    }
+    const x = pack.reduce((n, u) => n + u.x, 0) / pack.length;
+    const y = pack.reduce((n, u) => n + u.y, 0) / pack.length;
+    const late = idle.filter((u) => (u.x - x) ** 2 + (u.y - y) ** 2 > 16).map((u) => u.id);
+    if (late.length > 0) out.push({ t: 'move', units: late, x, y, attack: true });
+  }
+
+  /** Remplit les blindés avec les fantassins les plus proches. Renvoie ceux qui embarquent et leurs véhicules. */
+  private mount(units: Unit[], out: Command[]): Set<EntityId> {
+    const all = new Set<EntityId>();
+    const cars = units.filter((u) => u.def.seats && !thirsty(u) && u.cargo.length < u.def.seats);
+    let foot = units.filter((u) => canRide(u) && !u.inside && u.kind !== 'worker' && u.def.weapon !== null && u.def.weapon.range <= 8);
+    // La moitié au plus : les chars ont besoin d'infanterie à leurs côtés.
+    let left = Math.floor(foot.length / 2);
+    for (const c of cars) {
+      const crew = this.closestMany(foot, c.x, c.y, Math.min(left, c.def.seats! - c.cargo.length)).filter((u) => (u.x - c.x) ** 2 + (u.y - c.y) ** 2 < 150);
+      if (crew.length < 2) continue;
+      left -= crew.length;
+      out.push({ t: 'board', units: crew.map((u) => u.id), carrier: c.id });
+      all.add(c.id);
+      for (const u of crew) all.add(u.id);
+      foot = foot.filter((u) => !all.has(u.id));
+    }
+    return all;
+  }
+
+  /** Pendant l'assaut, un hélicoptère dépose des renforts près d'un bâtiment isolé. */
+  private airborne(w: World, army: Unit[], planes: Unit[], out: Command[]): void {
+    const men = army.filter((u) => this.raid.has(u.id));
+    this.raid = new Set(men.map((u) => u.id));
+    // Une fois au sol, de bâtiment en bâtiment.
+    const idle = men.filter((u) => !u.inside && u.orders.length === 0 && !u.target);
+    if (idle.length > 0 && w.tick - this.raidTick > sec(3)) this.assault(w, idle, out);
+    const lifter = planes.find((u) => u.def.seats && u.landed && u.rearm === 0 && u.orders.length === 0 && u.hp >= u.def.hp * 0.7);
+    if (!lifter) return;
+    if (lifter.cargo.length > 0) {
+      out.push({ t: 'unload', units: [lifter.id] });
+      return;
+    }
+    // Seulement une fois l'assaut engagé, quand l'armée ennemie est occupée ailleurs.
+    if (this.phase !== 'assault' || w.tick - this.phaseTick < sec(8) || men.length > 3 || w.tick - this.raidTick < sec(100)) return;
+    const foot = army.filter((u) => canRide(u) && !u.inside && !u.target && u.def.weapon !== null && u.def.weapon.range <= 8 && !this.raid.has(u.id) && (u.x - lifter.x) ** 2 + (u.y - lifter.y) ** 2 < 900);
+    if (foot.length < 5 || army.length < 14) return;
+    const spot = this.dropZone(w, lifter);
+    if (!spot) return;
+    const crew = this.closestMany(foot, lifter.x, lifter.y, lifter.def.seats!).map((u) => u.id);
+    for (const id of crew) {
+      this.raid.add(id);
+      this.force.delete(id);
+    }
+    this.raidTick = w.tick;
+    out.push({ t: 'board', units: crew, carrier: lifter.id });
+    // Par les côtés : au-dessus du front, il serait abattu.
+    const via = this.flank(w, lifter, spot);
+    if (via) out.push({ t: 'move', units: [lifter.id], x: via.x, y: via.y, queue: true });
+    out.push({ t: 'unload', units: [lifter.id], x: spot.x, y: spot.y, queue: true });
+  }
+
+  /** Lieu de débarquement : derrière un bâtiment ennemi à l'écart des autres, loin de ce qui peut abattre l'hélicoptère. */
+  private dropZone(w: World, from: { x: number; y: number }): { x: number; y: number } | null {
+    let best: { x: number; y: number } | null = null;
+    let bestS = 0;
+    const S = w.map.size;
+    for (const k of this.known.values()) {
+      const value = BOMB_VALUE[k.kind];
+      if (!value || k.kind === 'pillbox' || k.kind === 'hq' || !w.isEnemy(this.player, k.owner)) continue;
+      const dx = k.x - from.x;
+      const dy = k.y - from.y;
+      const d = Math.sqrt(dx * dx + dy * dy) || 1;
+      const spot = w.map.nearestFree(Math.min(S - 3, Math.max(3, k.x + (dx / d) * 6)), Math.min(S - 3, Math.max(3, k.y + (dy / d) * 6)));
+      if (!spot) continue;
+      let s = value + 2;
+      for (const f of this.known.values()) {
+        const d2 = (f.x - spot[0]) ** 2 + (f.y - spot[1]) ** 2;
+        if (d2 < 200) s -= f.kind === 'hq' ? 6 : 1.5;
+        if ((f.kind === 'flaktower' || f.kind === 'sam') && d2 < 225) s -= 20;
+        else if (f.kind === 'pillbox' && d2 < 81) s -= 4;
+      }
+      if (s > bestS) {
+        bestS = s;
+        best = { x: spot[0] + 0.5, y: spot[1] + 0.5 };
+      }
+    }
+    return best;
   }
 
   private assault(w: World, units: Unit[], out: Command[]): void {
@@ -1031,17 +1159,17 @@ export class AiBrain {
         return;
       }
     }
-    const helis = ready.filter((u) => u.def.flight!.hover);
+    const helis = ready.filter((u) => u.def.flight!.hover && u.def.weapon);
     if (helis.length > 0) {
       const menace = this.menace(w, bases);
       const lead = this.phase === 'assault' ? w.units.find((u) => this.force.has(u.id)) : undefined;
-      const all = planes.filter((u) => u.def.flight!.hover).length;
+      const all = planes.filter((u) => u.def.flight!.hover && u.def.weapon).length;
       // Contre les blindés qui approchent, sinon avec l'assaut, jamais seul au-dessus de la base adverse.
       if (menace) out.push({ t: 'attack', units: helis.map((u) => u.id), target: menace.id });
       else if (lead && helis.length >= Math.min(all, 2)) out.push({ t: 'move', units: helis.map((u) => u.id), x: lead.x, y: lead.y });
     }
     if (this.phase !== 'assault') {
-      const away = planes.filter((u) => u.def.flight!.hover && !u.landed && u.orders[0]?.k === 'move').map((u) => u.id);
+      const away = planes.filter((u) => u.def.flight!.hover && u.def.weapon && !u.landed && u.orders[0]?.k === 'move').map((u) => u.id);
       if (away.length > 0) out.push({ t: 'stop', units: away });
     }
     if (this.phase === 'assault' && fighters.length > 0 && w.tick - this.sortie > sec(30)) {
@@ -1125,7 +1253,7 @@ export class AiBrain {
     if (this.level.jammers > 0 && lost - this.jamLosses >= 3) this.fiberUntil = w.tick + sec(120);
     if (lost - this.jamLosses >= 3 || w.tick % sec(60) < this.level.period) this.jamLosses = lost;
     const fiber = w.tick < this.fiberUntil;
-    const relink = army.filter((u) => u.def.weapon?.launch && u.fiber !== fiber).map((u) => u.id);
+    const relink = army.filter((u) => u.def.weapon?.launch && !u.inside && u.fiber !== fiber).map((u) => u.id);
     if (relink.length > 0) out.push({ t: 'link', units: relink, fiber });
 
     const pad = bases.find((b) => b.kind === 'dronepad' && b.done);
