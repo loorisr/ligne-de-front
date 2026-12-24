@@ -37,8 +37,8 @@ describe("passage d'âge", () => {
     run(w, AGE_UP[2]!.time + 5);
     expect(w.players[0].age).toBe(2);
     expect(w.players[1].age).toBe(1);
-    expect(trainable('barracks', 1)).toEqual(['rifle', 'mg', 'cavalry']);
-    expect(trainable('barracks', 2)).toEqual(['soldier', 'lmg', 'bazooka']);
+    expect(trainable('barracks', 1)).toEqual(['rifle', 'mg', 'cavalry', 'spy']);
+    expect(trainable('barracks', 2)).toEqual(['soldier', 'lmg', 'bazooka', 'spy']);
     expect(trainable('arsenal', 2)).not.toContain('tank');
   });
 

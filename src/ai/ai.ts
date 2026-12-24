@@ -1,6 +1,9 @@
-import { BUILDINGS, MAX_POP, UNITS, sec, type AgeId, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, MAX_POP, TECH_IDS, TECHS, UNITS, sec, type AgeId, type BuildingKind, type TechId, type UnitKind } from '../sim/data';
+import { canHit } from '../sim/combat';
 import { distToRect, type Building, type Unit } from '../sim/entities';
-import { running } from '../sim/supply';
+import { lootOf } from '../sim/spy';
+import { lit } from '../sim/supply';
+import { nextLevel } from '../sim/tech';
 import { lineTiles } from '../sim/geometry';
 import { OVERLAY_TRENCH } from '../sim/map';
 import { canPlace } from '../sim/orders';
@@ -17,6 +20,8 @@ interface Level {
   firstWave: number;
   waveGrowth: number;
   maxWave: number;
+  /** Troupes gardées au plus en réserve, au-delà de la prochaine attaque. */
+  spare: number;
   barracks: number;
   arsenals: number;
   derricks: number;
@@ -48,6 +53,11 @@ interface Level {
   jammers: number;
   /** Camions-citernes au plus. */
   trucks: number;
+  /** Améliorations étudiées en même temps, et niveau le plus haut visé. */
+  studies: number;
+  /** Aucune étude avant ce tic. */
+  studyAt: number;
+  spies: number;
 }
 
 export const LEVELS: Record<Difficulty, Level> = {
@@ -57,6 +67,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     firstWave: 6,
     waveGrowth: 2,
     maxWave: 16,
+    spare: 8,
     barracks: 1,
     arsenals: 1,
     derricks: 1,
@@ -79,6 +90,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     robots: 2,
     jammers: 0,
     trucks: 1,
+    studies: 1,
+    studyAt: sec(480),
+    spies: 0,
   },
   normal: {
     period: 24,
@@ -86,6 +100,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     firstWave: 11,
     waveGrowth: 5,
     maxWave: 34,
+    spare: 999,
     barracks: 2,
     arsenals: 1,
     derricks: 2,
@@ -108,6 +123,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     robots: 4,
     jammers: 1,
     trucks: 2,
+    studies: 2,
+    studyAt: sec(330),
+    spies: 1,
   },
   hard: {
     period: 12,
@@ -115,6 +133,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     firstWave: 16,
     waveGrowth: 7,
     maxWave: 50,
+    spare: 999,
     barracks: 3,
     arsenals: 2,
     derricks: 3,
@@ -137,6 +156,9 @@ export const LEVELS: Record<Difficulty, Level> = {
     robots: 6,
     jammers: 2,
     trucks: 3,
+    studies: 3,
+    studyAt: sec(300),
+    spies: 2,
   },
 };
 
@@ -164,6 +186,25 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   silo: 10,
   refinery: 10,
   powerplant: 11,
+};
+
+/** Intérêt d'un bâtiment pour nos espions. */
+const SPY_VALUE: Partial<Record<BuildingKind, number>> = {
+  arsenal: 9,
+  powerplant: 9,
+  airfield: 8,
+  heliport: 8,
+  dronepad: 8,
+  silo: 8,
+  refinery: 8,
+  barracks: 7,
+  depot: 6,
+  satellite: 5,
+  sam: 5,
+  jamtower: 5,
+  derrick: 4,
+  radar: 4,
+  hq: 3,
 };
 
 /** Qui tient chaque rôle, de la Guerre froide à aujourd'hui. */
@@ -223,6 +264,10 @@ export class AiBrain {
   private scoutTick = -9999;
   private scouts = 0;
   private scoutLost = -9999;
+  /** Tic d'arrivée de chaque espion dans sa cachette. */
+  private hidden = new Map<EntityId, number>();
+  private spies = 0;
+  private spyLost = -9999;
 
   constructor(
     readonly player: PlayerId,
@@ -243,7 +288,8 @@ export class AiBrain {
     const out: Command[] = [];
     const mine = w.units.filter((u) => u.owner === this.player);
     const workers = mine.filter((u) => u.kind === 'worker');
-    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight);
+    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy);
+    const spies = mine.filter((u) => u.def.spy);
     const planes = mine.filter((u) => u.def.flight && !u.def.auto);
     if (w.players[this.player].age !== this.age) {
       this.age = w.players[this.player].age;
@@ -252,13 +298,15 @@ export class AiBrain {
     const bases = w.solid.filter((b) => b.owner === this.player);
     this.scout(w);
     this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
-    const saving = this.economy(w, workers, bases, out);
-    this.recruit(w, workers, army, planes, bases, saving, out);
+    let saving = this.economy(w, workers, bases, out);
+    saving += this.study(w, workers, army, bases, saving, out);
+    this.recruit(w, workers, army, planes, spies, bases, saving, out);
     this.command(w, army, bases, out);
     if (planes.length > 0) this.fly(w, planes, bases, out);
     if (this.age === 5) this.electronicWar(w, army, planes, bases, out);
     if (this.age >= 4) this.powers(w, bases, saving, out);
     if (this.age > 1) this.refuel(army, bases, out);
+    if (this.level.spies > 0) this.espionage(w, spies, bases, out);
     return out;
   }
 
@@ -296,7 +344,7 @@ export class AiBrain {
     // Chantiers abandonnés et réparations.
     for (const b of w.buildings) {
       if (b.owner !== this.player) continue;
-      const damaged = b.done && !b.def.passable && b.hp < b.def.hp * 0.75;
+      const damaged = b.done && !b.def.passable && (b.hp < b.def.hp * 0.75 || b.sabotage > sec(4));
       if (b.done && !damaged) continue;
       if (workers.some((u) => u.orders.some((o) => o.k === 'build' && o.building === b.id))) continue;
       const u = this.closest(free, b.cx, b.cy, 40);
@@ -375,10 +423,10 @@ export class AiBrain {
 
     const building = bases.filter((b) => !b.done).length;
     // Du courant d'abord, pour ce qui est éteint comme pour ce qui va être construit.
-    if (p.age > 1 && done('arsenal') >= 1 && bases.every((b) => b.done || b.kind !== 'powerplant')) {
+    if (p.age > 1 && done('arsenal') >= 1 && bases.every((b) => b.kind !== 'powerplant' || (b.done && b.sabotage <= 0))) {
       const next = plan.length > 0 && BUILDINGS[plan[0]].boost === undefined ? (BUILDINGS[plan[0]].draw ?? 0) : 0;
       const wip = bases.reduce((n, b) => n + (b.done || b.def.boost !== undefined ? 0 : (b.def.draw ?? 0)), 0);
-      if (p.load + wip + next > p.power && (next > 0 || bases.some((b) => b.done && !running(b)))) plan.unshift('powerplant');
+      if (p.load + wip + next > p.power && (next > 0 || bases.some((b) => b.done && !lit(b)))) plan.unshift('powerplant');
     }
     if (building >= 2 || plan.length === 0) return 0;
     const kind = plan[0];
@@ -562,9 +610,51 @@ export class AiBrain {
     out.push({ t: 'build', units: crew, kind: w.players[this.player].age >= 3 ? 'mines' : 'wire', tiles: line(5, 4), queue: true });
   }
 
+  /** Améliorations : la plus rentable d'abord, selon l'armée du moment. Renvoie l'acier à mettre de côté. */
+  private study(w: World, workers: Unit[], army: Unit[], bases: Building[], saving: number, out: Command[]): number {
+    const p = w.players[this.player];
+    const { studies } = this.level;
+    if (w.tick < this.level.studyAt || w.tick - this.lastDefend < sec(25)) return 0;
+    if (bases.filter((b) => b.study).length >= studies || workers.length < 10) return 0;
+    const pop = (foot: boolean): number => army.reduce((n, u) => n + ((u.def.armor === 'infantry' || u.def.armor === 'cavalry') === foot ? u.def.pop : 0), 0);
+    const foot = pop(true);
+    const machines = pop(false);
+    // L'armée d'abord : une étude ne tire pas, et la première attaque adverse arrive tôt.
+    const known = TECH_IDS.reduce((n, t) => n + (p.tech[t] ?? 0), 0);
+    if (foot + machines < Math.min(this.level.maxWave, this.level.firstWave + known * 3)) return 0;
+    // Acier que chaque niveau devrait rapporter ou épargner d'ici la fin.
+    const worth: Record<TechId, number> = {
+      mining: workers.length * 22,
+      optics: (foot + machines) * 3,
+      concrete: bases.length * 14,
+      arms: foot * 14,
+      vest: foot * 12,
+      armor: machines * 17,
+      shells: machines * 17,
+      engines: machines * 7,
+    };
+    let best: { b: Building; tech: TechId; steel: number; oil: number } | null = null;
+    let bestS = 1;
+    for (const tech of TECH_IDS) {
+      const next = nextLevel(p, tech);
+      if (!next || next.age > p.age || (p.tech[tech] ?? 0) >= studies || bases.some((b) => b.study === tech)) continue;
+      const b = bases.find((x) => x.kind === TECHS[tech].at && x.done && !x.study);
+      if (!b) continue;
+      const s = worth[tech] / (next.cost.steel + 2 * next.cost.oil);
+      if (s <= bestS) continue;
+      bestS = s;
+      best = { b, tech, steel: next.cost.steel, oil: next.cost.oil };
+    }
+    if (!best) return 0;
+    if (p.steel - saving >= best.steel && p.oil - this.oilSaving >= best.oil) out.push({ t: 'study', building: best.b.id, tech: best.tech });
+    else if (bestS < 1.4) return 0;
+    this.oilSaving += best.oil;
+    return best.steel;
+  }
+
   // ------------------------------------------------------------------ recrutement
 
-  private recruit(w: World, workers: Unit[], army: Unit[], planes: Unit[], bases: Building[], saving: number, out: Command[]): void {
+  private recruit(w: World, workers: Unit[], army: Unit[], planes: Unit[], spies: Unit[], bases: Building[], saving: number, out: Command[]): void {
     const p = w.players[this.player];
     let steel = p.steel;
     let oil = p.oil;
@@ -618,6 +708,7 @@ export class AiBrain {
         out.push({ t: 'rally', building: b.id, x: f.x, y: f.y });
       }
       if (b.queue.length >= this.level.depth) continue;
+      if (!b.def.stands && army.length >= Math.min(this.wave, this.level.maxWave) + this.level.spare) continue;
       // Garder une petite armée même quand on économise pour construire.
       const reserve = army.length < 4 ? 0 : saving;
       if (b.kind === 'airfield') {
@@ -638,6 +729,8 @@ export class AiBrain {
         if (count('recon') < this.level.scouts) {
           if (w.tick - this.scoutLost > sec(40)) order(b, 'recon', 0);
         } else if (army.length >= 6 && count('kamikaze') < this.level.swarm) order(b, 'kamikaze', reserve);
+      } else if (b.kind === 'barracks' && army.length >= this.level.firstWave && spies.length + queued('spy') < this.level.spies && w.tick > this.level.peace + sec(150) && w.tick - this.spyLost > sec(100) && order(b, 'spy', reserve)) {
+        continue;
       } else if (b.kind === 'arsenal' && modern && has('truck') < trucks && order(b, 'truck', 0)) {
         continue;
       } else if (roles && b.kind === 'barracks') {
@@ -716,7 +809,7 @@ export class AiBrain {
     let threat: Unit | null = null;
     let threats = 0;
     for (const u of w.units) {
-      if (u.def.flight || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      if (u.def.flight || u.def.spy || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
       if (!bases.some((b) => distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 11)) continue;
       threats += u.def.pop;
       if (!threat || u.kind !== 'worker') threat = u;
@@ -1067,6 +1160,112 @@ export class AiBrain {
     const ahead = blind && force.length === 0 ? d - 4 : Math.min(d, 9);
     out.push({ t: 'move', units: [scouts[0].id], x: mx + (dx / d) * ahead, y: my + (dy / d) * ahead });
     if (scouts.length > 1) out.push({ t: 'move', units: [scouts[1].id], x: goal.x - (dx / d) * 6, y: goal.y - (dy / d) * 6 });
+  }
+
+  /** Espions : se glisser dans un bâtiment connu, voler ou attendre le bon moment pour saboter, puis disparaître. */
+  private espionage(w: World, spies: Unit[], bases: Building[], out: Command[]): void {
+    if (spies.length < this.spies) this.spyLost = w.tick;
+    this.spies = spies.length;
+    const home = bases.find((b) => b.kind === 'hq') ?? bases[0];
+    if (!home) return;
+    // Un espion adverse démasqué près de la base : les plus proches s'en occupent.
+    for (const u of w.units) {
+      if (!u.def.spy || !w.isEnemy(this.player, u.owner) || !canSee(w, this.player, u)) continue;
+      const guards = w.units.filter((g) => g.owner === this.player && g.def.weapon && g.kind !== 'worker' && !g.def.flight && !this.force.has(g.id) && canHit(g.def.weapon, u) && (g.x - u.x) ** 2 + (g.y - u.y) ** 2 < 400);
+      const near = this.closestMany(guards, u.x, u.y, 3).filter((g) => g.orders[0]?.k !== 'attack');
+      if (near.length > 0) out.push({ t: 'attack', units: near.map((g) => g.id), target: u.id });
+    }
+    for (const u of spies) {
+      if (u.inside) {
+        const b = w.getBuilding(u.inside);
+        if (!b || u.prep > 0) continue;
+        if (!this.hidden.has(u.id)) this.hidden.set(u.id, w.tick);
+        const loot = lootOf(w, this.player, b);
+        const rich = loot !== null && (loot.tech !== null || loot.steel >= 70 || loot.oil >= 30);
+        // Mieux vaut frapper pendant l'assaut, mais sans attendre toute la partie.
+        if (rich) out.push({ t: 'mission', units: [u.id], act: 'steal' });
+        else if (this.phase === 'assault' || w.tick - this.hidden.get(u.id)! > sec(50)) out.push({ t: 'mission', units: [u.id], act: 'sabotage' });
+        continue;
+      }
+      this.hidden.delete(u.id);
+      // Une troupe en vue : s'écarter avant d'être démasqué, puis reprendre la route.
+      if (u.cover === 0 && this.dodge(w, u, out)) continue;
+      if (u.orders.length > 0) continue;
+      if (u.cover > 0) {
+        const f = this.frontPoint(w, home);
+        if ((u.x - f.x) ** 2 + (u.y - f.y) ** 2 > 25) out.push({ t: 'move', units: [u.id], x: f.x, y: f.y });
+        continue;
+      }
+      let best: EntityId | null = null;
+      let bestS = 0;
+      for (const [id, k] of this.known) {
+        const value = SPY_VALUE[k.kind];
+        if (!value || !w.isEnemy(this.player, k.owner) || spies.some((x) => x.inside === id)) continue;
+        const s = value - Math.sqrt((k.x - u.x) ** 2 + (k.y - u.y) ** 2) * 0.05 + this.rng.range(0, 5);
+        if (s > bestS) {
+          bestS = s;
+          best = id;
+        }
+      }
+      if (best === null) continue;
+      const k = this.known.get(best)!;
+      const via = this.flank(w, u, k);
+      if (via) out.push({ t: 'move', units: [u.id], x: via.x, y: via.y });
+      out.push({ t: 'infiltrate', units: [u.id], building: best, queue: via !== null });
+    }
+  }
+
+  /** Point de passage à l'écart de la ligne droite, où marchent les armées. */
+  private flank(w: World, u: Unit, to: { x: number; y: number }): { x: number; y: number } | null {
+    const dx = to.x - u.x;
+    const dy = to.y - u.y;
+    const d = Math.sqrt(dx * dx + dy * dy);
+    if (d < 30) return null;
+    const S = w.map.size;
+    const side = this.rng.float() < 0.5 ? -1 : 1;
+    let best: { x: number; y: number } | null = null;
+    let bestD = 0;
+    for (const s of [side, -side]) {
+      const x = Math.min(S - 4, Math.max(4, u.x + dx * 0.55 - (dy / d) * s * d * 0.45));
+      const y = Math.min(S - 4, Math.max(4, u.y + dy * 0.55 + (dx / d) * s * d * 0.45));
+      // Écart réel une fois ramené dans la carte.
+      const off = Math.abs((x - u.x) * dy - (y - u.y) * dx) / d;
+      const spot = w.map.nearestFree(x, y);
+      if (spot && off > bestD + 6) {
+        bestD = off;
+        best = { x: spot[0] + 0.5, y: spot[1] + 0.5 };
+      }
+    }
+    return best;
+  }
+
+  private dodge(w: World, u: Unit, out: Command[]): boolean {
+    const goal = u.orders[u.orders.length - 1];
+    if (goal?.k !== 'infiltrate') return false;
+    let ex = 0;
+    let ey = 0;
+    let n = 0;
+    w.grid.query(w.units, u.x, u.y, 5, (e) => {
+      if (e.hp <= 0 || e.def.flight || e.kind === 'worker' || !w.isEnemy(this.player, e.owner) || !canSee(w, this.player, e)) return;
+      ex += e.x;
+      ey += e.y;
+      n++;
+    });
+    const b = w.getBuilding(goal.building);
+    if (n === 0 || (b && distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 6)) return false;
+    let dx = u.x - ex / n;
+    let dy = u.y - ey / n;
+    const d = Math.sqrt(dx * dx + dy * dy) || 1;
+    dx /= d;
+    dy /= d;
+    // En biais : s'éloigner sans rebrousser chemin.
+    const gx = b ? b.cx - u.x : 0;
+    const gy = b ? b.cy - u.y : 0;
+    const s = -dy * gx + dx * gy > 0 ? 1 : -1;
+    const spot = w.map.nearestFree(u.x + (dx - dy * s * 0.8) * 6, u.y + (dy + dx * s * 0.8) * 6);
+    if (!spot) return false;
+    out.push({ t: 'move', units: [u.id], x: spot[0] + 0.5, y: spot[1] + 0.5 }, { t: 'infiltrate', units: [u.id], building: goal.building, queue: true });
+    return true;
   }
 
   private closest(units: Unit[], x: number, y: number, max: number): Unit | null {

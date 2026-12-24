@@ -1,4 +1,4 @@
-import { BUILDINGS, FIBER_RANGE, UNITS, type BuildingDef, type BuildingKind, type UnitDef, type UnitKind } from './data';
+import { BUILDINGS, FIBER_RANGE, UNITS, type BuildingDef, type BuildingKind, type TechId, type UnitDef, type UnitKind } from './data';
 import type { EntityId, PlayerId } from './types';
 
 export type Order =
@@ -7,7 +7,9 @@ export type Order =
   | { k: 'harvest'; node: EntityId }
   | { k: 'build'; building: EntityId }
   /** Missile de croisière : un point, sans se laisser distraire. */
-  | { k: 'strike'; x: number; y: number };
+  | { k: 'strike'; x: number; y: number }
+  /** Espion : entrer dans un bâtiment adverse. */
+  | { k: 'infiltrate'; building: EntityId };
 
 export class Unit {
   readonly isUnit = true;
@@ -77,8 +79,16 @@ export class Unit {
   aps = 0;
   /** Coups déjà partis dans la salve en cours. */
   shots = 0;
-  /** Camps qui ont repéré cet appareil furtif, un bit par camp. */
+  /** Camps qui ont repéré cet appareil furtif ou cet espion, un bit par camp. */
   spotted = 0;
+
+  // Espion
+  /** Bâtiment où il se cache, 0 s'il est dehors. */
+  inside: EntityId = 0;
+  /** Tics avant de pouvoir agir, une fois à l'intérieur. */
+  prep = 0;
+  /** Tics à découvert après une action : tout le monde le voit. */
+  cover = 0;
 
   constructor(
     readonly id: EntityId,
@@ -130,6 +140,11 @@ export class Building {
   ay = 0;
   /** Tics d'étude de l'âge suivant, 0 si aucune étude en cours. */
   research = 0;
+  /** Amélioration à l'étude, et tics déjà passés dessus. */
+  study: TechId | null = null;
+  studied = 0;
+  /** Tics de panne qui restent après un sabotage. */
+  sabotage = 0;
   /** Ouvriers au travail pendant ce tic. */
   builders = 0;
   /** Tics avant que le pouvoir du bâtiment soit prêt. */

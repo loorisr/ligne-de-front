@@ -15,8 +15,11 @@ import {
   OIL_TICKS,
   REFINERY_GAIN,
   REFINERY_WELLS,
+  SPY_MAX,
   START_OIL,
   START_STEEL,
+  TECH_IDS,
+  TECHS,
   UNITS,
   nextAge,
   sec,
@@ -25,6 +28,7 @@ import {
   type AgeUp,
   type BuildingKind,
   type Cost,
+  type TechId,
   type UnitKind,
 } from './data';
 import { freeStand, standPos } from './air';
@@ -36,7 +40,9 @@ import { generateMap, OVERLAY_MINE, OVERLAY_NONE, OVERLAY_TRENCH, OVERLAY_WIRE, 
 import { Grid, moveUnits, resetPath } from './movement';
 import { canPlace, nearestNode, updateUnit } from './orders';
 import { Rng } from './rng';
+import { canInfiltrate, mission } from './spy';
 import { blast, running, serveStation, updatePower } from './supply';
+import { armorFactor, nextLevel, updateStudy, yieldFactor, type TechLevels } from './tech';
 import type {
   Command,
   EntityId,
@@ -81,6 +87,8 @@ export interface Player {
   /** Courant produit et courant demandé par ce qui ne marche pas sans. */
   power: number;
   load: number;
+  /** Niveau atteint dans chaque amélioration. */
+  tech: TechLevels;
 }
 
 /** Zone découverte par un satellite, jusqu'au tic indiqué. */
@@ -158,6 +166,7 @@ export class World {
       free: config.sandbox === true && setup.ai === null,
       power: 0,
       load: 0,
+      tech: {},
     }));
     for (const p of this.players) if (p.free) p.steel = p.oil = 99999;
     this.diplomacy = new Diplomacy(this);
@@ -455,6 +464,25 @@ export class World {
         this.pay(p, this.nextUp(p)!.cost, -1);
         break;
       }
+      case 'study':
+        this.cmdStudy(p, cmd.building, cmd.tech);
+        break;
+      case 'cancelStudy': {
+        const b = this.getBuilding(cmd.building);
+        if (b && b.owner === player) this.dropStudy(b);
+        break;
+      }
+      case 'infiltrate': {
+        const b = this.getBuilding(cmd.building);
+        if (!canInfiltrate(this, player, b)) break;
+        for (const u of this.ownUnits(player, cmd.units)) {
+          if (u.def.spy && u.inside !== b.id) this.giveOrder(u, { k: 'infiltrate', building: b.id }, cmd.queue);
+        }
+        break;
+      }
+      case 'mission':
+        for (const u of this.ownUnits(player, cmd.units)) if (u.def.spy && ['sabotage', 'steal', 'leave'].includes(cmd.act)) mission(this, u, cmd.act);
+        break;
       case 'cancelTrain': {
         const b = this.getBuilding(cmd.building);
         if (!b || b.owner !== player || !b.queue[cmd.index]) break;
@@ -475,6 +503,7 @@ export class World {
         if (!b || b.owner !== player) break;
         if (!b.done) this.pay(p, b.def.cost, -(1 - b.progress / b.def.buildTime));
         if (b.research > 0) this.pay(p, this.nextUp(p)!.cost, -1);
+        this.dropStudy(b);
         for (const q of b.queue) {
           this.pay(p, UNITS[q.kind].cost, -1);
           p.pop -= UNITS[q.kind].pop;
@@ -667,6 +696,29 @@ export class World {
     b.research = p.free ? up.time : 1;
   }
 
+  /** Lance l'étude du niveau suivant d'une amélioration. Une seule à la fois par bâtiment. */
+  private cmdStudy(p: Player, id: EntityId, tech: TechId): void {
+    const b = this.getBuilding(id);
+    const next = TECHS[tech] && nextLevel(p, tech);
+    if (!b || b.owner !== p.id || !b.done || b.study || !next || TECHS[tech].at !== b.kind || next.age > p.age) return;
+    if (this.solid.some((x) => x.owner === p.id && x.study === tech)) return;
+    const lack = this.canAfford(p, next.cost);
+    if (lack) return this.notice(p.id, lack);
+    this.pay(p, next.cost, 1);
+    b.study = tech;
+    b.studied = p.free ? next.time : 0;
+  }
+
+  /** Abandonne l'étude en cours et la rembourse. */
+  dropStudy(b: Building): void {
+    if (!b.study) return;
+    const p = this.players[b.owner];
+    const next = nextLevel(p, b.study);
+    if (next) this.pay(p, next.cost, -1);
+    b.study = null;
+    b.studied = 0;
+  }
+
   /** Satellite ou missile de croisière, sur un point déjà exploré. */
   private cmdPower(p: Player, cmd: Extract<Command, { t: 'power' }>): void {
     const b = this.getBuilding(cmd.building);
@@ -717,6 +769,11 @@ export class World {
     if (!b || !def || b.owner !== p.id || !b.done || !trainable(b.kind, p.age).includes(kind)) return;
     if (b.def.stands && this.units.filter((u) => u.home === b.id).length + b.queue.length >= b.def.stands.length) return this.notice(p.id, 'noStand', undefined, undefined, b.kind);
     if (b.queue.length >= MAX_QUEUE) return this.notice(p.id, 'queueFull');
+    if (def.spy) {
+      const have = this.units.filter((u) => u.owner === p.id && u.def.spy).length;
+      const coming = this.solid.reduce((n, x) => n + (x.owner === p.id ? x.queue.filter((q) => UNITS[q.kind].spy).length : 0), 0);
+      if (have + coming >= SPY_MAX) return this.notice(p.id, 'spyLimit');
+    }
     if (p.pop + def.pop > MAX_POP) return this.notice(p.id, 'popCap');
     const lack = this.canAfford(p, def.cost);
     if (lack) return this.notice(p.id, lack);
@@ -763,7 +820,7 @@ export class World {
   private updateJammers(): void {
     this.jammers.length = 0;
     for (const u of this.units) if (u.def.jam && u.hp > 0) this.jammers.push({ owner: u.owner, x: u.x, y: u.y, r: u.def.jam });
-    for (const b of this.solid) if (b.def.jam && b.done && b.hp > 0 && b.powered) this.jammers.push({ owner: b.owner, x: b.cx, y: b.cy, r: b.def.jam });
+    for (const b of this.solid) if (b.def.jam && b.done && b.hp > 0 && running(b)) this.jammers.push({ owner: b.owner, x: b.cx, y: b.cy, r: b.def.jam });
   }
 
   /** Cette unité est-elle sous le brouillage d'un ennemi ? */
@@ -807,19 +864,41 @@ export class World {
     this.notice(b.owner, 'noPower', b.cx, b.cy, b.kind);
   }
 
+  /** Un espion vient d'être démasqué par ces camps, un bit par camp. */
+  noteSpy(u: Unit, bits: number): void {
+    const foes = this.players.filter((p) => (bits >> p.id) & 1 && this.isEnemy(p.id, u.owner));
+    if (foes.length === 0) return;
+    const say = (id: PlayerId, code: NoticeCode, wait: number): void => {
+      const p = this.players[id];
+      if (this.tick - (p.lastNotice[code] ?? -9999) < sec(wait)) return;
+      p.lastNotice[code] = this.tick;
+      this.notice(id, code, u.x, u.y);
+    };
+    // Après une action, tout le monde est déjà au courant.
+    if (u.cover > 0) return;
+    say(u.owner, 'spySeen', 6);
+    for (const p of foes) say(p.id, 'spyFound', 12);
+  }
+
   private updateEconomy(): void {
     // Derricks que les raffineries peuvent encore servir, par camp.
     const wells = this.players.map(() => 0);
-    if (this.maxAge > 1) for (const b of this.solid) if (b.kind === 'refinery' && b.done && b.hp > 0 && b.powered) wells[b.owner] += REFINERY_WELLS;
+    if (this.maxAge > 1) for (const b of this.solid) if (b.kind === 'refinery' && b.done && b.hp > 0 && running(b)) wells[b.owner] += REFINERY_WELLS;
     for (const p of this.players) if (this.tick % MEN_TICKS === 0 && p.men < MEN_CAP) p.men++;
     for (const b of this.solid) {
       if (!b.done || b.hp <= 0) continue;
+      // Saboté, il ne fait plus rien : ni formation, ni étude, ni revenu.
+      if (b.sabotage > 0) {
+        b.sabotage--;
+        continue;
+      }
       const p = this.players[b.owner];
       const on = running(b);
       if (b.charge > 0 && on) b.charge--;
       if (b.kind === 'derrick') {
-        if ((this.tick + b.id) % OIL_TICKS[p.age] === 0) p.oil++;
-        if (wells[b.owner]-- > 0 && (this.tick + b.id) % (OIL_TICKS[p.age] * REFINERY_GAIN) === 0) p.oil++;
+        const beat = Math.round(OIL_TICKS[p.age] / yieldFactor(p));
+        if ((this.tick + b.id) % beat === 0) p.oil++;
+        if (wells[b.owner]-- > 0 && (this.tick + b.id) % (beat * REFINERY_GAIN) === 0) p.oil++;
       } else if (b.kind === 'hq') {
         if ((this.tick + b.id) % HQ_STEEL_TICKS === 0) p.steel++;
       } else if (b.kind === 'hospital') {
@@ -836,6 +915,7 @@ export class World {
         b.research = 0;
         this.reachAge(p);
       }
+      updateStudy(this, b);
       const q = b.queue[0];
       if (!on) continue;
       // Avec du courant, un arsenal gagne un tic sur quatre.
@@ -924,6 +1004,7 @@ export class World {
 
   damageBuilding(b: Building, amount: number, by: PlayerId): void {
     if (b.hp <= 0) return;
+    if (!b.def.passable) amount *= armorFactor(this.players[b.owner], 'building');
     b.hp -= amount;
     this.players[b.owner].hurt[by] += amount;
     if (!b.def.passable) this.noteAttack(b.owner, b.cx, b.cy, true);
@@ -1024,6 +1105,7 @@ export class World {
       mix(p.men);
       mix(p.pop);
       if (p.age > 1) mix(p.age);
+      for (const t of TECH_IDS) if (p.tech[t]) mix(p.tech[t]);
       if (this.config.diplomacy) for (const r of this.diplomacy.relations[p.id]) mix(r === 'enemy' ? 0 : r === 'ally' ? 1 : 2);
     }
     for (const u of this.units) {
@@ -1037,12 +1119,14 @@ export class World {
       if (u.def.engine) mix(u.fuel);
       if (u.def.tanker) mix(u.ammo);
       if (this.maxAge > 2) mix(u.jam * 1024 + u.aps * 2 + (u.fiber ? 1 : 0));
+      if (u.def.spy) mix(u.inside * 1024 + u.cover + u.prep);
     }
     for (const b of this.buildings) {
       mix(b.id);
       mix(b.hp);
       mix(b.progress);
       if (b.def.power) mix(b.charge);
+      if (b.study || b.sabotage > 0) mix(b.studied * 4096 + b.sabotage);
       if (b.def.draw && this.maxAge > 1) mix(b.powered ? 1 : 0);
     }
     return h >>> 0;
@@ -1102,6 +1186,7 @@ const RANK: Record<UnitKind, number> = {
   aav: 4,
   jammer: 4,
   truck: 5,
+  spy: 6,
   operator: 5,
   spg: 5,
   gun: 5,

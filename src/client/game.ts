@@ -1,13 +1,14 @@
-import { AGES, AGE_UP, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, nextAge, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type UnitKind } from '../sim/data';
-import { F_FIBER, F_FLYING, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
-import type { Command, GameConfig, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
+import { AGES, AGE_UP, BUILDINGS, CLIENT_RANGE, FIBER_RANGE, nextAge, SABOTAGE_TICKS, SPY_MAX, TECHS, techsAt, TPS, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
+import { F_FIBER, F_FLYING, type Intel, type MyState, type OwnBuilding, type Snapshot } from '../sim/snapshot';
+import { nextLevel } from '../sim/tech';
+import type { Command, GameConfig, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
 import type { PlayerStats } from '../sim/world';
 import type { SaveFile } from './saves';
 import { startGame, type GameHost } from '../host/host';
 import { WorldView, type BuildingView, type UnitView } from '../render/view';
 import { Audio } from './audio';
 import { DiploPanel } from './diplomacy';
-import { Hud, ICONS, type CommandButton, type Progress } from './hud';
+import { Hud, ICONS, lootText, type CommandButton, type Progress } from './hud';
 import { Input, isUnit, TOUCH } from './input';
 import { detectLayout } from './keys';
 import { Minimap } from './minimap';
@@ -77,6 +78,11 @@ const NOTICES: Record<NoticeCode, string> = {
   notReady: 'Pas encore prêt',
   dryTank: "Véhicule en panne sèche : envoie un camion-citerne ou ramène-le près d'un dépôt",
   noPower: 'Courant insuffisant : construis une centrale électrique',
+  spyLimit: `${SPY_MAX} espions au maximum`,
+  spySeen: 'Notre espion est démasqué : éloigne-le vite',
+  spyFound: 'Espion ennemi démasqué',
+  spyReady: 'Espion en place : sabote, vole ou écoute',
+  accord: "On ne s'en prend pas à un allié",
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
@@ -104,6 +110,9 @@ export class Game {
   private viewer = -1;
   private me: MyState | null = null;
   private own = new Map<number, OwnBuilding>();
+  private intel: Intel[] = [];
+  /** Un espion est déjà entré quelque part pendant cette partie. */
+  private infiltrated = false;
   private tick = 0;
   private lastAlert: { x: number; y: number; tick: number } | null = null;
   private idleCursor = 0;
@@ -185,6 +194,8 @@ export class Game {
     this.viewer = kind === 'play' ? 0 : -1;
     this.me = null;
     this.own.clear();
+    this.intel = [];
+    this.infiltrated = false;
     this.tick = 0;
     this.ended = false;
     this.surrendered = false;
@@ -317,6 +328,8 @@ export class Game {
     if (age && age !== this.age) this.setAge(age);
     this.own.clear();
     for (const b of s.own) this.own.set(b.id, b);
+    this.intel = s.intel;
+    if (s.intel.length > 0) this.infiltrated = true;
     if (this.kind === 'demo') return;
     if (s.diplo && this.viewer >= 0) this.view.relations = s.diplo.relations[this.viewer];
     this.diplo.update(s.diplo, s.tick);
@@ -346,6 +359,15 @@ export class Game {
           break;
         case 'age':
           this.reach(e.player, e.age);
+          break;
+        case 'tech': {
+          const t = TECHS[e.tech];
+          this.hud.toast(`${t.levels[e.level - 1].name} : ${t.name.toLowerCase()}, niveau ${e.level}`, false, 5000);
+          this.audio.play('ready');
+          break;
+        }
+        case 'spy':
+          this.spied(e);
           break;
         case 'boom':
           this.sound(e.heavy ? 'bigboom' : 'boom', e.x, e.y);
@@ -402,6 +424,21 @@ export class Game {
     if (mine) this.hud.toast(`${name} : ton infanterie est rééquipée, ${AGE_NEWS[age]}`, false, 8000);
     else this.hud.toast(`${who} entre dans la ${name}`, this.viewer >= 0 && this.stance(player) === 'enemy', 6000);
     this.audio.play(mine ? 'age' : 'ready');
+  }
+
+  /** Un sabotage ou un vol, vu par son auteur ou par sa victime. */
+  private spied(e: Extract<SimEvent, { t: 'spy' }>): void {
+    const mine = e.by === this.viewer;
+    const place = BUILDINGS[e.kind].name.toLowerCase();
+    const who = this.config.players.length < 3 ? "l'ennemi" : this.config.players[mine ? e.to : e.by].name;
+    const secs = SABOTAGE_TICKS / TPS;
+    // Le procédé volé est annoncé avec son nom par l'amélioration elle-même.
+    const loot = e.loot.tech ? (mine ? "un procédé de fabrication" : `le secret : ${TECHS[e.loot.tech].name.toLowerCase()}`) : lootText(e.loot, {});
+    if (mine) this.hud.toast(e.act === 'sabotage' ? `Sabotage réussi : ${place} à l'arrêt pendant ${secs} s. Fais fuir l'espion !` : `Vol réussi : ${loot}. Fais fuir l'espion !`, false, 6000);
+    else this.hud.toast(e.act === 'sabotage' ? `Sabotage par ${who} : ${place} à l'arrêt pendant ${secs} s. Envoie un sapeur réparer` : `Un espion de ${who} a volé ${loot}`.replace("de l'ennemi a", 'ennemi a'), true, 8000);
+    this.lastAlert = { x: e.x, y: e.y, tick: this.tick };
+    this.minimap.alert(e.x, e.y, mine ? '#fff6dd' : undefined);
+    this.audio.play(mine ? 'ready' : 'alert');
   }
 
   private finish(r: Omit<EndReport, 'rows' | 'surrendered'>, stats: PlayerStats[]): void {
@@ -495,17 +532,18 @@ export class Game {
       text = `${full} : ${BUILDINGS[kind].stands!.length} ${craft} au maximum par ${base}`;
     }
     if (code === 'noPower' && kind) text = `Courant insuffisant, à l'arrêt : ${BUILDINGS[kind].name.toLowerCase()}. Construis une centrale électrique`;
-    const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase';
+    const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase' || code === 'spySeen' || code === 'spyFound';
+    if (code === 'spyReady' && kind) text = `Espion en place (${BUILDINGS[kind].name.toLowerCase()}) : sabote, vole ou écoute`;
     const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
     if (lack) this.hud.flashLack(lack);
     this.hud.toast(text, alarm || lack !== null || code === 'badPlace' || code === 'noFuel' || code === 'dryTank' || code === 'noPower');
     if (x !== undefined && y !== undefined) {
       this.lastAlert = { x, y, tick: this.tick };
       if (alarm) this.minimap.alert(x, y);
-      if (code === 'built') this.minimap.alert(x, y, '#fff6dd');
+      if (code === 'built' || code === 'spyReady') this.minimap.alert(x, y, '#fff6dd');
       if (code === 'dryTank' || code === 'noPower') this.minimap.alert(x, y, '#f0c65a');
     }
-    this.audio.play(alarm ? 'alert' : code === 'built' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
+    this.audio.play(alarm ? 'alert' : code === 'built' || code === 'spyReady' ? 'ready' : code === 'jammed' ? 'static' : 'deny');
   }
 
   // ------------------------------------------------------------------ sélection
@@ -552,6 +590,11 @@ export class Game {
     return p && this.view.buildingAt(p.x, p.y);
   }
 
+  /** Toucher le bâtiment où se cache un de nos espions, c'est choisir cet espion. */
+  private lurking(hit: UnitView | BuildingView | null): number | null {
+    return hit && !isUnit(hit) && hit.owner !== this.viewer ? (this.view.hideouts.get(hit.id)?.spy ?? null) : null;
+  }
+
   selectHit(hit: UnitView | BuildingView | null, add: boolean): void {
     if (!hit) {
       if (!add) this.select([]);
@@ -564,7 +607,7 @@ export class Game {
       this.select([...ids]);
       return;
     }
-    this.select([hit.id]);
+    this.select([this.lurking(hit) ?? hit.id]);
     this.audio.play('click');
   }
 
@@ -574,6 +617,8 @@ export class Game {
     if (found.some((u) => u.kind !== 'worker')) found = found.filter((u) => u.kind !== 'worker');
     // De même, des troupes au sol laissent les avions à leur aérodrome.
     if (found.some((u) => !UNITS[u.kind].flight)) found = found.filter((u) => !UNITS[u.kind].flight);
+    // Un espion ne part pas à l'assaut avec les autres.
+    if (found.some((u) => u.kind !== 'spy')) found = found.filter((u) => u.kind !== 'spy');
     const ids = found.map((u) => u.id);
     this.select(add ? [...new Set([...this.commandable().map((u) => u.id), ...ids])] : ids);
     if (ids.length > 0) this.audio.play('click');
@@ -588,7 +633,7 @@ export class Game {
   }
 
   selectArmy(): void {
-    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !UNITS[u.kind].flight).map((u) => u.id));
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !UNITS[u.kind].spy && !UNITS[u.kind].flight).map((u) => u.id));
   }
 
   /** Tous les appareils, ou seulement certains modèles. Les FPV en vol restent à leurs pilotes. */
@@ -597,6 +642,34 @@ export class Game {
       .filter((u) => u.owner === this.viewer && UNITS[u.kind].flight && !UNITS[u.kind].auto && (!kinds || kinds.includes(u.kind)))
       .map((u) => u.id);
     if (ids.length > 0) this.select(ids);
+  }
+
+  /** Choisit les espions un par un, là où ils sont. */
+  selectSpy(): void {
+    const spies = [...this.view.units.values()].filter((u) => u.owner === this.viewer && UNITS[u.kind].spy);
+    if (spies.length === 0) return;
+    const u = spies[this.idleCursor++ % spies.length];
+    this.select([u.id]);
+    this.view.target = { x: u.x, y: u.y };
+    this.audio.play('click');
+  }
+
+  /** Vrai si la sélection ne contient que des espions. */
+  private spyOnly(): boolean {
+    const units = this.commandable();
+    return units.length > 0 && units.every((u) => UNITS[u.kind].spy);
+  }
+
+  /** Envoie les espions choisis dans le bâtiment sous ce point. Faux s'il n'y en a pas. */
+  infiltrateAt(px: number, py: number, queue: boolean): boolean {
+    const p = this.view.pick(px, py);
+    const b = p && this.view.buildingAt(p.x, p.y);
+    if (!b || b.owner === this.viewer || BUILDINGS[b.kind].passable || b.built < 1) return false;
+    const { w, h } = BUILDINGS[b.kind];
+    this.send({ t: 'infiltrate', units: this.commandable().map((u) => u.id), building: b.id, queue });
+    this.view.ping(b.tx + w / 2, b.ty + h / 2, '#f3ead2');
+    this.audio.play('order');
+    return true;
   }
 
   /** Vrai si la sélection ne contient que des avions. */
@@ -663,6 +736,10 @@ export class Game {
       }
       return;
     }
+    if (this.spyOnly()) {
+      if (!this.infiltrateAt(px, py, queue)) this.orderMove(p.x, p.y, false, queue);
+      return;
+    }
     const foe = this.view.unitAt(px, py, (u) => this.stance(u.owner) === 'enemy' && !UNITS[u.kind].auto) ?? this.foeBuilding(p.x, p.y);
     if (foe) {
       const x = isUnit(foe) ? foe.x : foe.tx + BUILDINGS[foe.kind].w / 2;
@@ -688,7 +765,7 @@ export class Game {
       if (node !== null) {
         this.send({ t: 'harvest', units: workers, node, queue });
         handled = true;
-      } else if (b && this.stance(b.owner) === 'ally' && (b.built < 1 || (b.hp < 0.999 && b.kind !== 'trench'))) {
+      } else if (b && this.stance(b.owner) === 'ally' && (b.built < 1 || b.sab > 0 || (b.hp < 0.999 && b.kind !== 'trench'))) {
         this.send({ t: 'assist', units: workers, building: b.id, queue });
         handled = true;
       } else if (!b && oil && this.view.isExplored(oil.x, oil.y)) {
@@ -748,7 +825,8 @@ export class Game {
   tap(px: number, py: number): void {
     const hit = this.hitAt(px, py);
     const mine = hit !== null && hit.owner === this.viewer;
-    const site = mine && !isUnit(hit) && hit.built < 1 && this.commandable().some((u) => u.kind === 'worker');
+    // Un chantier ou un bâtiment saboté se touche pour y envoyer les sapeurs choisis.
+    const site = mine && !isUnit(hit) && (hit.built < 1 || hit.sab > 0) && this.commandable().some((u) => u.kind === 'worker');
     if ((mine && !site) || this.view.selected.size === 0) this.selectHit(hit, false);
     else this.contextOrder(px, py, false);
   }
@@ -924,6 +1002,7 @@ export class Game {
         });
         return list;
       }
+      if (this.spyOnly()) return this.spyButtons(units, ids);
       const trucks = units.every((u) => UNITS[u.kind].tanker);
       if (!trucks) list.push({
         slot: 0,
@@ -994,6 +1073,7 @@ export class Game {
         });
       });
     }
+    if (b.built >= 1) techsAt(b.kind).forEach((t, i) => list.push(this.techButton(8 + i, t, b.id, lack)));
     if (b.built >= 1 && b.kind === 'hq' && this.age < this.maxAge) list.push(this.advanceButton(b, lack));
     if (b.built >= 1 && d.stands) {
       const pad = b.kind === 'dronepad';
@@ -1016,6 +1096,109 @@ export class Game {
       alarm: sure,
       run: () => this.dismiss(),
     });
+    return list;
+  }
+
+  /** Niveau suivant d'une amélioration : l'étudier, ou annuler l'étude en cours. */
+  private techButton(slot: number, id: TechId, building: number, lack: (c: Cost) => boolean): CommandButton {
+    const t = TECHS[id];
+    const tech = this.me?.tech ?? {};
+    const level = tech[id] ?? 0;
+    const next = nextLevel({ tech }, id);
+    const base = { slot, icon: ICONS[id] };
+    const at = [...this.own.values()].find((o) => o.study?.tech === id);
+    if (at && next) {
+      return {
+        ...base,
+        title: `Annuler : ${next.name}`,
+        desc: "Arrête l'étude et rembourse son coût.",
+        active: true,
+        wait: Math.ceil(((1 - at.study!.frac) * next.time) / TPS),
+        run: () => {
+          this.send({ t: 'cancelStudy', building: at.id });
+          this.audio.play('click');
+        },
+      };
+    }
+    if (!next || next.age > this.maxAge) {
+      const locked = level > 0 ? `Déjà au plus haut niveau : ${t.levels[level - 1].name.toLowerCase()}` : 'Hors de cette époque';
+      return { ...base, title: t.name, desc: t.desc, locked, done: true, run: () => this.refuse(locked) };
+    }
+    const busy = this.own.get(building)?.study;
+    const locked =
+      next.age > this.age
+        ? `Il faut d'abord entrer dans la ${AGES[next.age - 1].name} (quartier général)`
+        : busy
+          ? `Une étude à la fois ici : ${TECHS[busy.tech].name.toLowerCase()} en cours`
+          : undefined;
+    return {
+      ...base,
+      title: `${next.name}`,
+      desc: `${t.name}, niveau ${level + 1} sur ${t.levels.length}. ${t.desc} Étude : ${Math.round(next.time / TPS)} s.`,
+      cost: next.cost,
+      locked,
+      level: level + 1,
+      run: () => {
+        if (locked) this.refuse(locked);
+        else if (!lack(next.cost)) {
+          this.send({ t: 'study', building, tech: id });
+          this.audio.play('build');
+        }
+      },
+    };
+  }
+
+  /** Espions : dehors, entrer quelque part ; dedans, agir ou ressortir. */
+  private spyButtons(units: UnitView[], ids: number[]): CommandButton[] {
+    const inside = this.intel.filter((i) => ids.includes(i.spy));
+    const list: CommandButton[] = [
+      {
+        slot: 0,
+        title: "S'infiltrer",
+        desc: `${TOUCH ? 'Touche' : 'Clique'} ensuite un bâtiment ennemi. L'espion y entre et montre ce qui s'y prépare. Il se fait démasquer s'il croise quelqu'un de trop près.`,
+        icon: ICONS.infiltrate,
+        active: this.input.mode?.t === 'infiltrate',
+        run: () => this.input.toggleMode({ t: 'infiltrate' }),
+      },
+    ];
+    if (inside.length === 0) {
+      list.push(this.stopButton(1, ids));
+      return list;
+    }
+    const act = (what: MissionAct) => (): void => {
+      this.send({ t: 'mission', units: inside.map((i) => i.spy), act: what });
+      this.audio.play('order');
+    };
+    const wait = Math.ceil(Math.min(...inside.map((i) => i.prep)) / TPS);
+    const i = inside[0];
+    const stance = this.stance(i.owner);
+    const fixed = stance === 'ally' && !this.config.diplomacy;
+    const early = fixed ? "On ne s'en prend pas à un allié" : wait > 0 ? `Prêt dans ${wait} s` : undefined;
+    const breach = stance !== 'enemy' && !fixed ? ` Attention : cela rompt l'accord avec ${this.config.players[i.owner].name}.` : '';
+    const place = BUILDINGS[i.kind].name.toLowerCase();
+    const flee = " L'espion est ensuite à découvert pendant 10 s.";
+    const steal = early ?? (i.loot ? undefined : 'Rien à voler ici');
+    list[0] = { slot: 2, title: 'Ressortir', desc: 'Quitte le bâtiment sans bruit. Donner un autre ordre fait la même chose.', icon: ICONS.leave, run: act('leave') };
+    list.push(
+      {
+        slot: 0,
+        title: 'Saboter',
+        desc: `Met ce bâtiment à l'arrêt pendant ${SABOTAGE_TICKS / TPS} s : ${place}.${flee}${breach}`,
+        icon: ICONS.sabotage,
+        wait,
+        locked: early,
+        run: () => (early ? this.refuse(early) : act('sabotage')()),
+      },
+      {
+        slot: 1,
+        title: 'Voler',
+        desc: `${i.loot ? `Rapporte ${lootText(i.loot, this.me?.tech ?? {})}.` : 'Rapporte une amélioration que tu n’as pas, ou une part des réserves : quartier général, dépôt, raffinerie, derrick.'}${i.loot ? flee + breach : ''}`,
+        icon: ICONS.steal,
+        wait,
+        locked: steal,
+        run: () => (steal ? this.refuse(steal) : act('steal')()),
+      },
+    );
     return list;
   }
 
@@ -1089,14 +1272,17 @@ export class Game {
     if (this.kind !== 'play') return [];
     let army = false;
     let air = false;
+    let spy = false;
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer || u.kind === 'worker' || UNITS[u.kind].auto) continue;
       if (UNITS[u.kind].flight) air = true;
+      else if (UNITS[u.kind].spy) spy = true;
       else army = true;
     }
     const list: CommandButton[] = [{ slot: 0, title: 'Quartier général', desc: 'Le choisit et centre la vue sur lui (touche H).', image: this.hud.portrait('hq'), run: () => this.gotoHq() }];
     if (army) list.push({ slot: 1, title: "Toute l'armée", desc: 'Choisit tous tes combattants au sol (touche G).', icon: ICONS.attack, run: () => this.selectArmy() });
     if (air) list.push({ slot: 2, title: "Toute l'aviation", desc: 'Choisit tous tes avions et drones (touche B).', icon: ICONS.wings, run: () => this.selectPlanes() });
+    if (spy) list.push({ slot: 3, title: 'Espions', desc: 'Choisit un espion et centre la vue sur lui, puis le suivant.', image: this.hud.portrait('spy'), run: () => this.selectSpy() });
     // Pouvoirs utilisables sans aller chercher le bâtiment : le plus tôt prêt répond.
     (['satellite', 'silo'] as const).forEach((kind, i) => {
       let best: BuildingView | null = null;
@@ -1176,7 +1362,7 @@ export class Game {
           ? '<h2>Aucune sélection</h2><p>Touche une unité, deux fois pour toutes celles du même modèle, puis la carte pour donner l’ordre.</p>'
           : '<h2>Aucune sélection</h2><p>Clic gauche pour choisir, clic droit pour ordonner. Trace un cadre pour prendre un groupe.</p><p class="desc">Flèches ou bords de l’écran pour bouger la vue, molette pour zoomer, Échap pour le menu.</p>'
         : `<h2>${this.kind === 'stress' ? 'Test de charge' : 'Observation'}</h2><p>${this.kind === 'stress' ? 'Deux armées se battent sans fin. Les pertes sont remplacées pour garder le même nombre d’unités.' : 'Les IA s’affrontent. Accélère avec le bouton de vitesse en haut à droite.'}</p>`;
-    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
+    this.hud.info({ units, building, own: building ? (this.own.get(building.id) ?? null) : null, intel: this.intel.find((i) => i.building === building?.id || (units.length === 1 && i.spy === units[0].id)) ?? null, mine, tag: owner === undefined ? '' : this.tag(owner) }, empty);
     this.hud.clock(this.tick);
     $('unselect').hidden = this.view.selected.size === 0;
     const n = this.commandable().length;
@@ -1204,11 +1390,12 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, pilots: 0, jammer: false, trucks: 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
       else if (UNITS[u.kind].tanker) p.trucks++;
+      else if (UNITS[u.kind].spy) continue;
       else if (!UNITS[u.kind].auto) p.army++;
       if (u.kind === 'operator') p.pilots++;
       if (u.kind === 'jammer') p.jammer = true;

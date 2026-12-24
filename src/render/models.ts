@@ -50,6 +50,25 @@ const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
     b.box(0.06, 0.34, 0.05, 0.62, 0.37, -0.16, STEEL, { part: PART.tool, pivot });
     b.box(0.2, 0.18, 0.3, -0.24, 0.42, 0, '#8c4f2f', { part: PART.cargo, pivot: [-0.2, 0.42, 0] });
   },
+  spy(b) {
+    // Long imperméable, col relevé, chapeau mou et mallette.
+    const CLOTH = '#9c8a66';
+    const SHADE = '#7d6d4e';
+    b.box(0.12, 0.3, 0.12, 0, 0, -0.09, DARK, { part: PART.legA, pivot: [0, 0.3, -0.09] });
+    b.box(0.12, 0.3, 0.12, 0, 0, 0.09, DARK, { part: PART.legB, pivot: [0, 0.3, 0.09] });
+    b.cyl(0.13, 0.2, 0.3, 8, 0, 0.13, 0, CLOTH);
+    b.box(0.21, 0.27, 0.3, 0, 0.4, 0, CLOTH);
+    b.box(0.225, 0.05, 0.315, 0, 0.4, 0, SHADE);
+    b.box(0.19, 0.1, 0.25, -0.02, 0.64, 0, SHADE);
+    b.box(0.03, 0.14, 0.08, 0.105, 0.54, 0, COAT, { team: 1 });
+    for (const s of [-1, 1]) b.box(0.1, 0.26, 0.09, 0.02, 0.38, s * 0.185, CLOTH, { rx: s * 0.12 });
+    b.box(0.14, 0.13, 0.14, 0.01, 0.69, 0, SKIN);
+    b.cyl(0.19, 0.2, 0.025, 12, 0, 0.8, 0, SHADE);
+    b.cyl(0.1, 0.125, 0.12, 10, 0, 0.82, 0, SHADE);
+    b.cyl(0.128, 0.13, 0.04, 10, 0, 0.825, 0, COAT, { team: 1 });
+    b.box(0.25, 0.16, 0.07, 0.03, 0.2, 0.28, '#5b4028');
+    b.box(0.08, 0.03, 0.03, 0.03, 0.36, 0.28, DARK);
+  },
   rifle(b) {
     soldier(b, 0, 0, { rifle: true });
   },

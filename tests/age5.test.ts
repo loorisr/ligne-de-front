@@ -70,7 +70,7 @@ describe('âge moderne', () => {
   it('une partie peut commencer directement avec les drones', () => {
     const w = newWorld(3, [null, null], [5, 5]);
     expect(w.units.filter((u) => u.owner === 0 && u.kind === 'trooper').length).toBe(3);
-    expect(trainable('barracks', 5)).toEqual(['trooper', 'support', 'atgm', 'operator', 'manpads', 'sniper']);
+    expect(trainable('barracks', 5)).toEqual(['trooper', 'support', 'atgm', 'operator', 'manpads', 'sniper', 'spy']);
     expect(trainable('dronepad', 5)).toEqual(['recon', 'kamikaze']);
     expect(trainable('airfield', 5)).toEqual(['jet', 'stealth', 'male']);
   });

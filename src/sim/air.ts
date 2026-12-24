@@ -89,6 +89,8 @@ function parked(w: World, u: Unit): void {
     u.hp = 0;
     return;
   }
+  // Base sabotée : plus rien n'en décolle.
+  if (b.sabotage > 0) return;
   if (u.rearm > 0) {
     // Une base de drones sans courant ne recharge plus rien.
     if (!running(b)) return;

@@ -2,17 +2,17 @@
 
 Jeu de stratégie en temps réel dans le navigateur, dans l'esprit d'Age of Empires et d'Empire Earth, de la Première Guerre mondiale à aujourd'hui. Fonctionne sous Windows et Linux, sans installation, avec un navigateur récent (WebGL 2).
 
-Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre.
+Cette version contient cinq âges, une carte générée à partir d'un numéro, la récolte, la construction, une IA à trois niveaux, et des parties de 2 à 4 camps avec diplomatie, à sauvegarder et reprendre. Huit améliorations se recherchent en cours de partie, et des espions passent les lignes.
 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
-| Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
+| Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, hôpital, casemate, tranchée, barbelés |
 | Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
 | Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage |
 
-Plusieurs de ces unités restent formées aux âges suivants, comme le camion-citerne, le tireur sol-air, l'antiaérien mobile, l'hélicoptère d'attaque ou l'avion furtif.
+Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion-citerne, le tireur sol-air, l'antiaérien mobile, l'hélicoptère d'attaque ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -59,6 +59,34 @@ Le changement d'âge se lance au quartier général. L'infanterie et les hélico
 | Guerre de précision | un héliport | 750 acier, 210 pétrole | 50 s |
 | Guerre des drones | une station satellite | 900 acier, 250 pétrole | 55 s |
 
+## Améliorations
+
+Chacune a trois niveaux : le premier dès 1914, le deuxième à partir de la Guerre mécanisée, le troisième à partir de la Guerre de précision. Elles valent aussitôt pour tout le camp, unités déjà formées comprises.
+
+| Bâtiment | Amélioration | Effet de chaque niveau |
+| --- | --- | --- |
+| Quartier général | Extraction | 8 % d'acier et de pétrole en plus |
+| Quartier général | Optiques | Une case de vue en plus, obus plus groupés, espions ennemis démasqués de plus loin |
+| Quartier général | Fortification | Les bâtiments subissent 10 % de dégâts en moins |
+| Caserne | Armes légères | Fusils, mitrailleuses et canons automatiques : 10 % de dégâts en plus |
+| Caserne | Protection de l'infanterie | Soldats à pied et cavaliers subissent 8 % de dégâts en moins |
+| Arsenal | Blindage | Véhicules et canons subissent 8 % de dégâts en moins |
+| Arsenal | Munitions lourdes | Obus, roquettes, bombes et missiles : 8 % de dégâts en plus |
+| Arsenal | Moteurs | Véhicules 7 % plus rapides, 10 % de carburant en moins |
+
+- Coût : 150 acier, puis 290 acier et 50 pétrole, puis 460 acier et 110 pétrole. Durée : 35, 50 puis 65 secondes.
+- Un bâtiment mène **une étude à la fois**, sans cesser de former des unités. Annuler rembourse tout.
+
+## Espions
+
+- Formé à la caserne (130 acier, 2 hommes), **deux au plus** par camp, sans arme.
+- **Invisible** pour l'ennemi, sauf de tout près. Les sapeurs le démasquent à 3 cases, le quartier général à 4,5, les autres espions à 5 et les tireurs d'élite à 6. Passer par les côtés de la carte évite les patrouilles.
+- **S'infiltrer** : choisir l'espion, puis toucher un bâtiment adverse. Sa fiche montre alors ce qui s'y forme et s'y étudie, et les réserves au quartier général. Une pastille en forme de chapeau marque la cachette ; toucher le bâtiment reprend l'espion.
+- Après 6 secondes à l'intérieur, il peut agir, puis reste 10 secondes à découvert :
+  - **Saboter** arrête le bâtiment pendant 40 secondes : une centrale coupe le courant, un arsenal ne forme plus rien, une base ne fait plus décoller. Un sapeur le remet en marche trois fois plus vite.
+  - **Voler** rapporte un niveau d'amélioration que l'adversaire a de plus dans ce bâtiment. Sinon, 15 % de ses réserves : acier au dépôt, pétrole à la raffinerie ou au derrick, les deux au quartier général.
+- Espionner un partenaire est possible en diplomatie, mais agir contre lui **rompt l'accord**.
+
 ## Sauvegardes
 
 - La partie est enregistrée **toute seule** toutes les 90 secondes, quand la page passe en arrière-plan et quand on la quitte. Le menu propose alors « Reprendre ta partie ».
@@ -68,7 +96,7 @@ Le changement d'âge se lance au quartier général. L'infanterie et les hélico
 
 ## Mode test
 
-Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, unités, changement d'âge. L'ordinateur, lui, paie et attend comme d'habitude. La limite de population reste en place.
+Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, unités, améliorations, changement d'âge. L'ordinateur, lui, paie et attend comme d'habitude. La limite de population reste en place.
 
 ## Véhicules et camions-citernes
 

@@ -1,9 +1,11 @@
 import { power } from './diplomacy';
-import { BUILDING_KINDS, UNIT_KINDS, UNITS, type AgeId, type UnitKind } from './data';
-import { distToEntity, type Unit } from './entities';
+import { BUILDING_KINDS, SABOTAGE_TICKS, SPY_PREP, UNIT_KINDS, UNITS, type AgeId, type BuildingKind, type TechId, type UnitKind } from './data';
+import { distToEntity, type Building, type Unit } from './entities';
 import { inTrench } from './movement';
-import { running } from './supply';
-import type { EntityId, OfferKind, PlayerId, Relation, SimEvent } from './types';
+import { lootOf } from './spy';
+import { lit } from './supply';
+import { nextLevel, type TechLevels } from './tech';
+import type { EntityId, Loot, OfferKind, PlayerId, Relation, SimEvent } from './types';
 import { canSee, EXPLORED, VISIBLE } from './visibility';
 import type { PlayerStats, World } from './world';
 
@@ -13,9 +15,9 @@ export const SPECTATOR = -1;
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
 export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12, fuel: 13 } as const;
 export const U_STRIDE = 14;
-/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant. */
-export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10 } as const;
-export const B_STRIDE = 11;
+/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage. */
+export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11 } as const;
+export const B_STRIDE = 12;
 
 export const F_MOVING = 1;
 export const F_WORKING = 2;
@@ -30,8 +32,12 @@ export const F_LANDING = 256;
 /** Sous le brouillage ennemi. */
 export const F_JAMMED = 512;
 export const F_FIBER = 1024;
+/** Espion caché dans un bâtiment. */
+export const F_INSIDE = 2048;
+/** Espion démasqué par un ennemi. */
+export const F_UNMASKED = 4096;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -41,6 +47,31 @@ export interface OwnBuilding {
   rally: { x: number; y: number } | null;
   /** Tics avant que le pouvoir du bâtiment soit prêt. */
   charge: number;
+  study: Study | null;
+}
+
+/** Amélioration à l'étude, de 0 à 1. */
+export interface Study {
+  tech: TechId;
+  frac: number;
+}
+
+/** Ce qu'un espion apprend de l'intérieur. */
+export interface Intel {
+  spy: EntityId;
+  building: EntityId;
+  kind: BuildingKind;
+  owner: PlayerId;
+  /** Tics avant de pouvoir agir. */
+  prep: number;
+  queue: { kind: UnitKind; frac: number }[];
+  study: Study | null;
+  /** Passage à l'âge suivant, 0 si aucun. */
+  research: number;
+  /** Réserves, vues du quartier général. */
+  stock: { steel: number; oil: number } | null;
+  /** Ce qu'un vol rapporterait. */
+  loot: Loot | null;
 }
 
 export interface MyState {
@@ -52,6 +83,7 @@ export interface MyState {
   /** Courant produit et courant demandé. */
   power: number;
   load: number;
+  tech: TechLevels;
 }
 
 /** Ce que chacun sait des accords en cours. Les offres ne sont connues que des intéressés. */
@@ -75,6 +107,7 @@ export interface Snapshot {
   nodes: [EntityId, number][];
   me: MyState | null;
   own: OwnBuilding[];
+  intel: Intel[];
   /** Envoyé de temps en temps seulement. */
   diplo: DiploState | null;
   over: { winners: PlayerId[] } | null;
@@ -94,6 +127,11 @@ function orderCode(u: Unit): number {
     if (u.homing && u.home && u.ammo > 0) return 13;
     if (u.homing || (!o && !u.target)) return u.home ? 9 : 10;
     return u.target || o?.k === 'attack' ? 3 : 8;
+  }
+  if (u.def.spy) {
+    if (u.inside) return u.prep > 0 ? 18 : 19;
+    if (u.cover > 0) return 20;
+    if (o?.k === 'infiltrate') return 17;
   }
   if (u.def.tanker && !o) return u.returning ? 15 : u.target || u.working ? 14 : 0;
   if (u.def.engine && u.fuel <= 0) return 16;
@@ -122,6 +160,34 @@ function diploState(w: World, viewer: PlayerId): DiploState {
   };
 }
 
+/** Ce qu'un bâtiment forme et étudie. */
+function works(w: World, b: Building): Pick<OwnBuilding, 'queue' | 'research' | 'study'> {
+  const p = w.players[b.owner];
+  return {
+    research: b.research > 0 ? b.research / w.nextUp(p)!.time : 0,
+    queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
+    study: b.study && { tech: b.study, frac: b.studied / (nextLevel(p, b.study)?.time ?? 1) },
+  };
+}
+
+function intelOf(w: World, u: Unit): Intel[] {
+  const b = w.getBuilding(u.inside);
+  if (!b) return [];
+  const p = w.players[b.owner];
+  return [
+    {
+      spy: u.id,
+      building: b.id,
+      kind: b.kind,
+      owner: b.owner,
+      prep: u.prep,
+      ...works(w, b),
+      stock: b.kind === 'hq' ? { steel: p.steel, oil: p.oil } : null,
+      loot: lootOf(w, u.owner, b),
+    },
+  ];
+}
+
 /** Photographie de la partie telle que ce joueur a le droit de la voir. */
 export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapshot {
   const all = viewer === SPECTATOR;
@@ -139,6 +205,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     if (u.carry > 0) flags |= F_CARRYING;
     if (u.jam > 0) flags |= F_JAMMED;
     if (u.fiber) flags |= F_FIBER;
+    if (u.inside) flags |= F_INSIDE;
+    if (u.def.spy && w.players.some((p) => (u.spotted >> p.id) & 1 && w.isEnemy(p.id, u.owner))) flags |= F_UNMASKED;
     if (u.def.flight && !u.landed) {
       flags |= F_FLYING;
       const o0 = u.orders[0];
@@ -160,7 +228,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.flags] = flags;
     units[o + U.order] = orderCode(u);
     // Munitions d'un avion, chargement d'un camion-citerne, ou charge de la protection active d'un char.
-    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.tanker ? u.ammo / u.def.tanker : u.def.aps ? 1 - u.aps / u.def.aps : 1;
+    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.tanker ? u.ammo / u.def.tanker : u.def.aps ? 1 - u.aps / u.def.aps : u.def.spy ? 1 - u.prep / SPY_PREP : 1;
     units[o + U.fuel] = u.def.flight ? u.fuel / u.def.flight.fuel : u.def.engine ? Math.min(1, u.fuel / u.def.engine.range) : 0;
   });
 
@@ -179,7 +247,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     buildings[o + B.train] = q ? q.t / UNITS[q.kind].buildTime : 0;
     buildings[o + B.ax] = b.ax;
     buildings[o + B.ay] = b.ay;
-    buildings[o + B.on] = !b.done || running(b) ? 1 : 0;
+    buildings[o + B.on] = !b.done || lit(b) ? 1 : 0;
+    buildings[o + B.sab] = b.sabotage / SABOTAGE_TICKS;
   });
 
   let events = w.events;
@@ -216,6 +285,10 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
           return e.from === viewer || e.to === viewer;
         case 'signal':
           return w.isAlly(e.from, viewer);
+        case 'tech':
+          return e.player === viewer;
+        case 'spy':
+          return e.by === viewer || e.to === viewer;
         default:
           return true;
       }
@@ -235,18 +308,18 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     events,
     vis: p && (full || w.tick % 5 === 0) ? p.vis.slice() : null,
     nodes,
-    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age, power: p.power, load: p.load },
+    me: p && { steel: p.steel, oil: p.oil, men: p.men, pop: p.pop, age: p.age, power: p.power, load: p.load, tech: { ...p.tech } },
     own: all
       ? []
       : w.solid
           .filter((b) => b.owner === viewer && (b.def.trains.length > 0 || b.def.power))
           .map((b) => ({
             id: b.id,
-            research: b.research > 0 ? b.research / w.nextUp(w.players[b.owner])!.time : 0,
-            queue: b.queue.map((q) => ({ kind: q.kind, frac: q.t / UNITS[q.kind].buildTime })),
+            ...works(w, b),
             rally: b.rally && { x: b.rally.x, y: b.rally.y },
             charge: b.charge,
           })),
+    intel: all ? [] : w.units.filter((u) => u.owner === viewer && u.inside).flatMap((u) => intelOf(w, u)),
     diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
     over: w.over ? { winners: w.winners } : null,
     stats: w.over || p?.defeated ? w.players.map((x) => ({ ...x.stats })) : null,

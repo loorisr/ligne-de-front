@@ -6,14 +6,19 @@ import {
   FIBER_RANGE,
   MAX_POP,
   MEN_CAP,
+  SABOTAGE_TICKS,
+  TECHS,
   TPS,
   UNITS,
   type AgeId,
   type BuildingKind,
   type Cost,
+  type TechId,
   type UnitKind,
 } from '../sim/data';
-import { F_DEPLOYED, F_FIBER, F_TRENCH, ORDER_LABELS, type MyState, type OwnBuilding } from '../sim/snapshot';
+import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Intel, type MyState, type OwnBuilding } from '../sim/snapshot';
+import { armorFactor, damageFactor, extraSight, type TechLevels } from '../sim/tech';
+import type { Loot } from '../sim/types';
 import type { BuildingView, UnitView } from '../render/view';
 import { GRID, keyLabel } from './keys';
 
@@ -29,6 +34,10 @@ export interface CommandButton {
   active?: boolean;
   /** Secondes de recharge restantes, affichées sur le bouton. */
   wait?: number;
+  /** Niveau visé par une étude, affiché en coin. */
+  level?: number;
+  /** Plus rien à étudier. */
+  done?: boolean;
   /** Second clic attendu pour confirmer. */
   alarm?: boolean;
   run: () => void;
@@ -41,6 +50,8 @@ export interface Selection {
   mine: boolean;
   /** Nom et relation du propriétaire, si ce n'est pas le joueur. */
   tag: string;
+  /** Ce que voit notre espion depuis le bâtiment choisi, ou depuis sa cachette s'il est lui-même choisi. */
+  intel: Intel | null;
 }
 
 export const ICONS = {
@@ -60,10 +71,26 @@ export const ICONS = {
   radio: '<svg viewBox="0 0 24 24"><path d="M12 11l4 10H8z" fill="#3f5563"/><circle cx="12" cy="9" r="2" fill="#b22d25"/><path d="M7.5 13a6 6 0 010-8M16.5 13a6 6 0 000-8M4.5 15.5a10 10 0 010-13M19.5 15.5a10 10 0 000-13" stroke="#1b2128" stroke-width="1.7" fill="none"/></svg>',
   fuel: '<svg viewBox="0 0 24 24"><path d="M4 3h9v18H4z" fill="#b22d25"/><path d="M6 5h5v5H6z" fill="#efe3c4"/><path d="M3 21h11v1.500H3z" fill="#1b2128"/><path d="M13 12h2.500v5.500a1.6 1.6 0 003.2 0V9L16 6" stroke="#1b2128" stroke-width="1.7" fill="none"/><path d="M8.5 13c1.3 1.9 2 2.8 2 3.900a2 2 0 01-4 0c0-1.1.7-2 2-3.900z" fill="#f0c65a"/></svg>',
   tanker: '<svg viewBox="0 0 24 24"><rect x="1" y="6" width="14" height="8.5" rx="3.5" fill="#efe3c4" stroke="#3f5563" stroke-width="1.6"/><path d="M16 8h3.500l3 3.500v4H16z" fill="#3f5563"/><path d="M1 15.500h21.500v2H1z" fill="#3f5563"/><circle cx="5" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="10" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="19" cy="18.5" r="2.3" fill="#1b2128"/><path d="M8 7.500c1.2 1.7 1.8 2.5 1.8 3.500a1.8 1.8 0 01-3.6 0c0-1 .6-1.8 1.8-3.500z" fill="#b22d25"/></svg>',
+  infiltrate: '<svg viewBox="0 0 24 24"><path d="M12 3h9v18h-9z" fill="#5f7a8e"/><path d="M14 5h5v14h-5z" fill="#1b2128"/><path d="M2 14h9M7.500 9.500L12 14l-4.500 4.500" stroke="#b22d25" stroke-width="2.6" fill="none"/></svg>',
+  leave: '<svg viewBox="0 0 24 24"><path d="M3 3h9v18H3z" fill="#5f7a8e"/><path d="M5 5h5v14H5z" fill="#1b2128"/><path d="M11 12h10M16.500 7.500L21 12l-4.500 4.500" stroke="#3f8a4c" stroke-width="2.6" fill="none"/></svg>',
+  sabotage: '<svg viewBox="0 0 24 24"><path d="M4 10h4v11H4zM9 10h4v11H9zM14 10h4v11h-4z" fill="#b22d25"/><path d="M3 13h16v3H3z" fill="#efe3c4"/><path d="M11 10V7c0-3 4-4 7-3" stroke="#1b2128" stroke-width="1.8" fill="none"/><path d="M20 0l.8 2.400L23.300 2l-1.500 2 1.500 2-2.500-.4L20 8l-.8-2.400L16.700 6l1.500-2-1.500-2 2.500.4z" fill="#f0c65a"/></svg>',
+  steal: '<svg viewBox="0 0 24 24"><path d="M2 6h7l2 2.500h11V20H2z" fill="#8a6a2c"/><path d="M4 10.500h16l-1.500 8h-13z" fill="#efe3c4"/><path d="M12 11v5M9 14l3 3 3-3" stroke="#b22d25" stroke-width="2.2" fill="none"/></svg>',
+  hat: '<svg viewBox="0 0 24 24"><path d="M6 14l1.500-8.500c1.500-2 3 0 4.500 0s3-2 4.500 0L18 14z" fill="#3f5563"/><path d="M6.300 11.500h11.400L18 14H6z" fill="#b22d25"/><path d="M1.500 14.500c6 3 15 3 21 0-1 4-6 5-10.500 5s-9.500-1-10.500-5z" fill="#1b2128"/></svg>',
+  mining: '<svg viewBox="0 0 24 24"><path d="M3 20l6-7 4 3 3-4 5 8z" fill="#5f7a8e"/><path d="M12 13L5 6" stroke="#8a6440" stroke-width="2.6"/><path d="M1.500 9.500C3 5 7 1.500 12 2 8.500 3.500 5 7 3.500 11z" fill="#1b2128"/><path d="M15 14l1 3 3 .5-2.500 1.500" stroke="#f0c65a" stroke-width="1.6" fill="none"/></svg>',
+  optics: '<svg viewBox="0 0 24 24"><path d="M2 8h8v10H2zM14 8h8v10h-8z" fill="#3f5563"/><path d="M4 5h4v3H4zM16 5h4v3h-4zM10 10h4v4h-4z" fill="#1b2128"/><circle cx="6" cy="14" r="2.800" fill="#efe3c4"/><circle cx="18" cy="14" r="2.800" fill="#efe3c4"/><circle cx="6" cy="14" r="1.200" fill="#b22d25"/><circle cx="18" cy="14" r="1.200" fill="#b22d25"/></svg>',
+  concrete: '<svg viewBox="0 0 24 24"><path d="M2 20V11l4-6h12l4 6v9z" fill="#a7a496"/><path d="M2 20V11h20v9z" fill="#8d8a7d"/><path d="M6 13h12v3H6z" fill="#1b2128"/><path d="M1 20h22v2H1z" fill="#3f5563"/><path d="M9 5v3M15 5v3" stroke="#b22d25" stroke-width="1.800"/></svg>',
+  arms: '<svg viewBox="0 0 24 24"><path d="M3 21V11c0-3 1-6 2.500-8C7 5 8 8 8 11v10zM9.500 21V11c0-3 1-6 2.500-8 1.500 2 2.500 5 2.500 8v10zM16 21V11c0-3 1-6 2.500-8C20 5 21 8 21 11v10z" fill="#c79a3a"/><path d="M3 11c0-3 1-6 2.500-8C7 5 8 8 8 11zM9.500 11c0-3 1-6 2.500-8 1.500 2 2.500 5 2.500 8zM16 11c0-3 1-6 2.500-8C20 5 21 8 21 11z" fill="#b22d25"/><path d="M3 18.500h5M9.500 18.500h5M16 18.500h5" stroke="#6d5320" stroke-width="1.500"/></svg>',
+  vest: '<svg viewBox="0 0 24 24"><path d="M4 12c0-6 4-9 8-9s8 3 8 9l2 2.500H2z" fill="#5f7a8e"/><path d="M10.500 2.500h3l1 9h-5z" fill="#3f5563"/><path d="M6 16h12l-1.500 6h-9z" fill="#3f5563"/><path d="M6 16h12v2H6z" fill="#b22d25"/></svg>',
+  armor: '<svg viewBox="0 0 24 24"><path d="M3 5l13-2 5 9-5 9-13-2z" fill="#5f7a8e"/><path d="M3 5l13-2 1.700 3L4.500 8zM3 19l13 2 1.700-3L4.500 16z" fill="#3f5563"/><circle cx="7" cy="12" r="1.200" fill="#1b2128"/><circle cx="12" cy="12" r="1.200" fill="#1b2128"/><path d="M23 12h-5M20 9l-2.500 3L20 15" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
+  shells: '<svg viewBox="0 0 24 24"><path d="M7 21V11c0-4 2-7 5-10 3 3 5 6 5 10v10z" fill="#3f5563"/><path d="M7 11c0-4 2-7 5-10 3 3 5 6 5 10z" fill="#b22d25"/><path d="M6.500 16h11v2.500h-11z" fill="#c79a3a"/><path d="M6 21h12v1.500H6z" fill="#1b2128"/></svg>',
+  engines: '<svg viewBox="0 0 24 24"><path d="M12 2l1.500 3 3.200-1 .3 3.300 3.300.7-1.300 3 2.500 2-2.500 2.200 1.300 3-3.300.8-.3 3.200-3.200-.9L12 24l-1.500-2.700-3.200.9L7 19l-3.300-.8 1.300-3L2.500 13 5 11l-1.300-3L7 7.300 7.300 4l3.200 1z" fill="#3f5563"/><circle cx="12" cy="13" r="4.600" fill="#efe3c4"/><path d="M12 13l2.500-3" stroke="#b22d25" stroke-width="2"/><circle cx="12" cy="13" r="1.300" fill="#1b2128"/></svg>',
   demolish: '<svg viewBox="0 0 24 24"><path d="M4 20h16v-6l-4 2-2-5-3 3-3-4-4 4z" fill="#47525b"/><path d="M12 2l1 4 4-2-2 4 4 1-4 2" stroke="#b22d25" stroke-width="1.8" fill="none"/></svg>',
 };
 
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+
+/** Espaces insécables : un nombre et son unité, un signe double et son mot restent sur la même ligne. */
+const tidy = (s: string): string => s.replace(/(\d) (?=(s|%|acier|pétrole)(?![\p{L}]))/gu, '$1\u00a0').replace(/ (?=[!?»])/g, '\u00a0');
 
 export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -77,6 +104,12 @@ export function costText(c: Cost): string {
   return parts.join(', ');
 }
 
+/** « 120 acier », « le procédé Blindage incliné ». */
+export function lootText(l: Loot, mine: TechLevels): string {
+  if (l.tech) return `le procédé « ${TECHS[l.tech].levels[mine[l.tech] ?? 0]?.name ?? TECHS[l.tech].name} »`;
+  return costText({ steel: l.steel, oil: l.oil, men: 0 });
+}
+
 /** « Au quartier général, passe à la Guerre froide (600 acier, 170 pétrole). » */
 const advance = (age: AgeId): string => `Au quartier général, passe à la ${AGES[age - 1].name} (${costText(AGE_UP[age]!.cost)}).`;
 
@@ -88,8 +121,10 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: 'Forme au moins 6 combattants à la caserne.', done: (h) => h.army >= 6 },
   { text: 'Creuse une tranchée entre ta base et le centre de la carte et envoie-y ton infanterie.', done: (h) => h.trench >= 3 },
   { text: 'Construis un arsenal pour les canons et les chars.', done: (h) => h.arsenal },
+  { text: "Étudie une amélioration : les boutons marqués I au quartier général, à la caserne et à l'arsenal.", done: (h) => h.techs >= 1 },
   { text: advance(2), done: (h) => h.age >= 2, skip: (h) => h.last < 2 },
   { text: "Bâtis un aérodrome, ou une batterie antiaérienne si l'ennemi a des avions.", done: (h) => h.airfield, skip: (h) => h.last < 2 },
+  { text: 'Forme un espion à la caserne et glisse-le dans un bâtiment ennemi, par les côtés de la carte.', done: (h) => h.hidden },
   { text: "Dès cet âge, les véhicules brûlent du carburant : forme un camion-citerne à l'arsenal, il les sert tout seul.", done: (h) => h.trucks >= 1, skip: (h) => h.last < 2 },
   { text: "Bâtis une centrale électrique avant de multiplier radars et missiles : sans courant, ils s'éteignent.", done: (h) => h.powerplant, skip: (h) => h.last < 2 },
   { text: 'Bâtis une raffinerie : trois derricks y donnent moitié plus de pétrole.', done: (h) => h.refinery, skip: (h) => h.last < 2 },
@@ -124,6 +159,9 @@ export interface Progress {
   trucks: number;
   powerplant: boolean;
   refinery: boolean;
+  /** Niveaux d'amélioration étudiés, et espion déjà entré quelque part. */
+  techs: number;
+  hidden: boolean;
 }
 
 /** Met à jour sans recréer les éléments : un clic en cours n'est jamais perdu. */
@@ -159,6 +197,8 @@ export class Hud {
   electric = false;
   /** Camp du joueur, -1 pour un spectateur. */
   viewer = -1;
+  /** Améliorations du joueur. */
+  tech: TechLevels = {};
   private commandKey = '';
   private infoKey = '';
   private buttons: (CommandButton | null)[] = [];
@@ -211,7 +251,7 @@ export class Hud {
       return;
     }
     if (t.dataset.tip) {
-      tip.innerHTML = `<p>${esc(t.dataset.tip)}</p>`;
+      tip.innerHTML = `<p>${esc(tidy(t.dataset.tip))}</p>`;
     } else {
       const b = this.buttons[Number(t.dataset.slot)];
       if (!b) {
@@ -221,7 +261,7 @@ export class Hud {
       tip.innerHTML =
         `<h3>${esc(b.title)}<span class="key"> (${esc(keyLabel(GRID[b.slot]))})</span></h3>` +
         (b.cost ? `<p class="cost">${esc(costText(b.cost))}${this.free ? ' (offert en mode test)' : ''}</p>` : '') +
-        `<p>${esc(b.desc)}</p>` +
+        `<p>${esc(tidy(b.desc))}</p>` +
         (b.locked ? `<p class="no">${esc(b.locked)}</p>` : '');
     }
     tip.hidden = false;
@@ -235,6 +275,7 @@ export class Hud {
   }
 
   stocks(me: MyState): void {
+    this.tech = me.tech;
     $('steel').textContent = this.free ? '∞' : String(me.steel);
     $('oil').textContent = this.free ? '∞' : String(me.oil);
     $('men').textContent = this.free ? '∞' : `${me.men}/${MEN_CAP}`;
@@ -273,6 +314,7 @@ export class Hud {
   }
 
   toast(text: string, bad = false, ms = 3400): void {
+    text = tidy(text);
     const box = $('toasts');
     for (const t of box.children) if (t.textContent === text) t.remove();
     while (box.children.length >= 4) box.firstElementChild!.remove();
@@ -308,7 +350,7 @@ export class Hud {
   commands(list: CommandButton[], me: MyState | null): void {
     const short = (c?: Cost): boolean => !!c && !!me && !this.free && (me.steel < c.steel || me.oil < c.oil || me.men < c.men);
     const key = list
-      .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${b.wait ?? 0}${b.alarm ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
+      .map((b) => `${b.slot}${b.title}${b.active ? 1 : 0}${b.locked ? 1 : 0}${b.wait ?? 0}${b.alarm ? 1 : 0}${b.level ?? ''}${b.done ? 1 : 0}${short(b.cost) ? 1 : 0}${keyLabel(GRID[b.slot])}`)
       .join('|');
     this.buttons = GRID.map((_, i) => list.find((b) => b.slot === i) ?? null);
     if (key === this.commandKey) return;
@@ -323,11 +365,12 @@ export class Hud {
         node.removeAttribute('aria-label');
         return;
       }
-      node.className = `cmd${b.active ? ' on' : ''}${b.alarm ? ' sure' : ''}${b.locked ? ' locked' : ''}${short(b.cost) ? ' short' : ''}`;
+      node.className = `cmd${b.active ? ' on' : ''}${b.alarm ? ' sure' : ''}${b.locked ? ' locked' : ''}${b.done ? ' done' : ''}${short(b.cost) ? ' short' : ''}`;
       node.setAttribute('aria-label', b.title);
       node.innerHTML =
         (b.image ? `<img src="${b.image}" alt="">` : (b.icon ?? '')) +
         `<kbd>${esc(keyLabel(GRID[i]))}</kbd>` +
+        (b.level ? `<u>${'I'.repeat(b.level)}</u>` : b.done ? '<u>✓</u>' : '') +
         (b.wait ? `<em>${b.wait} s</em>` : b.cost ? `<em>${b.cost.steel || b.cost.oil}</em>` : '');
     });
     this.showTip();
@@ -348,16 +391,21 @@ export class Hud {
     if (html === this.infoKey) return;
     this.infoKey = html;
     const next = document.createElement('div');
-    next.innerHTML = html;
+    next.innerHTML = tidy(html);
     morph($('info'), next);
   }
 
-  private unitSheet(u: UnitView, { mine, tag }: Selection): string {
+  private unitSheet(u: UnitView, { mine, tag, intel }: Selection): string {
     const d = UNITS[u.kind];
     const w = d.weapon;
     const f = d.flight;
     const decimal = (n: number): string => String(n).replace('.', ',');
     const state = [mine ? ORDER_LABELS[u.order] : tag];
+    if (mine && u.flags & F_UNMASKED && u.order !== 20) state.push('démasqué !');
+    // Bonus des améliorations étudiées.
+    const me = { tech: this.tech };
+    const plus = (k: number): string => (mine && k > 1 ? ` <em>+${Math.round((k - 1) * 100)} %</em>` : '');
+    const shield = mine ? Math.round((1 - armorFactor(me, d.armor)) * 100) : 0;
     if (mine && w?.launch) state.push(u.flags & F_FIBER ? 'fibre optique' : 'liaison radio');
     if (u.flags & F_TRENCH) state.push('à couvert');
     if (w && w.setup > 0) state.push(u.flags & F_DEPLOYED ? 'en batterie' : 'à mettre en batterie');
@@ -366,20 +414,45 @@ export class Hud {
     const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, true) : ''}${mine && d.tanker ? this.gauge(u.ammo, true) : ''}</div>` +
-      `<div><h2>${esc(d.name)}</h2><p>${esc(state.join(', '))}</p><p class="desc">${esc(d.desc)}</p>` +
-      `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>` +
+      `<div><h2>${esc(d.name)}</h2><p${intel ? ' class="report"' : ''}>${esc(state.join(', '))}</p>${intel ? this.intelBlock(intel) : `<p class="desc">${esc(d.desc)}</p>`}` +
+      // Caché : la jauge suffit, la place va au rapport.
+      (intel ? '<div class="facts">' : `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>`) +
       (d.engine && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">Carburant <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (d.tanker && mine ? `<span class="${u.ammo > 0.1 ? '' : 'dry'}">Citerne <b>${Math.round(u.ammo * d.tanker)}/${d.tanker} pétrole</b></span>` : '') +
       (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (w
-        ? `<span>Dégâts <b>${w.damage}</b></span>` +
+        ? `<span>Dégâts <b>${w.damage}</b>${plus(damageFactor(me, w.type))}</span>` +
           ((f && !mine) || f?.oneWay ? '' : f ? `<span>${w.type === 'bomb' ? 'Bombes' : w.guided ? 'Missiles' : 'Munitions'} <b>${Math.round(u.ammo * f.ammo)}/${f.ammo}</b></span>` : `${pace}<span>Portée <b>${decimal(reach)}</b></span>`)
-        : `<span>Vue <b>${d.sight}</b></span>`) +
+        : intel ? '' : `<span>Vue <b>${d.sight + (mine ? extraSight(me) : 0)}</b></span>`) +
       (f && mine && f.tank > 0 ? `<span>Plein <b>${f.tank} pétrole</b></span>` : '') +
+      (shield > 0 && !intel ? `<span>Dégâts subis <em>-${shield} %</em></span>` : '') +
       (d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : '') +
       (d.aps && mine ? `<span>Protection active <b>${u.ammo >= 1 ? 'prête' : `${Math.ceil(((1 - u.ammo) * d.aps) / TPS)} s`}</b></span>` : '') +
       `</div></div></div>`
     );
+  }
+
+  /** Rapport de l'espion : ce que le bâtiment forme, étudie et garde en réserve. */
+  private intelBlock(i: Intel): string {
+    const lines: string[] = [];
+    if (i.prep > 0) lines.push(`<p class="study">Prêt à agir dans ${Math.ceil(i.prep / TPS)} s</p>`);
+    if (i.study) lines.push(this.studyLine(i.study));
+    if (i.research > 0) lines.push(`<p class="study">Passage à l'âge suivant, ${Math.floor(i.research * 100)} %${this.meter(i.research)}</p>`);
+    if (i.queue.length) {
+      const cards = i.queue.map((q, k) => `<span class="seen" data-tip="${esc(UNITS[q.kind].name)}, en formation chez l'ennemi"><img src="${this.portraitOf(q.kind, i.owner)}" alt="${esc(UNITS[q.kind].name)}">${k === 0 ? `<i style="width:${Math.round(q.frac * 100)}%"></i>` : ''}</span>`);
+      lines.push(`<div class="queue">${cards.join('')}</div>`);
+    }
+    if (i.stock) lines.push(`<p>En réserve : ${i.stock.steel} acier, ${i.stock.oil} pétrole</p>`);
+    if (lines.length === 0) lines.push("<p>Rien en préparation ici pour l'instant.</p>");
+    return lines.join('');
+  }
+
+  private meter(frac: number): string {
+    return `<span><i style="width:${Math.round(frac * 100)}%"></i></span>`;
+  }
+
+  private studyLine(s: { tech: TechId; frac: number }): string {
+    return `<p class="study">Étude : ${esc(TECHS[s.tech].name.toLowerCase())}, ${Math.floor(s.frac * 100)} %${this.meter(s.frac)}</p>`;
   }
 
   private troopSheet(units: UnitView[]): string {
@@ -402,9 +475,11 @@ export class Hud {
     const d = BUILDINGS[b.kind];
     const site = b.built < 1;
     const dark = !site && !b.on;
-    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (dark ? ', sans courant' : '') : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : '';
+    const broken = b.sab > 0 ? `Saboté, à l'arrêt ${Math.ceil((b.sab * SABOTAGE_TICKS) / TPS)} s` : '';
+    const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : dark ? ', sans courant' : '') : broken ? broken : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : '';
     const q = sel.own?.queue ?? [];
-    const study = sel.own?.research ?? 0;
+    const aging = sel.own?.research ?? 0;
+    const works = sel.own?.study ?? null;
     const queue = q.length
       ? `<div class="queue">${q
           .map(
@@ -412,10 +487,12 @@ export class Hud {
               `<button type="button" data-queue="${i}" data-building="${b.id}" data-tip="${esc(UNITS[it.kind].name)} en formation : cliquer pour annuler et être remboursé" aria-label="Annuler ${esc(UNITS[it.kind].name)}"><img src="${this.portraits.get(it.kind)}" alt="">${i === 0 ? `<i style="width:${Math.round(it.frac * 100)}%"></i>` : ''}</button>`,
           )
           .join('')}</div>`
-      : study > 0
+      : aging > 0 || works
         ? ''
+        : sel.intel
+        ? this.intelBlock(sel.intel)
         : `<p class="desc">${esc(d.desc)}</p>`;
-    const research = study > 0 ? `<p class="study">Passage à l'âge suivant, ${Math.floor(study * 100)} %<span><i style="width:${Math.round(study * 100)}%"></i></span></p>` : '';
+    const research = (aging > 0 ? `<p class="study">Passage à l'âge suivant, ${Math.floor(aging * 100)} %${this.meter(aging)}</p>` : '') + (works ? this.studyLine(works) : '');
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${research}${queue}` +

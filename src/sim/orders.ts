@@ -5,6 +5,7 @@ import {
   JAM_FALL,
   JAM_FALL_FPV,
   REPAIR_HP_PER_STEEL,
+  SABOTAGE_REPAIR,
   STEEL_YIELD,
   type BuildingKind,
 } from './data';
@@ -13,7 +14,9 @@ import { distToRect, rangeOf, type Building, type Entity, type Order, type Unit 
 import { ACQUIRE_PERIOD, approachRect, canHit, engage, findTarget } from './combat';
 import { inTrench, resetPath, steer } from './movement';
 import type { SteelNode } from './map';
+import { doInfiltrate, updateInside } from './spy';
 import { idleTruck, pump } from './supply';
+import { yieldFactor } from './tech';
 import { canSee } from './visibility';
 import type { World } from './world';
 
@@ -32,6 +35,10 @@ export function updateUnit(w: World, u: Unit): void {
   if (u.def.flight) {
     updatePlane(w, u);
     return;
+  }
+  if (u.def.spy) {
+    if (u.cover > 0) u.cover--;
+    if (u.inside && updateInside(w, u)) return;
   }
   const o = u.orders[0];
   if (u.def.tanker) pump(w, u);
@@ -52,6 +59,9 @@ export function updateUnit(w: World, u: Unit): void {
       break;
     case 'build':
       doBuild(w, u, o);
+      break;
+    case 'infiltrate':
+      doInfiltrate(w, u, o.building);
       break;
   }
 }
@@ -214,7 +224,7 @@ function nearestDropoff(w: World, u: Unit): Building | null {
   let best: Building | null = null;
   let bestD = Infinity;
   for (const b of w.solid) {
-    if (b.owner !== u.owner || !b.done || (b.kind !== 'hq' && b.kind !== 'depot')) continue;
+    if (b.owner !== u.owner || !b.done || b.sabotage > 0 || (b.kind !== 'hq' && b.kind !== 'depot')) continue;
     const d = distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h);
     if (d < bestD) {
       bestD = d;
@@ -249,7 +259,7 @@ function doHarvest(w: World, u: Unit, o: Extract<Order, { k: 'harvest' }>): void
     if (!b) return;
     if (distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < 0.6) {
       const p = w.players[u.owner];
-      const steel = Math.round(u.carry * STEEL_YIELD[p.age]);
+      const steel = Math.round(u.carry * STEEL_YIELD[p.age] * yieldFactor(p));
       p.steel += steel;
       p.stats.steel += steel;
       u.carry = 0;
@@ -294,7 +304,7 @@ function doHarvest(w: World, u: Unit, o: Extract<Order, { k: 'harvest' }>): void
 
 function doBuild(w: World, u: Unit, o: Extract<Order, { k: 'build' }>): void {
   const b = w.getBuilding(o.building);
-  if (!b || (b.done && b.hp >= b.def.hp) || !w.isAlly(u.owner, b.owner)) {
+  if (!b || (b.done && b.hp >= b.def.hp && b.sabotage <= 0) || !w.isAlly(u.owner, b.owner)) {
     finishBuild(w, u, b);
     return;
   }
@@ -326,7 +336,8 @@ function doBuild(w: World, u: Unit, o: Extract<Order, { k: 'build' }>): void {
     return;
   }
   // Réparation
-  if ((w.tick + u.id) % 6 === 0) {
+  if (b.sabotage > 0) b.sabotage = Math.max(1, b.sabotage - SABOTAGE_REPAIR);
+  if (b.hp < b.def.hp && (w.tick + u.id) % 6 === 0) {
     const p = w.players[u.owner];
     if (p.steel > 0) {
       p.steel--;

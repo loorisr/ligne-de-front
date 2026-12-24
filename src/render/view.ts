@@ -33,10 +33,12 @@ import {
   F_CARRYING,
   F_FIBER,
   F_FLYING,
+  F_INSIDE,
   F_JAMMED,
   F_LANDING,
   F_MOVING,
   F_TRENCH,
+  F_UNMASKED,
   F_WORKING,
   U,
   U_STRIDE,
@@ -103,6 +105,8 @@ export interface BuildingView {
   ay: number;
   /** Faux si le bâtiment est arrêté faute de courant. */
   on: boolean;
+  /** Part de la panne qui reste après un sabotage, 0 sinon. */
+  sab: number;
   /** Angle perdu par une antenne pendant qu'elle est à l'arrêt. */
   spin: number;
   /** Faux si le bâtiment n'est plus en vue : dernière image connue. */
@@ -156,9 +160,13 @@ const LOW_FUEL = 0.25;
 const DISH_SPEED = 1.1;
 const BOLT: [number, number][] = [[0.12, 0.66], [-0.38, -0.08], [-0.06, -0.08], [-0.14, -0.66], [0.38, 0.1], [0.06, 0.1]];
 const DROP: [number, number][] = [[0, 0.66], [-0.2, 0.28], [-0.36, -0.02], [-0.36, -0.28], [-0.2, -0.5], [0, -0.57], [0.2, -0.5], [0.36, -0.28], [0.36, -0.02], [0.2, 0.28]];
+const FLAME: [number, number][] = [[0.06, 0.72], [-0.12, 0.34], [-0.3, 0.16], [-0.42, -0.14], [-0.34, -0.42], [-0.12, -0.58], [0.14, -0.58], [0.36, -0.4], [0.42, -0.1], [0.3, 0.2], [0.2, 0.06], [0.16, 0.38]];
+const HAT: [number, number][] = [[0.3, 0.4], [0.1, 0.34], [-0.1, 0.44], [-0.3, 0.36], [-0.36, -0.14], [-0.7, -0.2], [-0.62, -0.36], [0.62, -0.36], [0.7, -0.2], [0.36, -0.14]];
+const EYE: [number, number][] = [[0.7, 0], [0.36, 0.32], [0, 0.42], [-0.36, 0.32], [-0.7, 0], [-0.36, -0.32], [0, -0.42], [0.36, -0.32]];
+const disc = (r: number): [number, number][] => Array.from({ length: 12 }, (_, i) => [Math.cos((i / 12) * Math.PI * 2) * r, Math.sin((i / 12) * Math.PI * 2) * r]);
 
-/** Pastille sombre avec un dessin plein au centre, à montrer face à la caméra. */
-function badge(shape: [number, number][], css: string): BufferGeometry {
+/** Pastille sombre avec un dessin plein au centre, à montrer face à la caméra. `core` : tache sombre par-dessus. */
+function badge(shape: [number, number][], css: string, core?: [number, number][]): BufferGeometry {
   const pos: number[] = [];
   const colors: number[] = [];
   const fan = (points: [number, number][], z: number, c: Color): void => {
@@ -170,6 +178,7 @@ function badge(shape: [number, number][], css: string): BufferGeometry {
   };
   fan(Array.from({ length: 20 }, (_, i) => [Math.cos((i / 20) * Math.PI * 2), Math.sin((i / 20) * Math.PI * 2)] as [number, number]), 0, col('#1a1712'));
   fan(shape, 0.01, col(css));
+  if (core) fan(core, 0.02, col('#1a1712'));
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new Float32BufferAttribute(colors, 3));
@@ -183,7 +192,7 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
   assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
-  truck: 1.15,
+  truck: 1.15, spy: 1.1,
 };
 const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
@@ -214,6 +223,8 @@ export class WorldView {
   vis: Uint8Array | null = null;
   selected = new Set<number>();
   hovered = 0;
+  /** Bâtiments où se cache un de nos espions : lequel, et s'il est prêt à agir. */
+  hideouts = new Map<number, { spy: number; ready: boolean }>();
   /** Zone visée par un satellite ou un missile, sous le curseur. */
   aim: { x: number; y: number; r: number; css: string } | null = null;
   viewer = 0;
@@ -245,6 +256,10 @@ export class WorldView {
   /** Pictogrammes : panne de courant, panne de carburant. */
   private bolts!: InstancedMesh;
   private drops!: InstancedMesh;
+  /** Bâtiment saboté, espion caché, espion démasqué. */
+  private flames!: InstancedMesh;
+  private hats!: InstancedMesh;
+  private eyes!: InstancedMesh;
   private hoses!: InstancedMesh;
   private rally!: Line;
   private range!: Mesh;
@@ -267,7 +282,7 @@ export class WorldView {
   /** Altitude des avions disparus dans le dernier état reçu. */
   private lost = new Map<number, { alt: number; jammed: boolean }>();
   private lastFrame = 0;
-  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, hoses: 0 };
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, hoses: 0 };
   private tileList: { x: number; y: number; ok: boolean }[] = [];
   private tmp = new Vector3();
   private m4 = new Matrix4();
@@ -304,6 +319,7 @@ export class WorldView {
     this.viewer = viewer;
     this.units.clear();
     this.buildings.clear();
+    this.hideouts.clear();
     this.selected.clear();
     this.corpses = [];
     this.pings = [];
@@ -362,6 +378,9 @@ export class WorldView {
     this.bars = overlay(new PlaneGeometry(1, 1), 1600, 1, false, 9);
     this.bolts = overlay(badge(BOLT, '#f6cf4a'), 48, 1, false, 10);
     this.drops = overlay(badge(DROP, '#f0a03c'), 160, 1, false, 10);
+    this.flames = overlay(badge(FLAME, '#ff7a3c'), 48, 1, false, 10);
+    this.hats = overlay(badge(HAT, '#f3ead2'), 16, 1, false, 10);
+    this.eyes = overlay(badge(EYE, '#ff8d7a', disc(0.2)), 48, 1, false, 10);
     this.hoses = overlay(new BoxGeometry(1, 0.05, 0.05), 96, 1, true, 3);
     const ring = new RingGeometry(0.88, 1, 28);
     ring.rotateX(-Math.PI / 2);
@@ -396,7 +415,7 @@ export class WorldView {
   remember(list: Remembered[]): void {
     for (const [id, kind, owner, tx, ty, hp, built] of list) {
       if (!BUILDINGS[kind]) continue;
-      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
+      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
     }
     this.trenchDirty = true;
   }
@@ -477,7 +496,7 @@ export class WorldView {
           kind: BUILDING_KINDS[d[o + B.kind]],
           owner: d[o + B.owner],
           tx: d[o + B.tx], ty: d[o + B.ty],
-          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
+          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
         };
         this.buildings.set(id, v);
         this.trenchDirty = true;
@@ -489,9 +508,12 @@ export class WorldView {
       v.ax = d[o + B.ax];
       v.ay = d[o + B.ay];
       v.on = d[o + B.on] > 0;
+      v.sab = d[o + B.sab];
       v.live = true;
       v.seen = this.snapNo;
     }
+    this.hideouts.clear();
+    for (const i of s.intel) this.hideouts.set(i.building, { spy: i.spy, ready: i.prep === 0 });
     // Un état encore en route peut dater d'avant le passage en spectateur.
     if (s.vis && this.viewer >= 0) {
       this.vis = s.vis;
@@ -718,7 +740,7 @@ export class WorldView {
     let bestD = Infinity;
     const s = this.scale;
     for (const u of this.units.values()) {
-      if (!accept(u)) continue;
+      if (u.flags & F_INSIDE || !accept(u)) continue;
       const p = this.toScreen(u.rx, u.ry, 0.45 + u.alt);
       const r = Math.max(14, (UNITS[u.kind].radius + 0.3) * s);
       const d = Math.hypot(p.x - px, p.y - py);
@@ -733,7 +755,7 @@ export class WorldView {
   unitsIn(x0: number, y0: number, x1: number, y1: number, accept: (u: UnitView) => boolean): UnitView[] {
     const out: UnitView[] = [];
     for (const u of this.units.values()) {
-      if (!accept(u)) continue;
+      if (u.flags & F_INSIDE || !accept(u)) continue;
       const p = this.toScreen(u.rx, u.ry, 0.4 + u.alt);
       if (p.x >= x0 && p.x <= x1 && p.y >= y0 && p.y <= y1) out.push(u);
     }
@@ -815,6 +837,7 @@ export class WorldView {
     this.finish(this.zones, this.dirty.zones);
     this.finish(this.bolts, this.dirty.bolts);
     this.finish(this.drops, this.dirty.drops);
+    for (const k of ['flames', 'hats', 'eyes'] as const) this.finish(this[k], this.dirty[k]);
     this.finish(this.hoses, this.dirty.hoses);
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn = this.renderer.info.render.triangles;
@@ -856,6 +879,8 @@ export class WorldView {
       const ty = u.py + (u.y - u.py) * alpha;
       u.rx = tx;
       u.ry = ty;
+      // Caché dans un bâtiment : c'est lui qui porte la marque.
+      if (u.flags & F_INSIDE) continue;
       const moving = (u.flags & F_MOVING) !== 0;
       const def = UNITS[u.kind];
       u.yx += (u.dx - u.yx) * turn;
@@ -904,6 +929,8 @@ export class WorldView {
         this.bar(tx, y + HEAD_HEIGHT[u.kind], ty, 0.55 + def.radius * 0.7, u.hp, u.owner);
       }
       if (def.tanker && u.flags & F_WORKING) this.drawHoses(u, y);
+      // Notre espion est vu, ou un espion ennemi vient d'être démasqué.
+      if (def.spy && (u.flags & F_UNMASKED || (this.viewer >= 0 && this.relations?.[u.owner] === 'enemy')) && now % 700 < 520) this.icon('eyes', tx, y + HEAD_HEIGHT.spy + 0.5, ty, 0.26, '#ffffff');
       if (u.owner === this.viewer && (def.engine || def.tanker)) {
         const level = def.tanker ? u.ammo : u.fuel;
         if (chosen) this.fuelBar(u, y, level);
@@ -1015,7 +1042,7 @@ export class WorldView {
   }
 
   /** Pictogramme tourné vers la caméra. */
-  private icon(kind: 'bolts' | 'drops', x: number, y: number, z: number, size: number, css: string): void {
+  private icon(kind: 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes', x: number, y: number, z: number, size: number, css: string): void {
     const mesh = this[kind];
     const n = this.dirty[kind];
     if (n >= mesh.instanceMatrix.count) return;
@@ -1032,7 +1059,8 @@ export class WorldView {
     this.scaffold.begin();
     for (const b of this.buildings.values()) {
       const def = BUILDINGS[b.kind];
-      const chosen = this.selected.has(b.id);
+      const hideout = this.hideouts.get(b.id);
+      const chosen = this.selected.has(b.id) || (hideout !== undefined && this.selected.has(hideout.spy));
       const cx = b.tx + def.w / 2;
       const cy = b.ty + def.h / 2;
       if (isLine(b.kind)) {
@@ -1052,23 +1080,33 @@ export class WorldView {
         while (diff < -Math.PI) diff += Math.PI * 2;
         b.turret += diff * Math.min(1, dt * 7);
       }
-      // Sans courant : bâtiment assombri, antenne immobile.
-      if (!b.on) b.spin -= dt * DISH_SPEED;
+      // Sans courant ou saboté : bâtiment assombri, antenne immobile.
+      const works = b.on && b.sab <= 0;
+      if (!works) b.spin -= dt * DISH_SPEED;
       this.buildingModels[b.kind].push(
         cx, y + 0.02, cy, 1, 0, 1, 1, 1, t.r, t.g, t.b,
-        site ? -1 : b.on ? 1 : 0.62, site ? 0.06 + b.built * roof : 0, site ? 0 : b.spin, b.turret, 0,
+        site ? -1 : works ? 1 : 0.62, site ? 0.06 + b.built * roof : 0, site ? 0 : b.spin, b.turret, 0,
       );
-      if (!b.on && b.live) this.icon('bolts', cx, y + roof + 0.95, cy, 0.42, '#ffffff');
+      if (b.live && b.sab > 0) {
+        this.icon('flames', cx, y + roof + 0.95, cy, 0.42, '#ffffff');
+        if (Math.random() < dt * 10) {
+          const sx = cx + (Math.random() - 0.5) * def.w * 0.6;
+          const sz = cy + (Math.random() - 0.5) * def.h * 0.6;
+          this.effects.smoke(sx, y + roof * 0.7, sz, true, 1);
+          if (Math.random() < 0.5) this.effects.fire(sx, y + roof * 0.55, sz);
+        }
+      } else if (!b.on && b.live) this.icon('bolts', cx, y + roof + 0.95, cy, 0.42, '#ffffff');
+      if (hideout) this.icon('hats', cx, y + roof + (works ? 0.95 : 1.9), cy, 0.44, hideout.ready ? '#ffffff' : '#8d8778');
       if (site) this.scaffold.push(cx, y, cy, 1, 0, def.w * 0.96, roof * Math.min(1, 0.3 + b.built), def.h * 0.96, 1, 1, 1, 1);
       if (b.live && !site) {
-        const smoking = b.train > 0 || b.kind === 'hq' || ((b.kind === 'powerplant' || b.kind === 'refinery') && b.on);
+        const smoking = b.train > 0 || b.kind === 'hq' || ((b.kind === 'powerplant' || b.kind === 'refinery') && works);
         const chimneys = SMOKE[b.kind];
         if (chimneys && smoking && Math.random() < dt * 3) {
           const [sx, sy, sz] = chimneys[Math.floor(Math.random() * chimneys.length)];
           this.effects.smoke(cx + sx, y + sy, cy + sz, b.kind === 'arsenal' || b.kind === 'refinery', b.kind === 'powerplant' ? 1.1 : 0.7);
         }
         // Torchère de la raffinerie
-        if (b.kind === 'refinery' && b.on && Math.random() < dt * 16) this.effects.flare(cx + 1.62, y + 2.55, cy - 1.08);
+        if (b.kind === 'refinery' && works && Math.random() < dt * 16) this.effects.flare(cx + 1.62, y + 2.55, cy - 1.08);
         if (b.hp < 0.65 && Math.random() < dt * (b.hp < 0.35 ? 14 : 6)) {
           const sx = cx + (Math.random() - 0.5) * def.w * 0.7;
           const sz = cy + (Math.random() - 0.5) * def.h * 0.7;
