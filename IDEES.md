@@ -6,10 +6,9 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 
 | Étape | Contenu | Travail | Pourquoi à ce moment |
 | --- | --- | --- | --- |
-| 1 | Missile intercontinental | gros | Peut décider une partie à lui seul : à faire quand le reste est équilibré |
-| 2 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
+| 1 | Multijoueur en ligne | gros | Le moteur y est préparé, mais chaque règle ajoutée après devra y être vérifiée |
 
-Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce et la diplomatie négociée, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée et le missile intercontinental, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -38,14 +37,11 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 
 ### Missile intercontinental
 
-À partir de la Guerre froide. Il doit faire peur plus souvent qu'il ne sert.
+**Déjà dans le jeu**, en option au menu : silo annoncé à tous, compte à rebours de 40 secondes, riposte, retombées, batterie antimissile, accords rompus par celui qui tire le premier. Ce qui peut s'y ajouter :
 
-- **Silo lourd** : très cher, long à bâtir, un seul par camp, alimenté en courant. Son chantier est annoncé à tout le monde.
-- **Tir** : alerte générale et compte à rebours de 40 secondes. La zone visée est rasée, puis reste dangereuse un temps.
-- **Riposte** : un adversaire qui a son silo peut tirer pendant le compte à rebours. C'est la dissuasion.
-- **Défense** : batterie antimissile, chère, qui intercepte une partie des tirs. L'infanterie enterrée survit mieux.
-- **Diplomatie** : tirer en premier rompt tous les accords, et les IA s'en souviennent.
-- **Case dans le menu**, désactivée au départ : beaucoup de joueurs préfèrent sans.
+- **Traité** : une clause de plus à négocier, chacun renonce à son silo tant que l'accord tient.
+- **Sous-marin** : un silo que personne ne voit, le jour où il y aura une marine.
+- **Têtes leurres** : un missile plus cher, que la batterie antimissile manque une fois sur deux.
 
 ## Par rapport à Age of Empires et à Empire Earth
 

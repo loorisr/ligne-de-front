@@ -2,6 +2,7 @@ import type { BufferGeometry } from 'three';
 import type { BuildingKind, UnitKind } from '../sim/data';
 import { ModelBuilder, PART } from './builder';
 import { commerceBuildings, commerceUnits } from './commerce';
+import { strategicBuildings } from './strategic';
 import { decoyBuildings, decoyUnits } from './decoys';
 import { energyBuildings, energyUnits } from './energy';
 import { coldBuildings, coldUnits } from './models34';
@@ -830,6 +831,7 @@ const buildingBuilders: Record<SolidKind, (b: ModelBuilder) => void> = {
   ...energyBuildings,
   ...decoyBuildings,
   ...commerceBuildings,
+  ...strategicBuildings,
   hq(b) {
     b.box(3.7, 0.7, 3.7, 0, -0.62, 0, '#8d8063');
     // Mairie réquisitionnée : corps central, deux ailes, beffroi.

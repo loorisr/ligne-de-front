@@ -144,6 +144,58 @@ export class Minimap {
       const [x, y] = this.toMini(p.x, p.y);
       g.fillRect(x - dot, y - dot, dot * 2, dot * 2);
     }
+    // Silos de tous les camps, retombées, puis missiles en vol et leurs cibles.
+    const { strikes, fallout } = view.doom;
+    const circle = (x: number, y: number, r: number): void => {
+      g.beginPath();
+      g.arc(x, y, r, 0, Math.PI * 2);
+    };
+    // Un rayon d'une case sur le terrain donne √2 k à l'écran, dans toutes les directions.
+    const scale = k * Math.SQRT2;
+    for (const f of fallout) {
+      const [x, y] = this.toMini(f.x, f.y);
+      g.fillStyle = '#c9d23a';
+      g.globalAlpha = 0.45;
+      circle(x, y, f.r * scale);
+      g.fill();
+      g.globalAlpha = 1;
+    }
+    const mark = Math.max(5 * ratio, k * 3);
+    for (const s of view.silos) {
+      const [x, y] = this.toMini(s.x, s.y);
+      g.fillStyle = '#17130f';
+      circle(x, y, mark * 1.25);
+      g.fill();
+      g.fillStyle = s.built < 1 ? '#a89a78' : s.wait === 0 && now % 900 < 450 ? '#ff5a40' : '#f2c53a';
+      for (let i = 0; i < 3; i++) {
+        const a = Math.PI * (0.5 + (i * 2) / 3) + Math.PI;
+        g.beginPath();
+        g.moveTo(x, y);
+        g.arc(x, y, mark, a - Math.PI / 6, a + Math.PI / 6);
+        g.fill();
+      }
+    }
+    for (const s of strikes) {
+      const [x, y] = this.toMini(s.x, s.y);
+      const [ox, oy] = this.toMini(s.sx, s.sy);
+      const part = 1 - s.left / s.total;
+      g.strokeStyle = '#e5301c';
+      g.fillStyle = '#e5301c';
+      g.lineWidth = 1.6 * ratio;
+      g.setLineDash([4 * ratio, 3 * ratio]);
+      g.beginPath();
+      g.moveTo(ox, oy);
+      g.lineTo(x, y);
+      g.stroke();
+      g.setLineDash([]);
+      g.globalAlpha = 0.25 + 0.2 * Math.sin(now / 130);
+      circle(x, y, s.r * scale);
+      g.fill();
+      g.globalAlpha = 1;
+      g.stroke();
+      circle(ox + (x - ox) * part, oy + (y - oy) * part, 2.6 * ratio);
+      g.fill();
+    }
     // Zone vue par la caméra.
     const cw = view.canvas.clientWidth;
     const ch = view.canvas.clientHeight;

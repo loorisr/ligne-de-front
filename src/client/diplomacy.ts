@@ -2,7 +2,7 @@ import { temperOf, type Temper } from '../ai/diplomat';
 import { TEAM_COLORS } from '../render/palette';
 import { AGES, TPS } from '../sim/data';
 import { NOTICE_TICKS, RENEW_TICKS, TRUCE_TICKS } from '../sim/diplomacy';
-import type { DiploState } from '../sim/snapshot';
+import type { DiploState, SiloView } from '../sim/snapshot';
 import type { Command, DiploAct, GameConfig, Mood, OfferKind, SayLine, SignalKind, SimEvent, Terms } from '../sim/types';
 import { esc, morph } from './hud';
 
@@ -23,6 +23,7 @@ const LINES: Record<SayLine, string> = {
   unfair: 'Ce marché nous coûterait trop cher.',
   joining: 'Nous entrons en guerre à vos côtés.',
   sworn: 'Nous avons donné notre parole à ce camp.',
+  horror: 'Vous avez tiré les premiers. Personne ne vous le pardonnera.',
 };
 
 /** Ce qu'une IA pense du joueur, du pire au meilleur. */
@@ -71,6 +72,8 @@ export class DiploPanel {
   private draft = { steel: 0, oil: 0 };
   /** Cours du pétrole, pour situer un prix. */
   private price = 0;
+  /** Silos intercontinentaux, connus de tous. */
+  private silos: SiloView[] = [];
 
   constructor() {
     for (const id of ['diplo', 'dispatch']) {
@@ -166,8 +169,9 @@ export class DiploPanel {
     return `${verb} ${this.terms(kind, t)}`;
   }
 
-  update(state: DiploState | null, tick: number, price = 0): void {
+  update(state: DiploState | null, tick: number, price = 0, silos: SiloView[] = []): void {
     this.tick = tick;
+    this.silos = silos;
     this.price = price;
     if (state) {
       this.state = state;
@@ -335,6 +339,8 @@ export class DiploPanel {
     if (setup.ai && this.config.diplomacy) facts.push(TEMPERS[temperOf(this.config.seed, p)]);
     if (!gone && setup.ai && this.config.diplomacy && me >= 0) facts.push(MOODS[s.moods[p]]);
     if (!gone && (this.config.ages?.[1] ?? 1) > 1) facts.push(AGES[s.ages[p] - 1].years);
+    const silo = this.silos.find((x) => x.owner === p);
+    if (silo) facts.push(silo.built < 1 ? 'bâtit un silo intercontinental' : silo.wait > 0 ? `missile intercontinental dans ${clock(silo.wait)}` : 'missile intercontinental armé');
     const others = (r: string): string[] => this.config.players.flatMap((_, q) => (q !== p && q !== me && !s.defeated[q] && s.relations[p][q] === r ? [this.name(q)] : []));
     if (!gone) {
       const allies = others('ally');

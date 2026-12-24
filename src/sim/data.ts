@@ -91,11 +91,11 @@ export interface Flight {
 
 /** Pouvoir d'un bâtiment, déclenché sur un point de la carte. */
 export interface Power {
-  /** scan : un satellite balaie une bande ; strike : un missile de croisière part ; cyber : le courant ennemi est coupé dans la zone. */
-  kind: 'scan' | 'strike' | 'cyber';
+  /** scan : un satellite balaie une bande ; strike : un missile de croisière part ; cyber : le courant ennemi est coupé dans la zone ; icbm : un missile intercontinental part. */
+  kind: 'scan' | 'strike' | 'cyber' | 'icbm';
   cooldown: number;
   cost: Cost;
-  /** Demi-largeur de la bande photographiée, ou rayon de la cyberattaque. */
+  /** Demi-largeur de la bande photographiée, ou rayon de la cyberattaque ou de l'explosion. */
   radius: number;
 }
 
@@ -180,7 +180,9 @@ export type BuildingKind =
   | 'refinery'
   | 'powerplant'
   | 'dummysam'
-  | 'market';
+  | 'market'
+  | 'icbm'
+  | 'abm';
 
 export interface UnitDef {
   kind: UnitKind;
@@ -267,6 +269,10 @@ export interface BuildingDef {
   station?: boolean;
   /** Leurre : l'ennemi le prend pour ce bâtiment. */
   mask?: BuildingKind;
+  /** N'existe que dans les parties avec missiles intercontinentaux. */
+  doom?: boolean;
+  /** Arrête les missiles intercontinentaux qui visent un point à cette distance. */
+  shield?: number;
 }
 
 const perSec = (casesParSeconde: number): number => casesParSeconde / TPS;
@@ -1777,6 +1783,47 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     weapon: null,
     line: false,
   },
+  icbm: {
+    kind: 'icbm',
+    draw: 4,
+    doom: true,
+    name: 'Silo intercontinental',
+    desc: "Un seul par camp, et tout le monde sait où il est. Son missile rase une zone entière après 40 secondes d'alerte générale. Tirer sans avoir été visé rompt tous tes accords.",
+    age: 3,
+    hp: 1500,
+    w: 3,
+    h: 3,
+    sight: 6,
+    cost: { steel: 700, oil: 300, men: 0 },
+    buildTime: sec(80),
+    passable: false,
+    trains: [],
+    requires: 'powerplant',
+    weapon: null,
+    line: false,
+    // Le missile est compris dans le silo : quand il est armé, il peut partir.
+    power: { kind: 'icbm', cooldown: sec(180), cost: { steel: 0, oil: 0, men: 0 }, radius: 9 },
+  },
+  abm: {
+    kind: 'abm',
+    draw: 3,
+    doom: true,
+    name: 'Batterie antimissile',
+    desc: "Arrête un missile intercontinental qui vise un point à moins de 13 cases, puis recharge pendant deux minutes et demie. Deux par camp. Sans courant ou sabotée, elle laisse tout passer.",
+    age: 3,
+    hp: 700,
+    w: 2,
+    h: 2,
+    sight: 8,
+    cost: { steel: 260, oil: 90, men: 0 },
+    buildTime: sec(40),
+    passable: false,
+    trains: [],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
+    shield: 13,
+  },
   dummysam: {
     kind: 'dummysam',
     name: 'Fausse batterie',
@@ -2010,6 +2057,27 @@ export const SMART_DRIFT = 0.8;
 /** Durée d'une cyberattaque, et part subie quand la victime a son propre datacenter. */
 export const HACK_TICKS = sec(20);
 export const HACK_SHIELD = 0.5;
+
+// ------------------------------------------------------------------ missile intercontinental
+
+/** Du départ à l'impact : le temps d'évacuer, ou de riposter. */
+export const ICBM_FLIGHT = sec(40);
+/** Dégâts au centre, sur une unité puis sur un bâtiment, et part qui en reste au bord de la zone. */
+export const ICBM_UNIT = 450;
+export const ICBM_BUILDING = 2100;
+export const ICBM_EDGE = 0.4;
+/** Part subie par l'infanterie enterrée, et par la tranchée elle-même. */
+export const ICBM_TRENCH = 0.22;
+/** L'explosion reste visible de tous pendant ce temps. */
+export const ICBM_GLOW = sec(8);
+/** Retombées : durée, puis dégâts par seconde. */
+export const FALLOUT_TICKS = sec(60);
+export const FALLOUT_HURT: Partial<Record<Armor, number>> = { infantry: 2.5, cavalry: 2.5, gun: 2, light: 1.5, vehicle: 1 };
+/** Batteries antimissiles au plus par camp, comme dans le traité ABM de 1972. */
+export const ABM_MAX = 2;
+export const ABM_RELOAD = sec(150);
+/** Tics entre le départ de l'antimissile et la rencontre. */
+export const ABM_LEAD = sec(3);
 
 /** Passage à l'âge indiqué, étudié au quartier général. */
 export interface AgeUp {

@@ -155,11 +155,16 @@ export function hitUnit(w: World, u: Unit, damage: number, type: DamageType, by:
   // De la toile et du bois : tout la perce.
   let d = u.def.mask ? damage : damage * DAMAGE_TABLE[type][u.def.armor] * armorFactor(w.players[u.owner], u.def.armor);
   if (inTrench(w, u)) d *= TRENCH_COVER[type];
+  wound(w, u, d, by, false);
+}
+
+/** Retire ces points de vie et en tire les conséquences. `quiet` : sans alerte d'attaque. */
+export function wound(w: World, u: Unit, d: number, by: PlayerId, quiet: boolean): void {
   u.hp -= d;
   // Un drone kamikaze est fait pour être perdu : ni alerte, ni victoire au compteur.
   if (u.def.flight?.oneWay) return;
   w.players[u.owner].hurt[by] += d;
-  w.noteAttack(u.owner, u.x, u.y, false);
+  if (!quiet) w.noteAttack(u.owner, u.x, u.y, false);
   if (u.hp > 0 || by === u.owner) return;
   if (u.def.mask) burst(w, u, by);
   else w.players[by].stats.kills++;

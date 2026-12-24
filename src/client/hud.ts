@@ -20,7 +20,7 @@ import {
   type TechId,
   type UnitKind,
 } from '../sim/data';
-import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding } from '../sim/snapshot';
+import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type SiloView } from '../sim/snapshot';
 import { armorFactor, damageFactor, extraSight, type TechLevels } from '../sim/tech';
 import type { Loot } from '../sim/types';
 import type { BuildingView, UnitView } from '../render/view';
@@ -60,6 +60,8 @@ export interface Selection {
   intel: Intel | null;
   /** Satellite de la station choisie. */
   orbit: OrbitView | null;
+  /** État du silo intercontinental choisi : il est public. */
+  silo: SiloView | null;
   /** Passagers de nos transports. */
   cargo: Map<number, Cargo['crew']>;
 }
@@ -80,6 +82,7 @@ export const ICONS = {
   nav: '<svg viewBox="0 0 24 24"><path d="M9 2h6v5H9z" fill="#c79a3a"/><path d="M1 3h7v3H1zM16 3h7v3h-7z" fill="#3f6f9e"/><circle cx="12" cy="16" r="6" fill="#efe3c4" stroke="#1b2128" stroke-width="1.800"/><path d="M12 8.500v4M12 19.500v4M4.500 16h4M15.500 16h4" stroke="#b22d25" stroke-width="2.200"/><circle cx="12" cy="16" r="1.600" fill="#b22d25"/></svg>',
   comms: '<svg viewBox="0 0 24 24"><path d="M9 2h6v5H9z" fill="#c79a3a"/><path d="M1 3h7v3H1zM16 3h7v3h-7z" fill="#3f6f9e"/><path d="M9 11.500c1.800-1.500 4.200-1.500 6 0M6.500 14.500c3.200-3 7.800-3 11 0M4 17.500c4.600-4.400 11.400-4.400 16 0" stroke="#1b2128" stroke-width="2" fill="none"/><circle cx="12" cy="20.500" r="2.400" fill="#b22d25"/></svg>',
   asat: '<svg viewBox="0 0 24 24"><path d="M14 3h5v5h-5z" fill="#c79a3a" transform="rotate(18 16 5)"/><path d="M7 2.500l6 1.500-.8 3-6-1.500zM20 6.500l4 1-.8 3-4-1z" fill="#3f6f9e"/><path d="M4 21l8-9 2.500-1-.7 2.700L6 22z" fill="#3f5563"/><path d="M1.500 23.500l3-4 2 2z" fill="#e08a2c"/><path d="M16.500 9.500l.6 3 2.400-1.600-.4 3 3 .2-2.600 1.700 1.800 2.400-3-.4-.6 3-1.600-2.600-2.400 1.800.4-3-3-.2 2.600-1.700" fill="#b22d25"/></svg>',
+  icbm: '<svg viewBox="0 0 24 24"><path d="M12 0c2.500 2 3.500 4.500 3.500 8v8h-7V8c0-3.500 1-6 3.500-8z" fill="#efe3c4" stroke="#1b2128" stroke-width="1.500"/><path d="M12 0c1.500 1.300 2.500 2.800 3 4.500H9C9.500 2.800 10.500 1.300 12 0z" fill="#b22d25"/><path d="M8.500 11L5 15v4l3.500-2zM15.500 11l3.500 4v4l-3.500-2z" fill="#3f5563"/><path d="M8.500 10h7v2.500h-7z" fill="#3f5563"/><path d="M9.500 17h5l-1 4-1.500 3-1.500-3z" fill="#e08a2c"/></svg>',
   cyber: '<svg viewBox="0 0 24 24"><path d="M2 3h20v13H2z" fill="#3f5563"/><path d="M4 5h16v9H4z" fill="#1b2730"/><path d="M8 20h8v2H8zM10.500 16h3v4h-3z" fill="#3f5563"/><path d="M13.500 5.500l-5 5h3l-1.500 4 5.500-5.500h-3l2-3.500z" fill="#7fe0ff"/></svg>',
   back: '<svg viewBox="0 0 24 24"><path d="M10 5l-7 7 7 7v-4.5h10v-5H10z" fill="#5f7a8e"/></svg>',
   fiber: '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="6" fill="#5f7a8e"/><circle cx="8" cy="12" r="2.2" fill="#efe3c4"/><path d="M8 6h6c6 0 1 9 8 9" stroke="#b22d25" stroke-width="2" fill="none"/></svg>',
@@ -159,6 +162,7 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: "Forme des pilotes de drones à la caserne. Un drone de reconnaissance leur montre l'ennemi de loin.", done: (h) => h.pilots >= 2, skip: (h) => h.last < 5 },
   { text: 'Protège-toi des drones ennemis avec un brouilleur mobile ou une station de brouillage.', done: (h) => h.jammer, skip: (h) => h.last < 5 },
   { text: "Bâtis un datacenter : recherches et drones avancent plus vite, et une cyberattaque éteint la défense ennemie au moment de l'assaut.", done: (h) => h.datacenter, skip: (h) => h.last < 5 },
+  { text: "Bâtis une batterie antimissile près de ton quartier général : elle arrête un missile intercontinental qui vise à moins de 13 cases.", done: (h) => h.abm, skip: (h) => !h.doom || h.last < 3 },
   { text: 'Détruis le QG, les casernes et les arsenaux ennemis.', done: () => false },
 ];
 
@@ -179,6 +183,9 @@ export interface Progress {
   heliport: boolean;
   satellite: boolean;
   datacenter: boolean;
+  /** Missiles intercontinentaux autorisés, et batterie antimissile bâtie. */
+  doom: boolean;
+  abm: boolean;
   pilots: number;
   jammer: boolean;
   trucks: number;
@@ -499,6 +506,14 @@ export class Hud {
     return `<p class="study">${esc(o.down > 0 ? (mine ? `${name} dans ${Math.ceil(o.down / TPS)} s` : `${name}, pas encore en orbite`) : `${name} en orbite`)}</p>`;
   }
 
+  /** Silo intercontinental, à qui qu'il soit, ou notre batterie antimissile : prêt, ou dans combien de temps. */
+  private rocketLine({ silo, own, building: b, mine }: Selection): string {
+    const line = (ready: string, wait: number): string => `<p class="study">${wait > 0 ? `Prêt dans ${Math.ceil(wait / TPS)} s` : ready}</p>`;
+    // Notre silo a déjà sa ligne « État ».
+    if (silo && !mine && silo.built >= 1) return line('Missile armé', silo.wait);
+    return b && mine && own && b.built >= 1 && BUILDINGS[b.kind].shield ? line('Prête à intercepter', own.charge) : '';
+  }
+
   private meter(frac: number): string {
     return `<span><i style="width:${Math.round(frac * 100)}%"></i></span>`;
   }
@@ -530,7 +545,7 @@ export class Hud {
     const dark = !site && !b.on;
     const broken = b.sab > 0 ? `Saboté, à l'arrêt ${Math.ceil((b.sab * SABOTAGE_TICKS) / TPS)} s` : '';
     const cut = b.hack > 0 ? `Piraté, sans courant ${Math.ceil((b.hack * HACK_TICKS) / TPS)} s` : '';
-    const sky = sel.orbit && b.built >= 1 && !broken && !cut ? this.orbitLine(sel.orbit, sel.mine) : '';
+    const sky = sel.orbit && b.built >= 1 && !broken && !cut ? this.orbitLine(sel.orbit, sel.mine) : this.rocketLine(sel);
     const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : cut ? ', piraté' : dark ? ', sans courant' : '') : broken ? broken : cut ? cut : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : b.found ? "L'ennemi a reconnu ce leurre" : '';
     const q = sel.own?.queue ?? [];
     const aging = sel.own?.research ?? 0;
@@ -551,7 +566,7 @@ export class Hud {
     return (
       `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${sky}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${b.kind === 'market' && sel.mine && !site ? `<span>Camions <b>${this.trade.trucks}/${TRADER_MAX}</b></span><span>Cours <b>100 pétrole = ${Math.round(this.trade.price * 100)} acier</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
+      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.shield ? `<span>Protège à <b>${d.shield} cases</b></span>` : ''}${b.kind === 'market' && sel.mine && !site ? `<span>Camions <b>${this.trade.trucks}/${TRADER_MAX}</b></span><span>Cours <b>100 pétrole = ${Math.round(this.trade.price * 100)} acier</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
     );
   }
 

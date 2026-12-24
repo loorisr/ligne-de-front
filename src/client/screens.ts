@@ -1,5 +1,5 @@
 import { TEAM_COLORS } from '../render/palette';
-import { AGES, AGE_PATH, MAX_AGE, TPS, type AgeId } from '../sim/data';
+import { ABM_RELOAD, AGES, AGE_PATH, BUILDINGS, ICBM_FLIGHT, MAX_AGE, TPS, type AgeId } from '../sim/data';
 import { MAP_SIZES } from '../sim/map';
 import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
@@ -75,6 +75,8 @@ interface Prefs {
   to: AgeId;
   /** Mode test : ressources illimitées et construction instantanée pour le joueur. */
   sandbox: boolean;
+  /** Missiles intercontinentaux autorisés. */
+  icbm: boolean;
 }
 
 const KEY = 'ligne-de-front';
@@ -91,9 +93,10 @@ function loadPrefs(): Prefs {
       from,
       to: AGE_PATH.includes(p.to!) && p.to! >= from ? p.to! : MAX_AGE,
       sandbox: p.sandbox === true,
+      icbm: p.icbm === true,
     };
   } catch {
-    return { camps: 2, pact: 'free', level: 'easy', color: 0, from: 1, to: MAX_AGE, sandbox: false };
+    return { camps: 2, pact: 'free', level: 'easy', color: 0, from: 1, to: MAX_AGE, sandbox: false, icbm: false };
   }
 }
 
@@ -309,6 +312,7 @@ export class Screens {
         <div class="field"><label class="t" for="seed">Numéro de carte</label>
           <div class="seg"><input id="seed" inputmode="numeric" maxlength="6" value="${this.seed}" autocomplete="off"><button type="button" id="dice">Autre carte</button></div>
         </div>
+        <label class="check" id="icbm-field"><input type="checkbox" id="icbm"${this.prefs.icbm ? ' checked' : ''}><span><b>Missiles intercontinentaux</b><small>Un silo par camp, annoncé à tous. Dès la Guerre froide.</small></span></label>
         <label class="check"><input type="checkbox" id="sandbox"${this.prefs.sandbox ? ' checked' : ''}><span><b>Mode test</b><small>Ressources illimitées et construction immédiate, pour toi seul.</small></span></label>
         <button type="button" class="go" id="play">Commencer</button>
         <div class="pair">
@@ -340,6 +344,8 @@ export class Screens {
     pick('to', (v) => span(Math.min(age(v), this.prefs.from) as AgeId, age(v)));
     const test = document.getElementById('sandbox') as HTMLInputElement;
     test.addEventListener('change', () => (this.prefs.sandbox = test.checked));
+    const doom = document.getElementById('icbm') as HTMLInputElement;
+    doom.addEventListener('change', () => (this.prefs.icbm = doom.checked));
     pick('levels', (v) => (this.prefs.level = v as Difficulty));
     pick('colors', (v) => (this.prefs.color = Number(v)));
     pick('camps', (v) => (this.prefs.camps = Number(v)));
@@ -393,7 +399,7 @@ export class Screens {
         team: pact === 'teams' ? Math.floor(i / 2) : undefined,
       };
     });
-    return { seed: this.seed, size: MAP_SIZES[camps], ages: [this.prefs.from, this.prefs.to], players, diplomacy: pact === 'free', sandbox: human && this.prefs.sandbox };
+    return { seed: this.seed, size: MAP_SIZES[camps], ages: [this.prefs.from, this.prefs.to], players, diplomacy: pact === 'free', sandbox: human && this.prefs.sandbox, icbm: this.prefs.icbm && this.prefs.to >= 3 };
   }
 
   private syncMenu(): void {
@@ -402,6 +408,7 @@ export class Screens {
       for (const b of document.querySelectorAll<HTMLElement>(`#${id} button`)) b.setAttribute('aria-pressed', String(b.dataset.v === String(v)));
     }
     document.getElementById('pact-field')!.hidden = camps < 3;
+    document.getElementById('icbm-field')!.hidden = to < 3;
     document.getElementById('pact-hint')!.textContent = PACTS.find((p) => p.id === pact)!.hint(camps);
     document.getElementById('era-hint')!.textContent = eraHint(from, to);
     document.getElementById('level-hint')!.textContent = LEVELS.find((l) => l.id === this.prefs.level)!.hint;
@@ -512,6 +519,8 @@ export class Screens {
       ['Bâtiment saboté', "Flamme orange : tout y est à l'arrêt. Un sapeur le remet en marche plus vite."],
       ['Satellites', "Une station en met un en orbite : observation, navigation ou communications. Celui d'observation photographie une bande entière de la carte. Une bande rouge annonce un passage ennemi : bouge tes troupes, ou abats le satellite depuis la rampe de missiles."],
       ['Missiles, cyberattaque', 'Choisis la rampe ou le datacenter, puis le point visé, sur la carte ou la mini-carte. Une cyberattaque coupe le courant ennemi pendant 20 secondes : éclair vert.'],
+      ['Missile intercontinental', `Seulement si la case est cochée au menu. Un silo par camp : son chantier, sa place et l'instant où il est armé sont connus de tous. Vise un point exploré, puis ${TOUCH ? 'touche' : 'clique'} encore dans la zone pour tirer. L'impact vient ${ICBM_FLIGHT / TPS} secondes plus tard : tout le monde voit le cercle rouge et peut évacuer, ou riposter. La zone reste dangereuse une minute, sauf pour les robots. Tirer sans avoir été visé rompt tous tes accords.`],
+      ['Batterie antimissile', `Deux au plus. Chacune arrête un missile qui vise à moins de ${BUILDINGS.abm.shield} cases d'elle, puis recharge ${ABM_RELOAD / TPS} secondes. Il lui faut du courant.`],
       ['Mines', "Invisibles pour l'ennemi tant qu'il n'est pas tout près. Un sapeur les désamorce en marchant dessus."],
       ['Leurres', "L'arsenal fabrique de faux chars, les sapeurs de fausses batteries. L'ennemi les prend pour des vrais, jusqu'à ce qu'un de ses soldats s'approche à quatre cases. Avions, drones et satellites s'y trompent, sauf si un datacenter analyse les photographies. Un œil clignote au-dessus d'un leurre reconnu."],
       ['Drones', "Un pilote frappe à 15 cases, si quelqu'un voit la cible : envoie un drone de reconnaissance au-dessus. Équipes antidrones et antiaériens les abattent."],
@@ -533,9 +542,10 @@ export class Screens {
     clearAuto(this.game.id);
     const m = Math.floor(r.tick / TPS / 60);
     const s = String(Math.floor(r.tick / TPS) % 60).padStart(2, '0');
-    const title = r.won === null ? 'Fin des combats' : r.won ? 'Victoire' : 'Défaite';
-    const lead =
-      r.won === null
+    const title = r.nobody ? 'Match nul' : r.won === null ? 'Fin des combats' : r.won ? 'Victoire' : 'Défaite';
+    const lead = r.nobody
+      ? `Tous les camps sont tombés en même temps, après ${m} min ${s}. Personne ne l'emporte.`
+      : r.won === null
         ? `${r.winner} ${r.winner.includes(' et ') ? "l'emportent" : "l'emporte"} en ${m} min ${s}.`
         : r.won
           ? r.winner

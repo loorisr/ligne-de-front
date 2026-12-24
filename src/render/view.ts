@@ -46,9 +46,11 @@ import {
   VISIBLE,
   type PassView,
   type Snapshot,
+  type SiloView,
 } from '../sim/snapshot';
 import type { Relation, GameConfig } from '../sim/types';
 import { Bands, orbiterGeometry, type Band } from './bands';
+import { Strategic } from './strategic';
 import { Effects } from './effects';
 import { InstancedModel } from './instanced';
 import { makeFogTexture, modelMaterial, shared } from './materials';
@@ -174,6 +176,14 @@ const DROP: [number, number][] = [[0, 0.66], [-0.2, 0.28], [-0.36, -0.02], [-0.3
 const FLAME: [number, number][] = [[0.06, 0.72], [-0.12, 0.34], [-0.3, 0.16], [-0.42, -0.14], [-0.34, -0.42], [-0.12, -0.58], [0.14, -0.58], [0.36, -0.4], [0.42, -0.1], [0.3, 0.2], [0.2, 0.06], [0.16, 0.38]];
 const HAT: [number, number][] = [[0.3, 0.4], [0.1, 0.34], [-0.1, 0.44], [-0.3, 0.36], [-0.36, -0.14], [-0.7, -0.2], [-0.62, -0.36], [0.62, -0.36], [0.7, -0.2], [0.36, -0.14]];
 const EYE: [number, number][] = [[0.7, 0], [0.36, 0.32], [0, 0.42], [-0.36, 0.32], [-0.7, 0], [-0.36, -0.32], [0, -0.42], [0.36, -0.32]];
+/** Trois pales autour d'un disque : silo intercontinental. */
+const TREFOIL: [number, number][] = [90, 210, 330].flatMap((mid) =>
+  [-30, -10, 10, 30].flatMap((d, i): [number, number][] => {
+    const a = ((mid + d) * Math.PI) / 180;
+    const at = (r: number): [number, number] => [Math.cos(a) * r, Math.sin(a) * r];
+    return i === 0 ? [at(0.01), at(0.74)] : i === 3 ? [at(0.74), at(0.01)] : [at(0.74)];
+  }),
+);
 const disc = (r: number): [number, number][] => Array.from({ length: 12 }, (_, i) => [Math.cos((i / 12) * Math.PI * 2) * r, Math.sin((i / 12) * Math.PI * 2) * r]);
 
 /** Pastille sombre avec un dessin plein au centre, à montrer face à la caméra. `core` : tache sombre par-dessus. */
@@ -205,7 +215,7 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
   truck: 1.15, dummy: 1.2, spy: 1.1, halftrack: 1.2, lifter: 1.45, trader: 1.15,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8, market: 2.1 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8, market: 2.1, icbm: 1.5, abm: 1.4 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -261,6 +271,12 @@ export class WorldView {
   passes: PassView[] = [];
   aimBand: Band | null = null;
   private bands!: Bands;
+  /** Missiles en vol et retombées. */
+  doom!: Strategic;
+  /** Silos de tous les camps, publics. */
+  silos: SiloView[] = [];
+  private armed = new Set<number>();
+  private trefoils!: InstancedMesh;
   /** Ondes de cyberattaque. */
   private waves: { x: number; y: number; r: number; t: number }[] = [];
   private orbiters!: InstancedModel;
@@ -301,7 +317,7 @@ export class WorldView {
   /** Altitude des avions disparus dans le dernier état reçu. */
   private lost = new Map<number, { alt: number; jammed: boolean }>();
   private lastFrame = 0;
-  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, seats: 0, hoses: 0 };
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, trefoils: 0, seats: 0, hoses: 0 };
   private tileList: { x: number; y: number; ok: boolean }[] = [];
   private tmp = new Vector3();
   private m4 = new Matrix4();
@@ -385,6 +401,9 @@ export class WorldView {
       },
     );
     g.add(this.effects.group);
+    this.doom = new Strategic(this.material, this.effects, (x, y) => this.terrain.heightAt(x, y), (x, y, r) => this.terrain.scorch(x, y, r));
+    g.add(this.doom.group);
+    this.armed.clear();
 
     const overlay = (geo: BufferGeometry, cap: number, opacity: number, depth: boolean, order: number): InstancedMesh => {
       const mesh = new InstancedMesh(
@@ -405,6 +424,7 @@ export class WorldView {
     this.flames = overlay(badge(FLAME, '#ff7a3c'), 48, 1, false, 10);
     this.hats = overlay(badge(HAT, '#f3ead2'), 16, 1, false, 10);
     this.eyes = overlay(badge(EYE, '#ff8d7a', disc(0.2)), 48, 1, false, 10);
+    this.trefoils = overlay(badge(TREFOIL, '#f2c53a', disc(0.17)), 8, 1, false, 10);
     this.seats = overlay(badge(disc(0.6), '#ffffff'), 480, 1, false, 10);
     this.hoses = overlay(new BoxGeometry(1, 0.05, 0.05), 96, 1, true, 3);
     const ring = new RingGeometry(0.88, 1, 28);
@@ -568,6 +588,10 @@ export class WorldView {
 
     const before = this.passes;
     this.passes = s.passes;
+    this.doom.apply(s, this.interval);
+    this.silos = s.silos;
+    this.armed.clear();
+    for (const x of s.silos) if (x.built >= 1 && x.wait === 0) this.armed.add(x.id);
     for (const e of s.events) {
       switch (e.t) {
         case 'shot': {
@@ -698,6 +722,9 @@ export class WorldView {
   /** Bords masqués par l'interface, en pixels. */
   insets = { left: 0, top: 0, bottom: 0 };
 
+  /** Ni secousses ni éclairs, à la demande du système. */
+  readonly calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+
   /** 0 = tout, puis moins de pixels, puis plus d'ombres. */
   quality = 0;
 
@@ -733,6 +760,8 @@ export class WorldView {
     const h = this.terrain.heightAt(x, y);
     this.camera.position.set(x - flat, h + Math.sin(pitch) * d, y + flat);
     this.camera.lookAt(x, h, y);
+    const s = this.calm ? 0 : this.doom.shake ** 2 * 0.5;
+    if (s > 0.001) this.camera.position.add(this.tmp.set(Math.sin(shared.uTime.value * 61) * s, Math.sin(shared.uTime.value * 73) * s, 0));
     this.camera.updateMatrixWorld();
     const reach = d * 0.62 + 5;
     const cam = this.sun.shadow.camera as OrthographicCamera;
@@ -875,6 +904,7 @@ export class WorldView {
     this.drawZones();
     this.drawPasses(Math.min(1, alpha), now);
     this.waves = this.waves.filter((v) => (v.t += dt) < 1.4);
+    this.doom.update(dt, alpha, this.teamRgb);
     this.effects.update(dt);
     this.finish(this.bars, this.dirty.bars);
     this.finish(this.rings, this.dirty.rings);
@@ -883,7 +913,7 @@ export class WorldView {
     this.finish(this.zones, this.dirty.zones);
     this.finish(this.bolts, this.dirty.bolts);
     this.finish(this.drops, this.dirty.drops);
-    for (const k of ['flames', 'hats', 'eyes', 'seats'] as const) this.finish(this[k], this.dirty[k]);
+    for (const k of ['flames', 'hats', 'eyes', 'trefoils', 'seats'] as const) this.finish(this[k], this.dirty[k]);
     this.finish(this.hoses, this.dirty.hoses);
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn = this.renderer.info.render.triangles;
@@ -1115,7 +1145,7 @@ export class WorldView {
   }
 
   /** Pictogramme tourné vers la caméra. */
-  private icon(kind: 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes' | 'seats', x: number, y: number, z: number, size: number, css: string): void {
+  private icon(kind: 'trefoils' | 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes' | 'seats', x: number, y: number, z: number, size: number, css: string): void {
     const mesh = this[kind];
     const n = this.dirty[kind];
     if (n >= mesh.instanceMatrix.count) return;
@@ -1158,7 +1188,7 @@ export class WorldView {
       if (!works) b.spin -= dt * DISH_SPEED;
       this.buildingModels[b.kind].push(
         cx, y + 0.02, cy, 1, 0, 1, 1, 1, t.r, t.g, t.b,
-        site ? -1 : works ? 1 : 0.62, site ? 0.06 + b.built * roof : 0, site ? 0 : b.spin, b.turret, 0,
+        site ? -1 : works ? 1 : 0.62, site ? 0.06 + b.built * roof : 0, site ? 0 : b.spin, b.kind === 'icbm' ? (this.armed.has(b.id) ? 1 : 0) : b.turret, 0,
       );
       if (b.found && now % 700 < 520) this.icon('eyes', cx, y + roof + 0.5, cy, 0.34, '#ffffff');
       if (b.live && b.sab > 0) {
@@ -1285,9 +1315,36 @@ export class WorldView {
       const def = BUILDINGS[b.kind];
       if (def.jam && b.built >= 1) show(b.id, b.owner, b.tx + def.w / 2, b.ty + def.h / 2, def.jam);
     }
+    this.drawDoom();
     if (this.aim) this.zone(this.aim.x, this.aim.y, this.aim.r, this.aim.css);
     for (const v of this.waves) this.zone(v.x, v.y, v.r * Math.min(1, v.t * 1.6), '#8fd8ff');
     if (placing && this.ghost?.visible) this.zone(this.ghost.position.x, this.ghost.position.z, BUILDINGS[this.ghostKind!].jam!, '#8fd8ff');
+  }
+
+  /** Zones visées par un missile intercontinental, zones encore dangereuses, et couverture des antimissiles. */
+  private drawDoom(): void {
+    const beat = 0.5 + 0.5 * Math.sin(shared.uTime.value * 7);
+    for (const s of this.doom.strikes) {
+      this.zone(s.x, s.y, s.r, beat > 0.5 ? '#ff3b26' : '#ffb0a0');
+      // Un second cercle se referme sur le point d'impact.
+      this.zone(s.x, s.y, Math.max(0.4, s.r * (s.left / s.total)), '#ff3b26');
+      this.zone(s.x, s.y, 0.5, '#ff3b26');
+    }
+    // Un silo est repéré par tous, même sous le brouillard. Armé, son signe rougit.
+    for (const s of this.silos) {
+      const seen = this.buildings.has(s.id);
+      this.icon('trefoils', s.x, this.terrain.heightAt(s.x, s.y) + (seen ? 2.7 : 1.2), s.y, 0.46, s.built < 1 ? '#a89a78' : this.armed.has(s.id) && beat > 0.5 ? '#ff7a5c' : '#ffffff');
+    }
+    for (const f of this.doom.fallout) this.zone(f.x, f.y, f.r, '#d7e04a');
+    const placing = this.ghostKind === 'abm';
+    const aiming = this.aim !== null && this.aim.r === BUILDINGS.icbm.power!.radius;
+    for (const b of this.buildings.values()) {
+      const def = BUILDINGS[b.kind];
+      if (!def.shield || (b.built < 1 && !placing)) continue;
+      const mine = b.owner === this.viewer;
+      if (this.selected.has(b.id) || this.hovered === b.id || (placing && mine) || (aiming && !mine)) this.zone(b.tx + def.w / 2, b.ty + def.h / 2, def.shield, mine ? '#8fd8ff' : '#ff6a55');
+    }
+    if (placing && this.ghost?.visible) this.zone(this.ghost.position.x, this.ghost.position.z, BUILDINGS.abm.shield!, '#8fd8ff');
   }
 
   /** Satellites en vol, et bandes qu'ils vont photographier. */
@@ -1418,7 +1475,7 @@ export class WorldView {
     if (line) {
       for (const x of [-1, 0, 1]) model.push(x, 0, 0, 1, 0, 1, 1, 1, t.r, t.g, t.b, 1);
     } else {
-      model.push(0, 0, 0, Math.cos(a), Math.sin(a), 1, 1, 1, t.r, t.g, t.b, 1, 0, 0, 0, 0);
+      model.push(0, 0, 0, Math.cos(a), Math.sin(a), 1, 1, 1, t.r, t.g, t.b, 1, 0, 0, kind === 'icbm' ? 1 : 0, 0);
     }
     model.end();
     const sun = new DirectionalLight('#fff2da', 3.4);

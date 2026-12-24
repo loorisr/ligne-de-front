@@ -244,6 +244,53 @@ export class Effects {
     if (Math.random() < 0.6) this.spawn(x, y, z, rnd(0.08), 0.05, rnd(0.08), 0.9, 0.16, 0.5, '#e6e0d2', 0.45);
   }
 
+  /** Colonne de feu et de fumée derrière un gros missile qui monte. `ground` : le jet frappe encore le sol. */
+  plume(x: number, y: number, z: number, ground: boolean): void {
+    this.spawn(x, y, z, 0, -2, 0, 0.12, 1.5, 0.7, '#ffd27a', 1, 0, true);
+    this.spawn(x + rnd(0.12), y - 0.5, z + rnd(0.12), rnd(0.3), 0.1, rnd(0.3), 2.6 + Math.random(), 0.55, 1.7, Math.random() < 0.5 ? '#efe9db' : '#d3cbbb', 0.62);
+    if (!ground) return;
+    const a = Math.random() * 6.28;
+    this.spawn(x, this.heightAt(x, z) + 0.3, z, Math.cos(a) * 3, 0.4, Math.sin(a) * 3, 1.7, 0.7, 2.3, '#d9d0bf', 0.55);
+  }
+
+  /** Ogive qui rentre dans l'atmosphère. */
+  reentry(x: number, y: number, z: number): void {
+    this.spawn(x, y, z, 0, 0, 0, 0.1, 2.1, 1.2, '#fff0c4', 1, 0, true);
+    this.spawn(x + rnd(0.1), y, z + rnd(0.1), 0, 0, 0, 0.9, 0.95, 0.15, '#ff9a48', 0.8, 0, true);
+    this.spawn(x, y, z, rnd(0.2), 0, rnd(0.2), 1.6, 0.4, 1, '#e9e2d3', 0.5);
+  }
+
+  /** Antimissile et missile se rencontrent en altitude. */
+  skyburst(x: number, y: number, z: number): void {
+    this.spawn(x, y, z, 0, 0, 0, 0.35, 7, 4, '#fff6dc', 1, 0, true);
+    this.spawn(x, y, z, 0, 0, 0, 0.8, 3, 6.5, '#ffb45c', 0.8, 0, true);
+    for (let k = 0; k < 26; k++) {
+      const a = (k / 26) * 6.28;
+      const v = 4 + Math.random() * 4;
+      this.spawn(x, y, z, Math.cos(a) * v, rnd(3), Math.sin(a) * v, 0.9 + Math.random() * 0.8, 0.4, 0.08, '#ffd27a', 1, 5, true);
+      if (k % 2) this.spawn(x, y, z, Math.cos(a) * v * 0.25, rnd(0.7), Math.sin(a) * v * 0.25, 2.4 + Math.random(), 0.9, 2.6, '#cfc8ba', 0.55);
+    }
+  }
+
+  /** Éclair et mur de poussière d'une très grosse explosion. */
+  blastWave(x: number, z: number): void {
+    const y = this.heightAt(x, z);
+    this.spawn(x, y + 1.5, z, 0, 0, 0, 0.7, 24, 15, '#fff8e2', 1, 0, true);
+    this.spawn(x, y + 1.5, z, 0, 1, 0, 1.6, 15, 9, '#ffb45c', 0.8, 0, true);
+    for (let k = 0; k < 72; k++) {
+      const a = (k / 72) * 6.28;
+      const v = 7 + Math.random() * 2;
+      this.spawn(x + Math.cos(a), y + 0.4, z + Math.sin(a), Math.cos(a) * v, 0.5, Math.sin(a) * v, 1.3 + Math.random() * 0.5, 1.1, 3, k % 3 ? '#cbb893' : '#9d8c70', 0.6);
+    }
+  }
+
+  /** Cendre qui retombe et brume jaunâtre d'une zone dangereuse. */
+  ash(x: number, z: number): void {
+    const y = this.heightAt(x, z);
+    if (Math.random() < 0.45) this.spawn(x, y + 0.3, z, 0.25, 0.12, rnd(0.15), 3 + Math.random() * 2, 1.4, 2.8, '#c2c95a', 0.16);
+    else this.spawn(x, y + 3 + Math.random() * 2, z, 0.3, -0.9, rnd(0.2), 3, 0.09, 0.07, '#4a453c', 0.85);
+  }
+
   /** Protection active : gerbe d'éclats entre le char et le projectile. */
   intercept(x: number, y: number, z: number): void {
     this.spawn(x, y, z, 0, 0, 0, 0.18, 2.2, 1, '#fff2c0', 1, 0, true);

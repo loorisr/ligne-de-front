@@ -1,6 +1,7 @@
 import { power, termsOf } from './diplomacy';
 import { BUILDING_KINDS, HACK_TICKS, SABOTAGE_TICKS, SPY_PREP, UNIT_KINDS, UNITS, type AgeId, type BuildingKind, type SatKind, type TechId, type UnitKind } from './data';
 import { distToEntity, type Building, type Unit } from './entities';
+import { ICBM_RADIUS } from './icbm';
 import { inTrench } from './movement';
 import { lootOf } from './spy';
 import { lit, running } from './supply';
@@ -101,6 +102,39 @@ export interface PassView {
   left: number;
 }
 
+/** Silo intercontinental, connu de tous. `built` : avancement du chantier ; `wait` : tics avant que le missile soit prêt. */
+export interface SiloView {
+  id: EntityId;
+  owner: PlayerId;
+  x: number;
+  y: number;
+  built: number;
+  wait: number;
+}
+
+/** Missile en vol : `left` tics avant l'impact, sur `total`. */
+export interface StrikeView {
+  id: EntityId;
+  owner: PlayerId;
+  sx: number;
+  sy: number;
+  x: number;
+  y: number;
+  r: number;
+  left: number;
+  total: number;
+  /** Un antimissile est parti à sa rencontre. */
+  met: boolean;
+}
+
+export interface FalloutView {
+  x: number;
+  y: number;
+  r: number;
+  left: number;
+  total: number;
+}
+
 /** Passagers d'un transport. */
 export interface Cargo {
   id: EntityId;
@@ -136,6 +170,8 @@ export interface DiploState {
   power: number[];
   defeated: boolean[];
   ages: AgeId[];
+  /** Camps à qui ce joueur peut répondre par un missile intercontinental sans perdre ses accords. */
+  owed: boolean[];
 }
 
 export interface Snapshot {
@@ -151,6 +187,9 @@ export interface Snapshot {
   cargo: Cargo[];
   orbits: OrbitView[];
   passes: PassView[];
+  silos: SiloView[];
+  strikes: StrikeView[];
+  fallout: FalloutView[];
   /** Envoyé de temps en temps seulement. */
   diplo: DiploState | null;
   over: { winners: PlayerId[] } | null;
@@ -210,6 +249,7 @@ function diploState(w: World, viewer: PlayerId): DiploState {
     power: power(w),
     defeated: w.players.map((p) => p.defeated),
     ages: w.players.map((p) => p.age),
+    owed: w.players.map((p) => viewer !== SPECTATOR && d.provoked(viewer, p.id)),
   };
 }
 
@@ -374,7 +414,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     own: all
       ? []
       : w.solid
-          .filter((b) => b.owner === viewer && (b.def.trains.length > 0 || b.def.power))
+          .filter((b) => b.owner === viewer && (b.def.trains.length > 0 || b.def.power || b.def.shield))
           .map((b) => ({
             id: b.id,
             ...works(w, b),
@@ -385,6 +425,9 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     cargo: w.units.filter((u) => u.cargo.length > 0 && (all || u.owner === viewer)).map((u) => ({ id: u.id, crew: manifest(w, u) })),
     orbits: w.maxAge < 4 ? [] : w.solid.filter((b) => b.kind === 'satellite' && b.done && b.hp > 0).map((b) => ({ station: b.id, owner: b.owner, sat: b.sat, down: b.down, on: running(b) })),
     passes: w.scans.map((s) => ({ owner: s.owner, x: s.x, y: s.y, vx: s.vx ?? 0, vy: s.vy ?? 0, r: s.r, wait: Math.max(0, (s.from ?? 0) - w.tick), left: s.until - w.tick })),
+    silos: !w.config.icbm ? [] : w.solid.filter((b) => b.kind === 'icbm' && b.hp > 0).map((b) => ({ id: b.id, owner: b.owner, x: b.cx, y: b.cy, built: b.done ? 1 : Math.min(0.99, b.progress / b.def.buildTime), wait: b.charge })),
+    strikes: w.strikes.map((s) => ({ id: s.id, owner: s.owner, sx: s.sx, sy: s.sy, x: s.x, y: s.y, r: ICBM_RADIUS, left: s.land - w.tick, total: s.land - s.start, met: s.by !== 0 })),
+    fallout: w.fallout.map((f) => ({ x: f.x, y: f.y, r: f.r, left: f.until - w.tick, total: f.until - f.since })),
     diplo: full || w.tick % 5 === 0 ? diploState(w, viewer) : null,
     over: w.over ? { winners: w.winners } : null,
     stats: w.over || p?.defeated ? w.players.map((x) => ({ ...x.stats })) : null,
