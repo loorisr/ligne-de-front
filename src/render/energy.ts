@@ -9,40 +9,45 @@ const WARN = '#e08a2c';
 const LED = '#7fe0ff';
 const CLAD = '#d7dad4';
 
+/** Châssis à trois essieux, capot et cabine, communs aux camions militaires. */
+export function truckChassis(b: ModelBuilder): void {
+  for (const x of [-0.62, -0.3, 0.56]) {
+    for (const z of [-0.29, 0.29]) {
+      b.wheel(0.16, 0.13, 9, x, 0.16, z, DARK);
+      b.wheel(0.07, 0.15, 6, x, 0.16, z, OLIVE_DARK);
+    }
+  }
+  b.box(1.62, 0.09, 0.44, 0, 0.22, 0, OLIVE_DARK);
+  // Capot, cabine et pare-chocs
+  b.box(0.34, 0.24, 0.46, 0.66, 0.3, 0, OLIVE, { team: 0.55 });
+  b.box(0.03, 0.18, 0.34, 0.84, 0.32, 0, DARK);
+  b.box(0.06, 0.07, 0.6, 0.86, 0.22, 0, OLIVE_DARK);
+  b.prism(
+    [
+      [0.2, 0.3],
+      [0.52, 0.3],
+      [0.52, 0.56],
+      [0.42, 0.82],
+      [0.2, 0.82],
+    ],
+    0.58,
+    0,
+    0,
+    0,
+    OLIVE,
+    { team: 0.55 },
+  );
+  b.box(0.03, 0.2, 0.46, 0.485, 0.58, 0, '#51636b', { rz: 0.37 });
+  for (const s of [-1, 1]) {
+    b.box(0.17, 0.17, 0.02, 0.32, 0.58, s * 0.29, '#51636b');
+    b.box(0.3, 0.05, 0.13, 0.62, 0.34, s * 0.29, OLIVE_DARK);
+  }
+}
+
 /** Ravitaillement et énergie, de 1936 à aujourd'hui. */
 export const energyUnits = {
   truck(b: ModelBuilder): void {
-    for (const x of [-0.62, -0.3, 0.56]) {
-      for (const z of [-0.29, 0.29]) {
-        b.wheel(0.16, 0.13, 9, x, 0.16, z, DARK);
-        b.wheel(0.07, 0.15, 6, x, 0.16, z, OLIVE_DARK);
-      }
-    }
-    b.box(1.62, 0.09, 0.44, 0, 0.22, 0, OLIVE_DARK);
-    // Capot, cabine et pare-chocs
-    b.box(0.34, 0.24, 0.46, 0.66, 0.3, 0, OLIVE, { team: 0.55 });
-    b.box(0.03, 0.18, 0.34, 0.84, 0.32, 0, DARK);
-    b.box(0.06, 0.07, 0.6, 0.86, 0.22, 0, OLIVE_DARK);
-    b.prism(
-      [
-        [0.2, 0.3],
-        [0.52, 0.3],
-        [0.52, 0.56],
-        [0.42, 0.82],
-        [0.2, 0.82],
-      ],
-      0.58,
-      0,
-      0,
-      0,
-      OLIVE,
-      { team: 0.55 },
-    );
-    b.box(0.03, 0.2, 0.46, 0.485, 0.58, 0, '#51636b', { rz: 0.37 });
-    for (const s of [-1, 1]) {
-      b.box(0.17, 0.17, 0.02, 0.32, 0.58, s * 0.29, '#51636b');
-      b.box(0.3, 0.05, 0.13, 0.62, 0.34, s * 0.29, OLIVE_DARK);
-    }
+    truckChassis(b);
     // Citerne : trois viroles, deux fonds bombés, passerelle et trous d'homme
     b.tube(0.29, 0.94, 12, -0.34, 0.63, 0, TANK);
     b.tube(0.24, 1.02, 12, -0.34, 0.63, 0, TANK);

@@ -25,7 +25,7 @@ import {
   WebGLRenderTarget,
   type DataTexture,
 } from 'three';
-import { BUILDINGS, BUILDING_KINDS, FIBER_RANGE, PUMP_RANGE, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
+import { BUILDINGS, BUILDING_KINDS, FIBER_RANGE, FOB_RANGE, PIPE_RANGE, PUMP_RANGE, RESTOCK_AT, UNITS, UNIT_KINDS, weaponOf, type BuildingKind, type UnitKind } from '../sim/data';
 import { generateMap, type GameMap } from '../sim/map';
 import {
   B,
@@ -37,6 +37,7 @@ import {
   F_JAMMED,
   F_LANDING,
   F_LOW,
+  F_MENDING,
   F_MOVING,
   F_TRENCH,
   F_UNMASKED,
@@ -116,6 +117,11 @@ export interface BuildingView {
   hack: number;
   /** Notre leurre, reconnu par l'ennemi. */
   found: boolean;
+  /** Pétrole et pièces en stock, -1 si le bâtiment n'en garde pas ou si on l'ignore. */
+  fuel: number;
+  parts: number;
+  /** Un derrick proche remplit le réservoir. */
+  piped: boolean;
   /** Angle perdu par une antenne pendant qu'elle est à l'arrêt. */
   spin: number;
   /** Faux si le bâtiment n'est plus en vue : dernière image connue. */
@@ -167,6 +173,9 @@ function dashedRing(dashes: number, inner: number): BufferGeometry {
 
 /** Hauteur d'un satellite à l'écran : bien au-dessus des avions, sans sortir du champ. */
 const ORBIT = 7;
+/** Jauges de carburant et de pièces. */
+const FUEL_TINT = '#f0c65a';
+const PARTS_TINT = '#9cc3d9';
 /** Part de réservoir sous laquelle un véhicule est signalé. */
 const LOW_FUEL = 0.25;
 /** Vitesse des antennes tournantes, la même que dans modelMaterial. */
@@ -184,21 +193,32 @@ const TREFOIL: [number, number][] = [90, 210, 330].flatMap((mid) =>
     return i === 0 ? [at(0.01), at(0.74)] : i === 3 ? [at(0.74), at(0.01)] : [at(0.74)];
   }),
 );
+/** Clé plate : manche et deux mâchoires, en morceaux convexes. */
+const WRENCH: [number, number][][] = [1, -1].flatMap((s) => {
+  const turn = ([x, y]: [number, number]): [number, number] => [(x * 0.8 - y * 0.6) * s, (x * 0.6 + y * 0.8) * s];
+  return [
+    [[-0.12, -0.02], [0.12, -0.02], [0.12, 0.3], [-0.12, 0.3]],
+    [[-0.12, 0.2], [0.12, 0.2], [0.32, 0.36], [0.32, 0.44], [-0.32, 0.44], [-0.32, 0.36]],
+    [[0.12, 0.43], [0.32, 0.43], [0.28, 0.74], [0.12, 0.66]],
+    [[-0.32, 0.43], [-0.12, 0.43], [-0.12, 0.66], [-0.28, 0.74]],
+  ].map((p) => (p as [number, number][]).map(turn));
+});
 const disc = (r: number): [number, number][] => Array.from({ length: 12 }, (_, i) => [Math.cos((i / 12) * Math.PI * 2) * r, Math.sin((i / 12) * Math.PI * 2) * r]);
 
-/** Pastille sombre avec un dessin plein au centre, à montrer face à la caméra. `core` : tache sombre par-dessus. */
-function badge(shape: [number, number][], css: string, core?: [number, number][]): BufferGeometry {
+/** Pastille sombre avec un dessin plein au centre, ou en plusieurs morceaux convexes, à montrer face à la caméra. `core` : tache sombre par-dessus. */
+function badge(shape: [number, number][] | [number, number][][], css: string, core?: [number, number][]): BufferGeometry {
   const pos: number[] = [];
   const colors: number[] = [];
-  const fan = (points: [number, number][], z: number, c: Color): void => {
+  const fan = (points: [number, number][], z: number, c: Color, o: [number, number] = [0, 0]): void => {
     for (let i = 0; i < points.length; i++) {
       const [a, b] = [points[i], points[(i + 1) % points.length]];
-      pos.push(0, 0, z, a[0], a[1], z, b[0], b[1], z);
+      pos.push(o[0], o[1], z, a[0], a[1], z, b[0], b[1], z);
       for (let k = 0; k < 3; k++) colors.push(c.r, c.g, c.b);
     }
   };
   fan(Array.from({ length: 20 }, (_, i) => [Math.cos((i / 20) * Math.PI * 2), Math.sin((i / 20) * Math.PI * 2)] as [number, number]), 0, col('#1a1712'));
-  fan(shape, 0.01, col(css));
+  if (Array.isArray(shape[0][0])) for (const p of shape as [number, number][][]) fan(p, 0.01, col(css), [(p[0][0] + p[2][0]) / 2, (p[0][1] + p[2][1]) / 2]);
+  else fan(shape as [number, number][], 0.01, col(css));
   if (core) fan(core, 0.02, col('#1a1712'));
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(pos, 3));
@@ -213,9 +233,9 @@ const HEAD_HEIGHT: Record<UnitKind, number> = {
   jet: 1.1, male: 0.95, recon: 0.6, kamikaze: 0.6, fpv: 0.5,
   assault: 1.05, gpmg: 1, rpg: 1.1, manpads: 1.25, apc: 1.1, tank60: 1.25, rockets: 1.45, heli: 1.25, mig: 1.15, striker: 1.15,
   ranger: 1.05, sniper: 0.7, tank90: 1.35, gunship: 1.3, stealth: 0.95, cruise: 0.5,
-  truck: 1.15, dummy: 1.2, spy: 1.1, halftrack: 1.2, lifter: 1.45, trader: 1.15,
+  truck: 1.15, spares: 1.2, dummy: 1.2, spy: 1.1, halftrack: 1.2, lifter: 1.45, trader: 1.15,
 };
-const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8, market: 2.1, icbm: 1.5, abm: 1.4 };
+const ROOF: Record<SolidKind, number> = { hq: 3.3, depot: 1.4, derrick: 2.5, barracks: 1.8, arsenal: 2.3, hospital: 1.4, pillbox: 1.2, airfield: 1.6, radar: 2.6, flaktower: 1.4, dronepad: 1.7, jamtower: 2.9, sam: 1.8, heliport: 1.3, satellite: 2.2, silo: 1.7, refinery: 2.9, powerplant: 2.7, datacenter: 1.6, dummysam: 1.8, market: 2.1, icbm: 1.5, abm: 1.4, fob: 1.7 };
 const SMOKE: Partial<Record<SolidKind, [number, number, number][]>> = {
   hq: [[-0.75, 2.1, -0.95]],
   barracks: [[-0.9, 1.5, -0.95]],
@@ -295,6 +315,7 @@ export class WorldView {
   private eyes!: InstancedMesh;
   /** Places d'un transport, occupées ou libres. */
   private seats!: InstancedMesh;
+  private wrenches!: InstancedMesh;
   private hoses!: InstancedMesh;
   private rally!: Line;
   private range!: Mesh;
@@ -317,7 +338,9 @@ export class WorldView {
   /** Altitude des avions disparus dans le dernier état reçu. */
   private lost = new Map<number, { alt: number; jammed: boolean }>();
   private lastFrame = 0;
-  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, trefoils: 0, seats: 0, hoses: 0 };
+  private dirty = { bars: 0, rings: 0, bigRings: 0, tiles: 0, zones: 0, bolts: 0, drops: 0, flames: 0, hats: 0, eyes: 0, trefoils: 0, seats: 0, wrenches: 0, hoses: 0 };
+  /** Tuyaux enterrés à demi, d'un derrick à un réservoir. */
+  private pipes: { x: number; y: number; tx: number; ty: number }[] = [];
   private tileList: { x: number; y: number; ok: boolean }[] = [];
   private tmp = new Vector3();
   private m4 = new Matrix4();
@@ -426,7 +449,8 @@ export class WorldView {
     this.eyes = overlay(badge(EYE, '#ff8d7a', disc(0.2)), 48, 1, false, 10);
     this.trefoils = overlay(badge(TREFOIL, '#f2c53a', disc(0.17)), 8, 1, false, 10);
     this.seats = overlay(badge(disc(0.6), '#ffffff'), 480, 1, false, 10);
-    this.hoses = overlay(new BoxGeometry(1, 0.05, 0.05), 96, 1, true, 3);
+    this.wrenches = overlay(badge(WRENCH, '#dfe6ea'), 160, 1, false, 10);
+    this.hoses = overlay(new BoxGeometry(1, 0.05, 0.05), 320, 1, true, 3);
     const ring = new RingGeometry(0.88, 1, 28);
     ring.rotateX(-Math.PI / 2);
     this.rings = overlay(ring, 700, 0.95, true, 3);
@@ -460,7 +484,7 @@ export class WorldView {
   remember(list: Remembered[]): void {
     for (const [id, kind, owner, tx, ty, hp, built] of list) {
       if (!BUILDINGS[kind]) continue;
-      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, found: false, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
+      this.buildings.set(id, { id, kind, owner, tx, ty, hp, built, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, found: false, fuel: -1, parts: -1, piped: false, spin: 0, live: false, seen: 0, turret: 0, kick: 0 });
     }
     this.trenchDirty = true;
   }
@@ -540,7 +564,7 @@ export class WorldView {
           kind: BUILDING_KINDS[d[o + B.kind]],
           owner: d[o + B.owner],
           tx: d[o + B.tx], ty: d[o + B.ty],
-          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, found: false, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
+          hp: 1, built: 0, train: 0, ax: 1, ay: 0, on: true, sab: 0, hack: 0, found: false, fuel: -1, parts: -1, piped: false, spin: 0, live: true, seen: 0, turret: 0, kick: 0,
         };
         this.buildings.set(id, v);
         this.trenchDirty = true;
@@ -557,8 +581,17 @@ export class WorldView {
       v.sab = d[o + B.sab];
       v.hack = d[o + B.hack];
       v.found = d[o + B.found] > 0;
+      v.fuel = d[o + B.fuel];
+      v.parts = d[o + B.parts];
+      v.piped = d[o + B.piped] > 0;
       v.live = true;
       v.seen = this.snapNo;
+    }
+    this.pipes = [];
+    for (const b of this.buildings.values()) {
+      const { w, h } = BUILDINGS[b.kind];
+      const d = b.piped && b.owner === this.viewer ? this.wellNear(b.tx, b.ty, w, h) : null;
+      if (d) this.pipes.push({ x: d.tx + BUILDINGS[d.kind].w / 2, y: d.ty + BUILDINGS[d.kind].h / 2, tx: b.tx + w / 2, ty: b.ty + h / 2 });
     }
     this.hideouts.clear();
     for (const i of s.intel) this.hideouts.set(i.building, { spy: i.spy, ready: i.prep === 0 });
@@ -913,7 +946,7 @@ export class WorldView {
     this.finish(this.zones, this.dirty.zones);
     this.finish(this.bolts, this.dirty.bolts);
     this.finish(this.drops, this.dirty.drops);
-    for (const k of ['flames', 'hats', 'eyes', 'trefoils', 'seats'] as const) this.finish(this[k], this.dirty[k]);
+    for (const k of ['flames', 'hats', 'eyes', 'trefoils', 'seats', 'wrenches'] as const) this.finish(this[k], this.dirty[k]);
     this.finish(this.hoses, this.dirty.hoses);
     this.renderer.render(this.scene, this.camera);
     this.frames.drawn = this.renderer.info.render.triangles;
@@ -1007,15 +1040,16 @@ export class WorldView {
         this.bar(tx, y + HEAD_HEIGHT[u.kind], ty, 0.55 + def.radius * 0.7, u.hp, u.owner);
       }
       this.seatRow(u, y, chosen);
-      if (def.tanker && u.flags & F_WORKING) this.drawHoses(u, y);
+      if (def.tanker && u.flags & F_WORKING) this.drawHoses(u.rx, u.ry, y + 0.3, u.owner, PUMP_RANGE);
+      // Entre les mains des mécaniciens.
+      if (u.flags & F_MENDING) this.icon('wrenches', tx, y + HEAD_HEIGHT[u.kind] + (chosen ? 0.75 : 0.5), ty, 0.24, '#ffffff');
       // Notre espion est vu, ou un espion ennemi vient d'être démasqué.
       const caught = def.spy ? u.flags & F_UNMASKED || (this.viewer >= 0 && this.relations?.[u.owner] === 'enemy') : def.mask && u.flags & F_UNMASKED;
       if (caught && now % 700 < 520) this.icon('eyes', tx, y + HEAD_HEIGHT[u.kind] + 0.5, ty, 0.26, '#ffffff');
-      if (u.owner === this.viewer && (def.engine || def.tanker)) {
-        const level = def.tanker ? u.ammo : u.fuel;
-        if (chosen) this.fuelBar(u, y, level);
+      if (u.owner === this.viewer && (def.engine || def.tanker || def.spares)) {
+        if (chosen) this.fuelBar(u, y, def.engine ? u.fuel : u.ammo, def.spares ? PARTS_TINT : undefined);
         // Réservoir vide : la goutte clignote. Presque vide : elle reste fixe.
-        if (def.engine && u.fuel < LOW_FUEL && (u.fuel > 0 || now % 900 < 620)) this.icon('drops', tx, y + HEAD_HEIGHT[u.kind] + (chosen ? 0.75 : 0.5), ty, 0.24, u.fuel > 0 ? '#ffffff' : '#ff8d7a');
+        if (def.engine && u.fuel < LOW_FUEL && !(u.flags & F_MENDING) && (u.fuel > 0 || now % 900 < 620)) this.icon('drops', tx, y + HEAD_HEIGHT[u.kind] + (chosen ? 0.75 : 0.5), ty, 0.24, u.fuel > 0 ? '#ffffff' : '#ff8d7a');
       }
     }
 
@@ -1116,36 +1150,80 @@ export class WorldView {
   }
 
   /** Jauge jaune posée au-dessus de la barre de vie. */
-  private fuelBar(u: UnitView, y: number, level: number): void {
+  private fuelBar(u: UnitView, y: number, level: number, tint = level > LOW_FUEL ? FUEL_TINT : '#e5642f'): void {
     const h = 0.2 * Math.max(1, this.zoom / 32);
-    this.bar(u.rx, y + HEAD_HEIGHT[u.kind] + h, u.ry, 0.55 + UNITS[u.kind].radius * 0.7, level, u.owner, level > LOW_FUEL ? '#f0c65a' : '#e5642f');
+    this.bar(u.rx, y + HEAD_HEIGHT[u.kind] + h, u.ry, 0.55 + UNITS[u.kind].radius * 0.7, level, u.owner, tint);
   }
 
-  /** Tuyaux tendus entre un camion-citerne et les véhicules qu'il sert. */
-  private drawHoses(u: UnitView, y: number): void {
+  /** Tuyaux tendus entre un camion-citerne ou une base avancée et les véhicules servis. Un camion seul se branche au réservoir voisin. */
+  private drawHoses(x: number, y: number, height: number, owner: number, range: number): void {
     const near: [number, UnitView][] = [];
     for (const e of this.units.values()) {
-      if (!UNITS[e.kind].engine || e.fuel >= 0.999 || (e.owner !== u.owner && this.relations?.[e.owner] !== 'ally')) continue;
-      const d = (e.rx - u.rx) ** 2 + (e.ry - u.ry) ** 2;
-      if (d < PUMP_RANGE * PUMP_RANGE) near.push([d, e]);
+      if (!UNITS[e.kind].engine || e.fuel >= 0.999 || (e.owner !== owner && this.relations?.[e.owner] !== 'ally')) continue;
+      const d = (e.rx - x) ** 2 + (e.ry - y) ** 2;
+      if (d < range * range) near.push([d, e]);
     }
     near.sort((a, b) => a[0] - b[0]);
-    for (const [d, e] of near.slice(0, 3)) {
-      const n = this.dirty.hoses;
-      if (n >= this.hoses.instanceMatrix.count) return;
-      this.dirty.hoses++;
-      const len = Math.sqrt(d) || 0.01;
-      const from = y + 0.3;
-      const to = this.terrain.heightAt(e.rx, e.ry) + 0.3;
-      const [dx, dy, dz] = [(e.rx - u.rx) / len, (to - from) / len, (e.ry - u.ry) / len];
-      this.m4.set(dx * len, 0, -dz, (u.rx + e.rx) / 2, dy * len, 1, 0, (from + to) / 2, dz * len, 0, dx, (u.ry + e.ry) / 2, 0, 0, 0, 1);
-      this.hoses.setMatrixAt(n, this.m4);
-      this.hoses.setColorAt(n, col('#241f19'));
+    for (const [, e] of near.slice(0, 3)) this.hose(x, height, y, e.rx, this.terrain.heightAt(e.rx, e.ry) + 0.3, e.ry, 1, '#241f19');
+    if (near.length > 0 || range !== PUMP_RANGE) return;
+    for (const b of this.buildings.values()) {
+      const def = BUILDINGS[b.kind];
+      if (!def.tank || b.built < 1 || b.fuel < 0) continue;
+      const bx = Math.max(b.tx + 0.3, Math.min(b.tx + def.w - 0.3, x));
+      const by = Math.max(b.ty + 0.3, Math.min(b.ty + def.h - 0.3, y));
+      if ((bx - x) ** 2 + (by - y) ** 2 > 9) continue;
+      this.hose(x, height, y, bx, this.terrain.heightAt(bx, by) + 0.25, by, 1, '#241f19');
+      return;
     }
+  }
+
+  private hose(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, thick: number, css: string): void {
+    const n = this.dirty.hoses;
+    if (n >= this.hoses.instanceMatrix.count) return;
+    this.dirty.hoses++;
+    const len = Math.hypot(x1 - x0, z1 - z0) || 0.01;
+    const [dx, dz] = [((x1 - x0) / len) * thick, ((z1 - z0) / len) * thick];
+    this.m4.set(x1 - x0, 0, -dz, (x0 + x1) / 2, y1 - y0, thick, 0, (y0 + y1) / 2, z1 - z0, 0, dx, (z0 + z1) / 2, 0, 0, 0, 1);
+    this.hoses.setMatrixAt(n, this.m4);
+    this.hoses.setColorAt(n, col(css));
+  }
+
+  /** Tuyau posé au sol, en équerre, du derrick au réservoir. */
+  private drawPipe(p: { x: number; y: number; tx: number; ty: number }, css: string): void {
+    const legs: [number, number, number, number][] = [
+      [p.x, p.y, p.tx, p.y],
+      [p.tx, p.y, p.tx, p.ty],
+    ];
+    for (const [x0, z0, x1, z1] of legs) {
+      const n = Math.ceil(Math.hypot(x1 - x0, z1 - z0) / 1.5);
+      for (let i = 0; i < n; i++) {
+        const at = (k: number): [number, number, number] => {
+          const [x, z] = [x0 + ((x1 - x0) * k) / n, z0 + ((z1 - z0) * k) / n];
+          return [x, this.terrain.heightAt(x, z) + 0.05, z];
+        };
+        this.hose(...at(i), ...at(i + 1), 2.2, css);
+      }
+    }
+  }
+
+  /** Derrick ou raffinerie le plus proche dont le tuyau atteint ce rectangle, comme dans les règles. */
+  wellNear(tx: number, ty: number, w: number, h: number): BuildingView | null {
+    let best: BuildingView | null = null;
+    let bestD = PIPE_RANGE;
+    for (const d of this.buildings.values()) {
+      if ((d.kind !== 'derrick' && d.kind !== 'refinery') || d.owner !== this.viewer || d.built < 1 || d.sab > 0) continue;
+      const x = d.tx + BUILDINGS[d.kind].w / 2;
+      const y = d.ty + BUILDINGS[d.kind].h / 2;
+      const far = Math.hypot(Math.max(tx - x, 0, x - tx - w), Math.max(ty - y, 0, y - ty - h));
+      if (far > bestD) continue;
+      bestD = far;
+      best = d;
+    }
+    return best;
   }
 
   /** Pictogramme tourné vers la caméra. */
-  private icon(kind: 'trefoils' | 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes' | 'seats', x: number, y: number, z: number, size: number, css: string): void {
+  private icon(kind: 'trefoils' | 'bolts' | 'drops' | 'flames' | 'hats' | 'eyes' | 'seats' | 'wrenches', x: number, y: number, z: number, size: number, css: string): void {
     const mesh = this[kind];
     const n = this.dirty[kind];
     if (n >= mesh.instanceMatrix.count) return;
@@ -1227,10 +1305,32 @@ export class WorldView {
       if (chosen || this.hovered === b.id || (b.live && b.hp < 0.999 && !site) || site) {
         this.bar(cx, y + roof + 0.35, cy, def.w * 0.6, site ? b.built : b.hp, site ? -1 : b.owner);
       }
+      if (!site && b.live && b.fuel >= 0) this.drawStocks(b, cx, cy, y + roof, chosen || this.hovered === b.id, now);
     }
     for (const k of SOLID_KINDS) this.buildingModels[k].end();
     this.scaffold.end();
     if (this.trenchDirty) this.drawTrenches();
+  }
+
+  /** Stocks d'une base : jauges si elle est choisie, pastille s'il va manquer quelque chose. */
+  private drawStocks(b: BuildingView, x: number, z: number, top: number, chosen: boolean, now: number): void {
+    const def = BUILDINGS[b.kind];
+    const h = 0.2 * Math.max(1, this.zoom / 32);
+    const fuel = b.fuel / def.tank!;
+    const parts = def.parts ? b.parts / def.parts : 1;
+    if (chosen) {
+      this.bar(x, top + 0.35 + h, z, def.w * 0.6, fuel, b.owner, fuel > LOW_FUEL ? FUEL_TINT : '#e5642f');
+      if (def.parts) this.bar(x, top + 0.35 + h * 2, z, def.w * 0.6, parts, b.owner, parts > LOW_FUEL ? PARTS_TINT : '#e5642f');
+    }
+    if (b.kind === 'fob' && b.fuel >= 1) this.drawHoses(x, z, this.terrain.heightAt(x, z) + 0.4, b.owner, FOB_RANGE);
+    if (b.owner !== this.viewer || b.sab > 0 || b.hack > 0 || !b.on) return;
+    // Un réservoir relié se remplit tout seul : inutile d'alerter.
+    const dry = !b.piped && fuel < RESTOCK_AT / 2;
+    const bare = parts < RESTOCK_AT / 2;
+    const up = top + (chosen ? 1.35 : 0.8);
+    const blink = now % 900 < 620;
+    if (dry && (b.fuel >= 1 || blink)) this.icon('drops', x - (bare ? 0.5 : 0), up, z, 0.36, b.fuel >= 1 ? '#ffffff' : '#ff8d7a');
+    if (bare && (b.parts >= 1 || blink)) this.icon('wrenches', x + (dry ? 0.5 : 0), up, z, 0.36, b.parts >= 1 ? '#ffffff' : '#ff8d7a');
   }
 
   private drawTrenches(): void {
@@ -1316,9 +1416,24 @@ export class WorldView {
       if (def.jam && b.built >= 1) show(b.id, b.owner, b.tx + def.w / 2, b.ty + def.h / 2, def.jam);
     }
     this.drawDoom();
+    this.drawPipes();
     if (this.aim) this.zone(this.aim.x, this.aim.y, this.aim.r, this.aim.css);
     for (const v of this.waves) this.zone(v.x, v.y, v.r * Math.min(1, v.t * 1.6), '#8fd8ff');
     if (placing && this.ghost?.visible) this.zone(this.ghost.position.x, this.ghost.position.z, BUILDINGS[this.ghostKind!].jam!, '#8fd8ff');
+  }
+
+  /** Tuyaux des réservoirs reliés, et ce que donnerait le bâtiment qu'on pose. */
+  private drawPipes(): void {
+    for (const p of this.pipes) this.drawPipe(p, '#8e9792');
+    if (this.ghostKind === null || !BUILDINGS[this.ghostKind].tank) return;
+    for (const b of this.buildings.values()) {
+      if ((b.kind === 'derrick' || b.kind === 'refinery') && b.owner === this.viewer && b.built >= 1) this.zone(b.tx + BUILDINGS[b.kind].w / 2, b.ty + BUILDINGS[b.kind].h / 2, PIPE_RANGE, FUEL_TINT);
+    }
+    if (!this.ghost?.visible) return;
+    const { w, h } = BUILDINGS[this.ghostKind];
+    const { x, z } = this.ghost.position;
+    const d = this.wellNear(x - w / 2, z - h / 2, w, h);
+    if (d) this.drawPipe({ x: d.tx + BUILDINGS[d.kind].w / 2, y: d.ty + BUILDINGS[d.kind].h / 2, tx: x, ty: z }, FUEL_TINT);
   }
 
   /** Zones visées par un missile intercontinental, zones encore dangereuses, et couverture des antimissiles. */

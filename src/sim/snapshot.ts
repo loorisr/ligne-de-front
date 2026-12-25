@@ -4,7 +4,7 @@ import { distToEntity, type Building, type Unit } from './entities';
 import { ICBM_RADIUS } from './icbm';
 import { inTrench } from './movement';
 import { lootOf } from './spy';
-import { lit, running } from './supply';
+import { lit, loadOf, running } from './supply';
 import { nextLevel, type TechLevels } from './tech';
 import { nearestMarket, tradersOf } from './trade';
 import { low, manifest, riding, waiting } from './transport';
@@ -19,9 +19,9 @@ export const SPECTATOR = -1;
 /** Champs d'une unité dans le tableau transmis à l'affichage. */
 export const U = { id: 0, kind: 1, owner: 2, x: 3, y: 4, dx: 5, dy: 6, ax: 7, ay: 8, hp: 9, flags: 10, order: 11, ammo: 12, fuel: 13 } as const;
 export const U_STRIDE = 14;
-/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage, `hack` après une cyberattaque, `found` vaut 1 quand l'ennemi a reconnu notre leurre. */
-export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11, hack: 12, found: 13 } as const;
-export const B_STRIDE = 14;
+/** Champs d'un bâtiment. `built` vaut 1 quand il est terminé, `on` vaut 0 quand il s'arrête faute de courant, `sab` la part de la panne qui reste après un sabotage, `hack` après une cyberattaque, `found` vaut 1 quand l'ennemi a reconnu notre leurre. `fuel` et `parts` : stocks, cachés à l'ennemi (-1) ; `piped` vaut 1 quand un derrick remplit le réservoir. */
+export const B = { id: 0, kind: 1, owner: 2, tx: 3, ty: 4, hp: 5, built: 6, train: 7, ax: 8, ay: 9, on: 10, sab: 11, hack: 12, found: 13, fuel: 14, parts: 15, piped: 16 } as const;
+export const B_STRIDE = 17;
 
 export const F_MOVING = 1;
 export const F_WORKING = 2;
@@ -42,8 +42,10 @@ export const F_INSIDE = 2048;
 export const F_UNMASKED = 4096;
 /** Hélicoptère au ras du sol, qui charge ou dépose des soldats. */
 export const F_LOW = 8192;
+/** Entre les mains des mécaniciens d'une base avancée. */
+export const F_MENDING = 16384;
 
-export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert', 'À bord', 'Va embarquer', 'Attend ses passagers', 'Va débarquer ses passagers', 'Va charger', 'Rapporte son chargement', 'Attend un marché'];
+export const ORDER_LABELS = ['En attente', 'En marche', "Marche d'attaque", 'Attaque', 'Récolte', 'Chantier', 'Au sol, prêt', 'Au sol, se réarme', 'En patrouille', 'Rentre à la base', 'Plus de base où se poser', 'Brouillé', 'Au sol, attend du pétrole', 'Rentre faire le plein', 'Ravitaille un véhicule', 'Va remplir sa citerne', 'En panne sèche', "S'infiltre", 'Se prépare, à l’intérieur', 'En place, prêt à agir', 'À découvert', 'À bord', 'Va embarquer', 'Attend ses passagers', 'Va débarquer ses passagers', 'Va charger', 'Rapporte son chargement', 'Attend un marché', 'Approvisionne une base', 'Va charger des pièces'];
 
 export interface OwnBuilding {
   id: EntityId;
@@ -219,7 +221,12 @@ function orderCode(w: World, u: Unit): number {
     if (u.cover > 0) return 20;
     if (o?.k === 'infiltrate') return 17;
   }
-  if (u.def.tanker && !o) return u.returning ? 15 : u.target || u.working ? 14 : 0;
+  if (loadOf(u.def) > 0 && (!o || o.k === 'supply')) {
+    const fetching = o ? !o.give || u.returning : u.returning;
+    if (fetching) return u.def.tanker ? 15 : 29;
+    if (o || w.getBuilding(u.target)) return 28;
+    return u.target || u.working ? 14 : 0;
+  }
   if (u.def.engine && u.fuel <= 0) return 16;
   if (!o) return u.target ? 3 : 0;
   if (o.k === 'move') return o.attack ? 2 : 1;
@@ -298,6 +305,7 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     if (u.carry > 0) flags |= F_CARRYING;
     if (u.jam > 0) flags |= F_JAMMED;
     if (u.fiber) flags |= F_FIBER;
+    if (u.mended > w.tick) flags |= F_MENDING;
     if (u.inside) flags |= F_INSIDE;
     if ((u.def.spy || (u.def.mask && u.owner === viewer)) && w.players.some((p) => (u.spotted >> p.id) & 1 && w.isEnemy(p.id, u.owner))) flags |= F_UNMASKED;
     if (u.def.flight && !u.landed) {
@@ -321,8 +329,8 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     units[o + U.hp] = Math.max(0, u.hp / u.def.hp);
     units[o + U.flags] = flags;
     units[o + U.order] = orderCode(w, u);
-    // Munitions d'un avion, chargement d'un camion-citerne, ou charge de la protection active d'un char.
-    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : u.def.tanker ? u.ammo / u.def.tanker : u.def.aps ? 1 - u.aps / u.def.aps : u.def.spy ? 1 - u.prep / SPY_PREP : 1;
+    // Munitions d'un avion, chargement d'un camion, ou charge de la protection active d'un char.
+    units[o + U.ammo] = u.def.flight ? u.ammo / u.def.flight.ammo : loadOf(u.def) > 0 ? u.ammo / loadOf(u.def) : u.def.aps ? 1 - u.aps / u.def.aps : u.def.spy ? 1 - u.prep / SPY_PREP : 1;
     units[o + U.fuel] = u.def.flight ? u.fuel / u.def.flight.fuel : u.def.engine ? Math.min(1, u.fuel / u.def.engine.range) : 0;
   });
 
@@ -345,6 +353,10 @@ export function takeSnapshot(w: World, viewer: PlayerId, full: boolean): Snapsho
     buildings[o + B.sab] = b.sabotage / SABOTAGE_TICKS;
     buildings[o + B.hack] = b.hack / HACK_TICKS;
     buildings[o + B.found] = b.def.mask && b.owner === viewer && w.players.some((p) => (b.spotted >> p.id) & 1 && w.isEnemy(p.id, b.owner)) ? 1 : 0;
+    const open = all || w.isAlly(viewer, b.owner);
+    buildings[o + B.fuel] = open && b.def.tank ? b.fuel : -1;
+    buildings[o + B.parts] = open && b.def.parts ? b.parts : -1;
+    buildings[o + B.piped] = open && b.piped ? 1 : 0;
   });
 
   let events = w.events;

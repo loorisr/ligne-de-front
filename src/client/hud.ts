@@ -20,7 +20,8 @@ import {
   type TechId,
   type UnitKind,
 } from '../sim/data';
-import { F_DEPLOYED, F_FIBER, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type SiloView } from '../sim/snapshot';
+import { F_DEPLOYED, F_FIBER, F_MENDING, F_TRENCH, F_UNMASKED, ORDER_LABELS, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type SiloView } from '../sim/snapshot';
+import { loadOf } from '../sim/supply';
 import { armorFactor, damageFactor, extraSight, type TechLevels } from '../sim/tech';
 import type { Loot } from '../sim/types';
 import type { BuildingView, UnitView } from '../render/view';
@@ -93,6 +94,10 @@ export const ICONS = {
   recruit: '<svg viewBox="0 0 24 24"><circle cx="9" cy="7" r="4" fill="#d8a57f"/><path d="M4.500 6c.5-3.500 2.500-4.500 4.500-4.500s4 1 4.500 4.500z" fill="#5f7a8e"/><path d="M1.500 22c0-6 3-9 7.500-9s7.500 3 7.500 9z" fill="#3f5563"/><path d="M19 6v8M15 10h8" stroke="#3f8a4c" stroke-width="2.800"/></svg>',
   route: '<svg viewBox="0 0 24 24"><path d="M5 20C5 12 19 15 19 6" stroke="#1b2128" stroke-width="2.200" stroke-dasharray="3.500 2.200" fill="none"/><circle cx="5" cy="20" r="3" fill="#3f8a4c"/><path d="M19 0c-2.800 0-4.500 2-4.500 4.500C14.500 7.500 19 11 19 11s4.500-3.500 4.500-6.500C23.500 2 21.800 0 19 0z" fill="#b22d25"/><circle cx="19" cy="4.300" r="1.700" fill="#efe3c4"/></svg>',
   tanker: '<svg viewBox="0 0 24 24"><rect x="1" y="6" width="14" height="8.5" rx="3.5" fill="#efe3c4" stroke="#3f5563" stroke-width="1.6"/><path d="M16 8h3.500l3 3.500v4H16z" fill="#3f5563"/><path d="M1 15.500h21.500v2H1z" fill="#3f5563"/><circle cx="5" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="10" cy="18.5" r="2.3" fill="#1b2128"/><circle cx="19" cy="18.5" r="2.3" fill="#1b2128"/><path d="M8 7.500c1.2 1.7 1.8 2.5 1.8 3.500a1.8 1.8 0 01-3.6 0c0-1 .6-1.8 1.8-3.500z" fill="#b22d25"/></svg>',
+  crate: '<svg viewBox="0 0 24 24"><path d="M2 9h20v12H2z" fill="#4d5f6b"/><path d="M2 13h20v3H2z" fill="#e08a2c"/><path d="M9.500 9V5.500h5V9" stroke="#1b2128" stroke-width="2.200" fill="none"/></svg>',
+  give: '<svg viewBox="0 0 24 24"><path d="M9 11h13v10H9z" fill="#4d5f6b"/><path d="M9 14.500h13v2.500H9z" fill="#e08a2c"/><path d="M2 6h11M9 1.500L13.500 6 9 10.500" stroke="#3f8a4c" stroke-width="2.800" fill="none"/></svg>',
+  take: '<svg viewBox="0 0 24 24"><path d="M9 11h13v10H9z" fill="#4d5f6b"/><path d="M9 14.500h13v2.500H9z" fill="#e08a2c"/><path d="M14 6H3M7 1.500L2.500 6 7 10.500" stroke="#b22d25" stroke-width="2.800" fill="none"/></svg>',
+  wrench: '<svg viewBox="0 0 24 24"><path d="M21.500 6.500a5.500 5.500 0 01-7.300 5.200L6.500 19.900a2.300 2.300 0 01-3.300-3.300l8.200-7.700a5.500 5.500 0 016.900-7.100l-3.300 3.300.6 2.700 2.700.6 3.200-1.900z" fill="#3f5563"/><circle cx="4.900" cy="18.300" r="1" fill="#efe3c4"/></svg>',
   infiltrate: '<svg viewBox="0 0 24 24"><path d="M12 3h9v18h-9z" fill="#5f7a8e"/><path d="M14 5h5v14h-5z" fill="#1b2128"/><path d="M2 14h9M7.500 9.500L12 14l-4.500 4.500" stroke="#b22d25" stroke-width="2.6" fill="none"/></svg>',
   board: '<svg viewBox="0 0 24 24"><path d="M1 13h15l4 4v3H1z" fill="#5f7a8e"/><circle cx="5" cy="20.5" r="2.2" fill="#1b2128"/><circle cx="11" cy="20.5" r="2.2" fill="#1b2128"/><circle cx="17" cy="20.5" r="2.2" fill="#1b2128"/><path d="M8.5 1.500v8M4.500 6l4 4 4-4" stroke="#3f8a4c" stroke-width="2.6" fill="none"/><circle cx="17.5" cy="4" r="2.300" fill="#b22d25"/><path d="M14 12c0-3 1.500-5 3.500-5s3.500 2 3.500 5z" fill="#b22d25"/></svg>',
   drop: '<svg viewBox="0 0 24 24"><path d="M1 3h9l3 3v4H1z" fill="#5f7a8e"/><circle cx="4" cy="11" r="1.900" fill="#1b2128"/><circle cx="9.500" cy="11" r="1.900" fill="#1b2128"/><path d="M4 15.500c.5 4 3.500 5.500 7 5.500" stroke="#3f8a4c" stroke-width="2.200" stroke-dasharray="2.600 1.800" fill="none"/><path d="M17.500 23s-5-5-5-8.500a5 5 0 0110 0c0 3.500-5 8.500-5 8.500z" fill="#b22d25"/><circle cx="17.500" cy="14.500" r="1.900" fill="#efe3c4"/></svg>',
@@ -154,6 +159,7 @@ const STEPS: { text: string; done: (h: Progress) => boolean; skip?: (h: Progress
   { text: "Charge six soldats dans un blindé de transport (semi-chenillé, puis véhicule blindé) et lance une marche d'attaque : ils descendent seuls au contact.", done: (h) => h.rode, skip: (h) => h.last < 2 },
   { text: "Bâtis une centrale électrique avant de multiplier radars et missiles : sans courant, ils s'éteignent.", done: (h) => h.powerplant, skip: (h) => h.last < 2 },
   { text: 'Bâtis une raffinerie : trois derricks y donnent moitié plus de pétrole.', done: (h) => h.refinery, skip: (h) => h.last < 2 },
+  { text: "Bâtis une base avancée derrière le front : elle fait le plein et répare les véhicules. Forme-lui un camion de pièces : il la garnit tout seul, comme les camions-citernes.", done: (h) => h.fob, skip: (h) => h.last < 2 },
   { text: advance(3), done: (h) => h.age >= 3, skip: (h) => h.last < 3 },
   { text: 'Bâtis un héliport. Surveille ton pétrole : chaque plein en consomme, et sans pétrole les appareils restent au sol.', done: (h) => h.heliport, skip: (h) => h.last < 3 || h.first > 4 },
   { text: advance(4), done: (h) => h.age >= 4, skip: (h) => h.last < 4 },
@@ -193,6 +199,7 @@ export interface Progress {
   traders: number;
   powerplant: boolean;
   refinery: boolean;
+  fob: boolean;
   /** Niveaux d'amélioration étudiés, et espion déjà entré quelque part. */
   techs: number;
   hidden: boolean;
@@ -422,10 +429,10 @@ export class Hud {
     this.showTip();
   }
 
-  /** Barre de vie, ou de carburant quand `fuel` est vrai. */
-  private gauge(frac: number, fuel = false): string {
-    const cls = fuel ? (frac > 0.25 ? 'fuel' : 'bad') : frac > 0.6 ? '' : frac > 0.3 ? 'low' : 'bad';
-    return `<div class="gauge"><i class="${cls}" style="width:${Math.round(frac * 100)}%"></i></div>`;
+  /** Barre de vie, ou de réserve : carburant, pièces. */
+  private gauge(frac: number, stock: 'fuel' | 'spares' | null = null): string {
+    const cls = stock ? (frac > 0.25 ? stock : 'bad') : frac > 0.6 ? '' : frac > 0.3 ? 'low' : 'bad';
+    return `<div class="gauge${stock ? ' reserve' : ''}"><i class="${cls}" style="width:${Math.round(frac * 100)}%"></i></div>`;
   }
 
   info(sel: Selection, empty: string): void {
@@ -446,6 +453,7 @@ export class Hud {
     const crew = cargo.get(u.id) ?? [];
     const w = d.weapon;
     const f = d.flight;
+    const load = loadOf(d);
     const decimal = (n: number): string => String(n).replace('.', ',');
     const state = [mine ? ORDER_LABELS[u.order] : tag];
     if (mine && u.flags & F_UNMASKED && u.order !== 20) state.push(d.mask ? "l'ennemi l'a reconnu" : 'démasqué !');
@@ -454,19 +462,20 @@ export class Hud {
     const plus = (k: number): string => (mine && k > 1 ? ` <em>+${Math.round((k - 1) * 100)} %</em>` : '');
     const shield = mine && !d.mask ? Math.round((1 - armorFactor(me, d.armor)) * 100) : 0;
     if (mine && w?.launch) state.push(u.flags & F_FIBER ? 'fibre optique' : 'liaison radio');
+    if (mine && u.flags & F_MENDING) state.push('en réparation');
     if (u.flags & F_TRENCH) state.push('à couvert');
     if (w && w.setup > 0) state.push(u.flags & F_DEPLOYED ? 'en batterie' : 'à mettre en batterie');
     const seconds = (ticks: number): string => decimal(Number((ticks / TPS).toFixed(1)));
     const pace = !w ? '' : w.reload >= 2 * TPS ? `<span>Recharge <b>${seconds(w.reload)} s</b></span>` : `<span>Cadence <b>${decimal(Number((TPS / w.reload).toFixed(1)))}/s</b></span>`;
     const reach = w && u.flags & F_FIBER ? FIBER_RANGE : (w?.range ?? 0);
     return (
-      `<div class="sheet${crew.length > 0 ? ' loaded' : ''}"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, true) : ''}${mine && d.tanker ? this.gauge(u.ammo, true) : ''}</div>` +
+      `<div class="sheet${crew.length > 0 ? ' loaded' : ''}"><div><img class="portrait" src="${this.portraitOf(u.kind, u.owner)}" alt="">${this.gauge(u.hp)}${mine && (f || d.engine) ? this.gauge(u.fuel, 'fuel') : ''}${mine && load ? this.gauge(u.ammo, d.tanker ? 'fuel' : 'spares') : ''}</div>` +
       `<div><h2>${esc(d.name)}</h2><p${intel || crew.length > 0 ? ' class="report"' : ''}>${esc(state.join(', '))}</p>${intel ? this.intelBlock(intel) : crew.length > 0 ? this.crewBlock(crew, u.owner) : `<p class="desc">${esc(d.mask && !mine ? FAKE : d.desc)}</p>`}` +
       // Caché : la jauge suffit, la place va au rapport.
       (intel ? '<div class="facts">' : `<div class="facts"><span>Santé <b>${Math.ceil(u.hp * d.hp)}/${d.hp}</b></span>`) +
       (d.engine && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">Carburant <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (d.seats ? `<span>${mine ? 'À bord' : 'Places'} <b>${mine ? `${crew.length}/` : ''}${d.seats}</b></span>` : '') +
-      (d.tanker && mine ? `<span class="${u.ammo > 0.1 ? '' : 'dry'}">Citerne <b>${Math.round(u.ammo * d.tanker)}/${d.tanker} pétrole</b></span>` : '') +
+      (load && mine ? `<span class="${u.ammo > 0.1 ? '' : 'dry'}">${d.tanker ? 'Citerne' : 'Chargement'} <b>${Math.round(u.ammo * load)}/${load} ${d.tanker ? 'pétrole' : 'pièces'}</b></span>` : '') +
       (f && mine ? `<span class="${u.fuel > 0.25 ? '' : 'dry'}">${f.tank > 0 ? 'Carburant' : f.oneWay ? 'Autonomie' : 'Batterie'} <b>${Math.round(u.fuel * 100)} %</b></span>` : '') +
       (w
         ? `<span>Dégâts <b>${w.damage}</b>${plus(damageFactor(me, w.type))}</span>` +
@@ -532,8 +541,8 @@ export class Hud {
       .map(([k, list]) => {
         const hp = list.reduce((n, u) => n + u.hp, 0) / list.length;
         // Réservoir, ou citerne, le plus bas du groupe.
-        const { flight, engine, tanker } = UNITS[k];
-        const low = tanker ? list.reduce((n, u) => Math.min(n, u.ammo), 1) : (flight || engine) && list[0].owner === this.viewer ? list.reduce((n, u) => Math.min(n, u.fuel), 1) : 1;
+        const { flight, engine } = UNITS[k];
+        const low = loadOf(UNITS[k]) > 0 ? list.reduce((n, u) => Math.min(n, u.ammo), 1) : (flight || engine) && list[0].owner === this.viewer ? list.reduce((n, u) => Math.min(n, u.fuel), 1) : 1;
         return `<button type="button" class="troop" data-kind="${k}" data-tip="${esc(UNITS[k].plural)} : cliquer pour ne garder qu'eux, Maj + clic pour les retirer"><img src="${this.portraits.get(k)}" alt="${esc(UNITS[k].plural)}"><b>${list.length}</b>${low < 1 ? `<s style="width:${Math.round(low * 100)}%"></s>` : ''}<i style="width:${Math.round(hp * 100)}%"></i></button>`;
       })
       .join('');
@@ -550,6 +559,7 @@ export class Hud {
     const sky = sel.orbit && b.built >= 1 && !broken && !cut ? this.orbitLine(sel.orbit, sel.mine) : this.rocketLine(sel);
     const state = !sel.mine ? (b.live ? sel.tag : `${sel.tag}, dernière position connue`) + (broken ? ', saboté' : cut ? ', piraté' : dark ? ', sans courant' : '') : broken ? broken : cut ? cut : site ? `En chantier, ${Math.floor(b.built * 100)} %` : dark ? 'À l’arrêt : pas assez de courant' : b.found ? "L'ennemi a reconnu ce leurre" : '';
     const q = sel.own?.queue ?? [];
+    const stocked = !site && b.fuel >= 0;
     const aging = sel.own?.research ?? 0;
     const works = sel.own?.study ?? null;
     const queue = q.length
@@ -566,10 +576,17 @@ export class Hud {
         : `<p class="desc">${esc(d.mask && !sel.mine ? FAKE : d.desc)}</p>`;
     const research = (aging > 0 ? `<p class="study">Passage à l'âge suivant, ${Math.floor(aging * 100)} %${this.meter(aging)}</p>` : '') + (works ? this.studyLine(works) : '');
     return (
-      `<div class="sheet"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}</div>` +
+      `<div class="sheet${stocked ? ' stocked' : ''}"><div><img class="portrait" src="${this.portraitOf(b.kind, b.owner)}" alt="">${this.gauge(site ? b.built : b.hp)}${stocked ? this.gauge(b.fuel / d.tank!, 'fuel') : ''}${stocked && d.parts ? this.gauge(b.parts / d.parts, 'spares') : ''}</div>` +
       `<div><h2>${esc(d.name)}</h2>${state ? `<p>${esc(state)}</p>` : ''}${sky}${research}${queue}` +
-      `<div class="facts"><span>Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.shield ? `<span>Protège à <b>${d.shield} cases</b></span>` : ''}${b.kind === 'market' && sel.mine && !site ? `<span>Camions <b>${this.trade.trucks}/${TRADER_MAX}</b></span><span>Cours <b>100 pétrole = ${Math.round(this.trade.price * 100)} acier</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
+      `<div class="facts"><span class="hull">Structure <b>${Math.ceil(b.hp * d.hp)}/${d.hp}</b></span>${stocked ? this.stockFacts(b) : ''}${d.weapon ? `<span>Portée <b>${String(d.weapon.range).replace('.', ',')}</b></span>` : ''}${d.jam ? `<span>Brouillage <b>${d.jam}</b></span>` : ''}${d.shield ? `<span>Protège à <b>${d.shield} cases</b></span>` : ''}${b.kind === 'market' && sel.mine && !site ? `<span>Camions <b>${this.trade.trucks}/${TRADER_MAX}</b></span><span>Cours <b>100 pétrole = ${Math.round(this.trade.price * 100)} acier</b></span>` : ''}${d.supply ? `<span>Courant fourni <b>${d.supply}</b></span>` : ''}${b.kind === 'hq' && sel.mine && this.electric ? `<span>Courant fourni <b>${BASE_POWER}</b></span>` : ''}${d.draw && (!d.boost || this.electric) ? `<span class="${dark ? 'dry' : ''}">${d.boost ? 'Courant en option' : 'Courant demandé'} <b>${d.draw}${d.boost ? ` (vitesse +${d.boost * 100} %)` : ''}</b></span>` : ''}${d.power && !sel.orbit && sel.mine && !site && !dark ? `<span>État <b>${sel.own && sel.own.charge > 0 ? `prêt dans ${Math.ceil(sel.own.charge / TPS)} s` : 'prêt'}</b></span>` : ''}</div></div></div>`
     );
+  }
+
+  /** Réservoir et pièces d'une base, et ce qui les remplit. */
+  private stockFacts(b: BuildingView): string {
+    const d = BUILDINGS[b.kind];
+    const line = (name: string, n: number, cap: number): string => `<span class="${n > cap * 0.25 ? '' : 'dry'}">${name} <b>${Math.floor(n)}/${cap}</b></span>`;
+    return `${line('Carburant', b.fuel, d.tank!)}${d.parts ? line('Pièces', b.parts, d.parts) : ''}<span>${b.piped ? 'Tuyau depuis un <b>derrick</b>' : 'Carburant livré par <b>camions-citernes</b>'}</span>`;
   }
 
   portrait(kind: UnitKind | BuildingKind): string {

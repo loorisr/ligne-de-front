@@ -226,14 +226,14 @@ describe('carburant', () => {
     const w = arena(7, [2, 2]);
     const field = built(w, 0, 'airfield', 20, 40);
     const plane = based(w, 'bomber', field);
-    w.players[0].oil = oil;
+    field.fuel = oil;
     w.step([as(0, { t: 'move', units: [plane.id], x: 45, y: 42 })]);
     let lowest = 1;
     for (let i = 0; i < sec(140) && !(plane.landed && i > sec(5)); i++) {
       w.step();
       lowest = Math.min(lowest, plane.fuel / UNITS.bomber.flight!.fuel);
     }
-    return { w, plane, lowest };
+    return { w, field, plane, lowest };
   };
 
   it("baisse en vol, et l'appareil rentre de lui-même avant la panne", () => {
@@ -244,15 +244,15 @@ describe('carburant', () => {
     expect(lowest).toBeLessThan(0.3);
   });
 
-  it('le plein se paie en pétrole, selon ce qui a été consommé', () => {
-    const { w, plane, lowest } = sortie(100);
+  it("le plein se prend dans le réservoir de l'aérodrome, selon ce qui a été consommé", () => {
+    const { w, field, plane, lowest } = sortie(80);
     run(w, UNITS.bomber.flight!.rearm + 5, [as(0, { t: 'stop', units: [plane.id] })]);
     expect(plane.fuel).toBe(UNITS.bomber.flight!.fuel);
-    expect(100 - w.players[0].oil).toBe(Math.ceil(UNITS.bomber.flight!.tank * (1 - lowest)));
+    expect(80 - field.fuel).toBe(Math.ceil(UNITS.bomber.flight!.tank * (1 - lowest)));
   });
 
-  it("sans pétrole, l'appareil attend au sol et le joueur est prévenu", () => {
-    const { w, plane } = sortie(0);
+  it("réservoir vide, l'appareil attend au sol et le joueur est prévenu", () => {
+    const { w, field, plane } = sortie(0);
     let warned = 0;
     for (let i = 0; i < sec(30); i++) {
       w.step();
@@ -267,10 +267,10 @@ describe('carburant', () => {
     w.step([as(0, { t: 'move', units: [plane.id], x: 45, y: 42 })]);
     run(w, 40);
     expect(plane.landed).toBe(true);
-    w.players[0].oil = 50;
+    field.fuel = 50;
     run(w, 40);
     expect(plane.landed).toBe(false);
-    expect(w.players[0].oil).toBeLessThan(50);
+    expect(field.fuel).toBeLessThan(50);
   });
 
   it('est gratuit en mode test', () => {

@@ -97,7 +97,7 @@ function parked(w: World, u: Unit): void {
     // Une base de drones sans courant ne recharge plus rien.
     if (!running(b)) return;
     if (u.def.armor === 'drone' && u.rearm > 1 && w.assets[u.owner].data && (w.tick + u.id) % DATA_BOOST === 0) u.rearm--;
-    if (--u.rearm === 0 && !refuel(w, u)) u.rearm = 1;
+    if (--u.rearm === 0 && !refuel(w, u, b)) u.rearm = 1;
     return;
   }
   if (u.hp < u.def.hp) {
@@ -119,18 +119,17 @@ function parked(w: World, u: Unit): void {
   }
 }
 
-/** Fait le plein et réarme. Faux si le pétrole manque : l'appareil attend au sol. */
-function refuel(w: World, u: Unit): boolean {
+/** Fait le plein sur le réservoir de la base, et réarme. Faux s'il est à sec : l'appareil attend au sol. */
+function refuel(w: World, u: Unit, b: Building): boolean {
   const f = u.def.flight!;
-  const p = w.players[u.owner];
   const need = Math.ceil(f.tank * (1 - u.fuel / f.fuel));
-  if (need > 0 && !p.free) {
-    if (p.oil < need) {
-      if (!u.dry) w.noteDry(u);
+  if (need > 0 && !w.players[u.owner].free) {
+    if (b.fuel < need) {
+      if (!u.dry) w.noteStock(b, 'noFuel');
       u.dry = true;
       return false;
     }
-    p.oil -= need;
+    b.fuel -= need;
   }
   u.dry = false;
   u.ammo = f.ammo;

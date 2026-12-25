@@ -7,12 +7,12 @@ Cette version contient cinq âges, une carte générée à partir d'un numéro, 
 | Âge | Unités | Nouveaux bâtiments |
 | --- | --- | --- |
 | Grande Guerre, 1914-1918 | Sapeur, fusilier, mitrailleuse, cavalier, espion, camion marchand, canon de 75, char d'assaut | Quartier général, dépôt, derrick, caserne, arsenal, marché, hôpital, casemate, tranchée, barbelés |
-| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, faux char, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique |
+| Guerre mécanisée, 1936-1945 | Fantassin, mitrailleuse légère, lance-roquettes, automitrailleuse, semi-chenillé, char moyen, char lourd, obusier de 105, canon antiaérien, camion-citerne, camion de pièces, faux char, chasseur, bombardier en piqué | Aérodrome, station radar, batterie antiaérienne, raffinerie, centrale électrique, base avancée |
 | Guerre froide, 1947-1989 | Fantassin d'assaut, mitrailleuse polyvalente, tireur antichar, tireur sol-air, blindé léger, char principal, lance-roquettes multiple, antiaérien mobile, hélicoptère armé, hélicoptère de transport, chasseur à réaction, avion d'attaque | Héliport, champ de mines, batterie de missiles, fausse batterie ; en option, silo intercontinental et batterie antimissile |
 | Guerre de précision, 1990-2010 | Fantassin équipé, tireur d'élite, équipe antichar, véhicule de combat, char composite, canon automoteur, hélicoptère d'attaque, avion de combat, avion furtif | Station satellite, rampe de missiles de croisière |
 | Guerre des drones, aujourd'hui | Fusilier moderne, équipe antidrone, pilote de drones, robot de combat, char de combat, brouilleur mobile, drone armé, drone de reconnaissance, drone longue portée | Base de drones, station de brouillage, datacenter |
 
-Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion marchand, le camion-citerne, le faux char, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
+Plusieurs de ces unités restent formées aux âges suivants, comme l'espion, le camion marchand, le camion-citerne, le camion de pièces, le faux char, le tireur sol-air, l'antiaérien mobile, les hélicoptères ou l'avion furtif.
 
 ## Lancer le jeu
 
@@ -156,9 +156,28 @@ Une case du menu rend tout gratuit et immédiat pour le joueur : bâtiments, uni
 Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, les canons tractés et les robots n'en ont pas.
 
 - **Barre jaune** : ce qui reste. Une goutte orange signale un véhicule presque à sec. En panne, il se traîne à 30 % de sa vitesse, mais tire encore.
-- Le plein se fait tout seul à moins de trois cases d'un **quartier général, dépôt, arsenal ou raffinerie**. Il se paie en pétrole : de 6 (automitrailleuse) à 20 (char lourd) pour un réservoir vide. Le bouton « Aller faire le plein » y conduit la sélection.
+- Le plein se fait tout seul à moins de trois cases d'un **quartier général, dépôt, arsenal ou raffinerie**. Il se paie en pétrole : de 6 (automitrailleuse) à 20 (char lourd) pour un réservoir vide. Le bouton « Aller faire le plein » y conduit la sélection. Une [base avancée](#base-avancée) le fait aussi, sur son propre stock.
 - Le **camion-citerne** (arsenal, 60 pétrole à bord) sert jusqu'à trois véhicules à la fois. Sans ordre, il va de lui-même vers ceux qui manquent de carburant, évite ceux qui sont sous le feu, et rentre se remplir. « Rester sur place » l'en empêche.
 - Un camion chargé **explose** quand il est détruit, et blesse tout le monde autour, amis compris.
+
+## Base avancée
+
+Un relais à bâtir derrière le front dès la Guerre mécanisée, une fois l'arsenal en place (170 acier, 40 pétrole).
+
+- À moins de cinq cases, elle **fait le plein** des véhicules et **répare** véhicules, canons et robots : quatre à la fois, à l'arrêt et sans tirer. Les soldats, eux, se soignent toujours à l'hôpital. Le bouton « Aller se faire réparer » y conduit les engins abîmés.
+- Elle vit sur ses stocks, 100 pétrole et 80 pièces. Livrée à moitié pleine, elle ne sert plus à rien une fois vide : couper sa route la neutralise aussi sûrement qu'un bombardement.
+- Le **carburant** vient d'un derrick ou d'une raffinerie à 12 cases au plus, par un tuyau, sinon des camions-citernes.
+- Les **pièces** viennent de l'arsenal, une pour 1 acier. Le **camion de pièces**, formé à la base avancée, en porte 40 et fait la navette tout seul.
+- Détruite, elle explose d'autant plus fort qu'il lui reste du carburant.
+
+### Ce que font les camions sans ordre
+
+| Où tu postes le camion-citerne | Ce qu'il fait |
+| --- | --- |
+| À l'arrière, près d'un point de remplissage | Sert les véhicules à court, puis livre les aérodromes, héliports et bases avancées sans derrick |
+| Au front | Reste avec les troupes et se remplit à la base avancée |
+
+Pour décider toi-même, choisis des camions puis touche la base (clic droit sur ordinateur) : ils la livrent en navette jusqu'à nouvel ordre. « Prendre à une base » fait l'inverse, pour porter son carburant ailleurs. Aucun camion n'approche d'une base sous le feu.
 
 ## Raffinerie et courant
 
@@ -170,8 +189,9 @@ Dès la Guerre mécanisée, les véhicules ont un réservoir. Le char de 1914, l
 ## Carburant des avions
 
 - Chaque appareil a un réservoir, affiché en jaune. Il rentre seul avant la panne sèche.
-- **Le plein se paie en pétrole** au retour à la base, au prorata de ce qui manque : de 8 (chasseur à hélice, drone armé) à 20 (avion furtif) pour un réservoir vide.
-- Sans pétrole, l'appareil **attend au sol**. Il repart dès que les derricks ont de quoi le remplir.
+- **Le plein se prend dans le réservoir de la base** : 80 pétrole à l'aérodrome, 60 à l'héliport. Il en faut de 8 (chasseur à hélice, drone armé) à 20 (avion furtif) pour un appareil vide.
+- Un derrick ou une raffinerie à **12 cases au plus** remplit ce réservoir par un tuyau. Le tracé s'affiche quand tu poses le bâtiment. Plus loin, ce sont les camions-citernes qui livrent.
+- Réservoir vide, l'appareil **attend au sol** jusqu'à la prochaine livraison.
 - Le drone de reconnaissance change de batterie sans pétrole. Les drones et missiles à aller simple tombent quand leur autonomie est épuisée.
 
 ## Aviation

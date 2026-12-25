@@ -10,7 +10,7 @@ Ce qui manque à *Ligne de front* par rapport à Age of Empires, à Empire Earth
 | 2 | Expérience des unités | petit | Donne une raison de replier ses troupes plutôt que de les perdre |
 | 3 | Nations | moyen | Change chaque partie, surtout à plusieurs |
 
-Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée, le missile intercontinental et le jeu en ligne à plusieurs, avec retour en partie, messages et sauvegarde commune, décrits dans le [README](README.md).
+Déjà faits : les améliorations à rechercher, l'espion, le transport de troupes, le datacenter, les satellites, les leurres, le commerce, la diplomatie négociée, le missile intercontinental, le jeu en ligne à plusieurs, avec retour en partie, messages et sauvegarde commune, et la base avancée avec ses camions, décrits dans le [README](README.md).
 
 ## Les quatre ajouts demandés
 
@@ -60,6 +60,7 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 ## Par rapport à la vraie guerre
 
 - **Transport de troupes** : fait, avec les blindés et les hélicoptères. À voir ensuite : évacuer les blessés vers l'hôpital, tirer depuis le véhicule, parachutistes, canon accroché sous l'hélicoptère.
+- **Base avancée** : faite, avec ses stocks de carburant et de pièces. À voir ensuite : y poser et y ravitailler des hélicoptères, la démonter pour la déplacer, soigner les fantassins sur place.
 - **Munitions d'artillerie** : des obus comptés, livrés par camion comme le carburant.
 - **Leurres** : faits, avec le faux char et la fausse batterie. À voir ensuite : faux aérodrome, drones-appâts qui vident les batteries de missiles, fusées éclairantes des hélicoptères contre les missiles.
 - **Nuit et météo**, écartées pour l'instant : vue réduite sans vision thermique, avions cloués au sol par l'orage, boue qui ralentit les roues.
@@ -71,7 +72,7 @@ Déjà faits : les améliorations à rechercher, l'espion, le transport de troup
 
 ## Ce qu'il faut garder
 
-- Chaque ajout doit créer un **choix**, pas une corvée. Ce qui se répète s'automatise, comme les camions-citernes.
+- Chaque ajout doit créer un **choix**, pas une corvée. Ce qui se répète s'automatise, comme les tournées des camions.
 - Tout doit se jouer **au doigt** sur un téléphone.
 - L'**IA** doit savoir s'en servir et s'en défendre avant que l'ajout soit livré.
 - Le moteur reste **déterministe**, sans quoi le jeu à plusieurs casse. Les tests de `tests/longue.test.ts` le vérifient à travers un réseau simulé.
