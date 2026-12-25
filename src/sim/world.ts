@@ -47,7 +47,7 @@ import { cmdAsat, cmdOrbit, dataYield, hack, noAssets, startPass, updateAssets, 
 import { canPlace, nearestNode, updateUnit } from './orders';
 import { Rng } from './rng';
 import { canInfiltrate, mission } from './spy';
-import { blast, running, serveStation, updatePower } from './supply';
+import { blast, canSupply, running, serveStation, updatePower, updateStock } from './supply';
 import { calmPrice, cmdTrade, exchange, startTrading, tradersFull } from './trade';
 import { armorFactor, nextLevel, updateStudy, yieldFactor, type TechLevels } from './tech';
 import { cmdBoard, cmdUnload, dropOne, riding, wreck } from './transport';
@@ -583,6 +583,12 @@ export class World {
       case 'trade':
         cmdTrade(this, player, this.ownUnits(player, cmd.units), { market: cmd.market ?? 0, post: cmd.post ?? -1 }, cmd.queue === true);
         break;
+      case 'supply': {
+        const b = this.getBuilding(cmd.building);
+        if (!b) break;
+        for (const u of this.ownUnits(player, cmd.units)) if (canSupply(this, u, b, cmd.give === true)) this.giveOrder(u, { k: 'supply', building: b.id, give: cmd.give === true }, cmd.queue);
+        break;
+      }
       case 'mood':
       case 'diplo':
       case 'gift':
@@ -875,7 +881,13 @@ export class World {
     if (this.tick % 20 === 0) calmPrice(this);
     this.updateEconomy();
     this.grid.rebuild(this.units);
-    if (this.maxAge > 1) for (const b of this.solid) if (b.def.station && b.done && b.hp > 0) serveStation(this, b);
+    if (this.maxAge > 1) {
+      for (const b of this.solid) {
+        if (!b.done || b.hp <= 0) continue;
+        if (b.def.tank) updateStock(this, b);
+        if (b.def.station) serveStation(this, b);
+      }
+    }
     if (this.maxAge > 2) this.updateJammers();
     landShells(this);
     if (this.config.icbm) updateStrikes(this);
@@ -916,12 +928,12 @@ export class World {
     this.notice(u.owner, 'jammed', u.x, u.y);
   }
 
-  /** Prévient que des appareils restent cloués au sol, faute de pétrole. */
-  noteDry(u: Unit): void {
-    const p = this.players[u.owner];
-    if (this.tick - (p.lastNotice.noFuel ?? -9999) < sec(30)) return;
-    p.lastNotice.noFuel = this.tick;
-    this.notice(u.owner, 'noFuel', u.x, u.y);
+  /** Prévient qu'un aérodrome ou une base avancée n'a plus de quoi servir ceux qui attendent. */
+  noteStock(b: Building, code: 'noFuel' | 'noParts'): void {
+    const p = this.players[b.owner];
+    if (this.tick - (p.lastNotice[code] ?? -9999) < sec(40)) return;
+    p.lastNotice[code] = this.tick;
+    this.notice(b.owner, code, b.cx, b.cy, b.kind);
   }
 
   /** Un véhicule vient de tomber en panne sèche. */
@@ -1042,6 +1054,8 @@ export class World {
     this.players[b.owner].stats.trained++;
     this.emit({ t: 'trained', id: u.id, kind, owner: b.owner });
     if (u.def.trader) return startTrading(this, u);
+    // Les pièces viennent de l'arsenal : le camion part les chercher.
+    if (u.def.spares) u.ammo = 0;
     if (b.rally) {
       const node = kind === 'worker' && b.rally.node ? this.getNode(b.rally.node) : null;
       if (node) {
@@ -1134,6 +1148,7 @@ export class World {
         this.map.version++;
       }
       if (b.kind === 'refinery' && b.done) blast(this, b.owner, b.cx, b.cy, 1.8);
+      if (b.kind === 'fob' && b.done) blast(this, b.owner, b.cx, b.cy, (1.5 * b.fuel) / b.def.tank!);
       this.emit({ t: 'collapse', kind: b.kind, x: b.cx, y: b.cy, owner: b.owner });
       if (b.kind === 'icbm') this.emit({ t: 'silo', stage: 'lost', owner: b.owner, x: b.cx, y: b.cy });
     }
@@ -1223,7 +1238,7 @@ export class World {
       mix(u.orders.length);
       if (u.def.flight) mix(u.fuel * 64 + u.ammo);
       if (u.def.engine) mix(u.fuel);
-      if (u.def.tanker) mix(u.ammo);
+      if (u.def.tanker || u.def.spares) mix(u.ammo);
       if (u.def.trader) mix(u.carry * 2 + (u.returning ? 1 : 0));
       if (this.maxAge > 2) mix(u.jam * 1024 + u.aps * 2 + (u.fiber ? 1 : 0));
       if (u.def.spy) mix(u.inside * 1024 + u.cover + u.prep);
@@ -1241,6 +1256,7 @@ export class World {
       if (b.sat !== 'watch') mix(b.sat === 'nav' ? 1 : 2);
       if (b.study || b.sabotage > 0) mix(b.studied * 4096 + b.sabotage);
       if (b.def.draw && this.maxAge > 1) mix(b.powered ? 1 : 0);
+      if (b.def.tank) mix(b.fuel * 1024 + b.parts);
     }
     return h >>> 0;
   }
@@ -1302,6 +1318,7 @@ const RANK: Record<UnitKind, number> = {
   aav: 4,
   jammer: 4,
   truck: 5,
+  spares: 5,
   trader: 5,
   spy: 6,
   operator: 5,

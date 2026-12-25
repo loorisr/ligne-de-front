@@ -1,10 +1,10 @@
-import { ASAT_COST, BUILDINGS, MAX_POP, TECH_IDS, TECHS, UNITS, sec, type AgeId, type BuildingKind, type TechId, type UnitKind } from '../sim/data';
+import { ASAT_COST, BUILDINGS, FOB_RANGE, MAX_POP, PIPE_RANGE, TECH_IDS, TECHS, UNITS, sec, type AgeId, type BuildingKind, type TechId, type UnitKind } from '../sim/data';
 import { canHit } from '../sim/combat';
 import { distToRect, type Building, type Unit } from '../sim/entities';
 import { asatTarget } from '../sim/orbit';
 import { lootOf } from '../sim/spy';
 import { canRide } from '../sim/transport';
-import { lit } from '../sim/supply';
+import { lit, mendable } from '../sim/supply';
 import { nextLevel } from '../sim/tech';
 import { lineTiles } from '../sim/geometry';
 import { OVERLAY_TRENCH } from '../sim/map';
@@ -56,8 +56,10 @@ interface Level {
   swarm: number;
   robots: number;
   jammers: number;
-  /** Camions-citernes au plus. */
+  /** Camions-citernes au plus, sans compter celui des livraisons. */
   trucks: number;
+  /** Base avancée derrière la ligne de défense : les véhicules abîmés s'y replient sous cette part de leur santé. 0 : aucune. */
+  retreat: number;
   /** Améliorations étudiées en même temps, et niveau le plus haut visé. */
   studies: number;
   /** Aucune étude avant ce tic. */
@@ -120,6 +122,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     robots: 2,
     jammers: 0,
     trucks: 1,
+    retreat: 0,
     studies: 1,
     studyAt: sec(480),
     spies: 0,
@@ -168,6 +171,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     robots: 4,
     jammers: 1,
     trucks: 2,
+    retreat: 0.3,
     studies: 2,
     studyAt: sec(330),
     spies: 1,
@@ -216,6 +220,7 @@ export const LEVELS: Record<Difficulty, Level> = {
     robots: 6,
     jammers: 2,
     trucks: 3,
+    retreat: 0.35,
     studies: 3,
     studyAt: sec(300),
     spies: 2,
@@ -244,6 +249,9 @@ type Phase = 'gather' | 'stage' | 'assault';
 
 const thirsty = (u: Unit): boolean => u.def.engine !== undefined && u.fuel < u.def.engine.range * 0.3;
 
+/** Réservoir qui compte sur les camions-citernes. */
+const needsTruck = (b: Building): boolean => b.def.tank !== undefined && b.done && !b.piped;
+
 /** Intérêt d'un bâtiment pour nos bombardiers. */
 const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   airfield: 11,
@@ -268,6 +276,7 @@ const BOMB_VALUE: Partial<Record<BuildingKind, number>> = {
   datacenter: 12,
   icbm: 18,
   abm: 9,
+  fob: 8,
 };
 
 /** Intérêt d'un bâtiment pour nos espions. */
@@ -291,6 +300,7 @@ const SPY_VALUE: Partial<Record<BuildingKind, number>> = {
   hq: 3,
   icbm: 14,
   abm: 8,
+  fob: 7,
 };
 
 /** Ce que coûte à l'ennemi la perte du courant dans chaque bâtiment. */
@@ -398,14 +408,15 @@ export class AiBrain {
     const away = w.config.icbm ? this.doom.evacuate(w, own, out) : null;
     const mine = away && away.size > 0 ? own.filter((u) => !away.has(u.id)) : own;
     const workers = mine.filter((u) => u.kind === 'worker');
-    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy && !u.def.mask && !u.def.trader);
+    const bases = w.solid.filter((b) => b.owner === this.player);
+    const porter = this.age > 1 ? this.haul(mine, bases, out) : 0;
+    const army = mine.filter((u) => u.kind !== 'worker' && !u.def.flight && !u.def.spy && !u.def.mask && !u.def.trader && !u.def.spares && u.id !== porter);
     const spies = mine.filter((u) => u.def.spy);
     const planes = mine.filter((u) => u.def.flight && !u.def.auto);
     if (w.players[this.player].age !== this.age) {
       this.age = w.players[this.player].age;
       this.agedAt = w.tick;
     }
-    const bases = w.solid.filter((b) => b.owner === this.player);
     this.scout(w);
     this.diplomat?.think(w, army.reduce((n, u) => n + u.def.pop, 0), out);
     let saving = this.economy(w, workers, army.length, bases, out);
@@ -420,6 +431,7 @@ export class AiBrain {
     if (this.age >= 4) this.powers(w, army, bases, saving, out);
     if (w.config.icbm) this.doom.fire(w, bases, this.known, w.tick - this.lastDefend < sec(20), this.diplomat?.temper === 'fierce', out);
     if (this.age > 1) this.refuel(army, bases, out);
+    if (this.age > 1) this.mend(army, bases, out);
     if (this.level.spies > 0) this.espionage(w, spies, bases, out);
     return out;
   }
@@ -512,6 +524,7 @@ export class AiBrain {
       if (raided && count('flaktower') < (this.level.fortify ? 2 : 1)) plan.unshift('flaktower');
       if (count('airfield') < 1 && done('arsenal') >= 1) plan.push('airfield');
       if (count('refinery') < 1 && done('derrick') >= Math.min(2, this.level.derricks) && done('arsenal') >= 1) plan.push('refinery');
+      if (this.level.retreat > 0 && count('fob') < 1 && done('airfield') >= 1 && w.units.filter((u) => u.owner === this.player && u.def.engine).length >= 3) plan.push('fob');
       if (this.level.fortify && count('radar') < 1 && done('airfield') >= 1) plan.push('radar');
       if (count('airfield') < this.level.airfields && done('radar') >= 1) plan.push('airfield');
       if (wells && this.level.fortify && count('derrick') < this.level.derricks + (p.age >= 3 ? 2 : 1) && done('airfield') >= 1) plan.push('derrick');
@@ -676,6 +689,11 @@ export class AiBrain {
       const f = this.frontPoint(w, home);
       cx = f.x + this.rng.range(-6, 6);
       cy = f.y + this.rng.range(-6, 6);
+    } else if (kind === 'fob') {
+      // Juste derrière la ligne de défense : l'armée au repos y est réparée sans bouger.
+      const f = this.frontPoint(w, home);
+      cx = home.cx + (f.x - home.cx) * 0.8;
+      cy = home.cy + (f.y - home.cy) * 0.8;
     } else if (kind === 'dummysam') {
       // Sur un flanc, entre la ligne de défense et la base.
       const f = this.frontPoint(w, home);
@@ -686,7 +704,9 @@ export class AiBrain {
     const toC = map.size / 2;
     let best: [number, number] | null = null;
     let bestS = Infinity;
-    const ahead = kind === 'pillbox' || kind === 'dummysam';
+    const ahead = kind === 'pillbox' || kind === 'dummysam' || kind === 'fob';
+    // Un réservoir relié à un derrick se passe de camions.
+    const wells = def.tank && !ahead ? bases.filter((b) => b.done && (b.kind === 'derrick' || b.kind === 'refinery')) : [];
     const R = kind === 'depot' || ahead ? 6 : 16;
     for (let ty = Math.floor(cy) - R; ty <= cy + R; ty++) {
       for (let tx = Math.floor(cx) - R; tx <= cx + R; tx++) {
@@ -700,7 +720,8 @@ export class AiBrain {
           // Ne pas gêner la récolte.
           if (map.steel.some((n) => n.amount > 0 && distToRect(n.x + 0.5, n.y + 0.5, tx, ty, def.w, def.h) < 3)) continue;
         }
-        const s = d + 0.15 * Math.sqrt((mx - toC) ** 2 + (my - toC) ** 2) + this.rng.float();
+        const dry = wells.length > 0 && !wells.some((b) => distToRect(b.cx, b.cy, tx, ty, def.w, def.h) <= PIPE_RANGE);
+        const s = d + (dry ? 20 : 0) + 0.15 * Math.sqrt((mx - toC) ** 2 + (my - toC) ** 2) + this.rng.float();
         if (s < bestS) {
           bestS = s;
           best = [tx, ty];
@@ -872,9 +893,15 @@ export class AiBrain {
     const shops = modern ? [...bases].sort((a, b) => Number(b.kind === 'arsenal') - Number(a.kind === 'arsenal') || a.id - b.id) : bases;
     let tankFund = 0;
     const engines = army.filter((u) => u.def.engine).length;
-    const trucks = engines >= 2 ? Math.min(this.level.trucks, Math.ceil(engines / 6)) : 0;
+    const tankers = w.units.filter((u) => u.owner === this.player && u.def.tanker).length + queued('truck');
+    const spares = w.units.filter((u) => u.owner === this.player && u.def.spares).length + queued('spares');
+    const trucks = (engines >= 2 ? Math.min(this.level.trucks, Math.ceil(engines / 6)) : 0) + (bases.some(needsTruck) ? 1 : 0);
     for (const b of shops) {
       if (!b.done || b.kind === 'hq' || b.kind === 'market' || b.def.trains.length === 0) continue;
+      if (b.kind === 'fob') {
+        if (spares < 1) order(b, 'spares', 0);
+        continue;
+      }
       if (!b.rally && home && !b.def.stands) {
         const f = this.frontPoint(w, home);
         out.push({ t: 'rally', building: b.id, x: f.x, y: f.y });
@@ -905,7 +932,7 @@ export class AiBrain {
         } else if (army.length >= 6 && count('kamikaze') < this.level.swarm) order(b, 'kamikaze', reserve);
       } else if (b.kind === 'barracks' && army.length >= this.level.firstWave && spies.length + queued('spy') < this.level.spies && w.tick > this.level.peace + sec(150) && w.tick - this.spyLost > sec(100) && order(b, 'spy', reserve)) {
         continue;
-      } else if (b.kind === 'arsenal' && modern && has('truck') < trucks && order(b, 'truck', 0)) {
+      } else if (b.kind === 'arsenal' && modern && tankers < trucks && order(b, 'truck', 0)) {
         continue;
       } else if (b.kind === 'arsenal' && modern && army.length >= 8 && w.tick - this.dummyTick > sec(25) && this.dummies + queued('dummy') < this.level.decoys && b.queue.length === 0 && order(b, 'dummy', reserve + 320)) {
         this.dummyTick = w.tick;
@@ -1111,6 +1138,32 @@ export class AiBrain {
         }
       }
       if (best && bestD > 2) out.push({ t: 'move', units: [u.id], x: best.cx, y: best.cy });
+    }
+  }
+
+  /** Un camion-citerne reste à l'arrière pour les réservoirs sans derrick. Il se débrouille seul : il suffit de ne pas l'emmener à l'assaut. */
+  private haul(mine: Unit[], bases: Building[], out: Command[]): EntityId {
+    if (!bases.some(needsTruck)) return 0;
+    const u = mine.find((x) => x.def.tanker);
+    const home = bases.find((b) => b.kind === 'hq') ?? bases[0];
+    if (!u) return 0;
+    if (u.orders.length === 0 && !u.target && !u.returning && (u.guardX - home.cx) ** 2 + (u.guardY - home.cy) ** 2 > 18 * 18) out.push({ t: 'move', units: [u.id], x: home.cx, y: home.cy });
+    return u.id;
+  }
+
+  /** Les véhicules trop abîmés quittent l'assaut pour la base avancée. */
+  private mend(army: Unit[], bases: Building[], out: Command[]): void {
+    const b = bases.find((x) => x.kind === 'fob' && x.done && x.sabotage <= 0 && x.parts >= 10);
+    if (!b) return;
+    for (const u of army) {
+      if (!mendable(u) || u.def.tanker || u.cargo.length > 0 || u.hp > u.def.hp * this.level.retreat) continue;
+      if (distToRect(u.x, u.y, b.tx, b.ty, b.def.w, b.def.h) < FOB_RANGE - 1) continue;
+      const o = u.orders[0];
+      if (o?.k === 'move' && !o.attack && (o.x - b.cx) ** 2 + (o.y - b.cy) ** 2 < 36) continue;
+      this.force.delete(u.id);
+      this.hunt.delete(u.id);
+      const d = Math.sqrt((u.x - b.cx) ** 2 + (u.y - b.cy) ** 2) || 1;
+      out.push({ t: 'move', units: [u.id], x: b.cx + ((u.x - b.cx) / d) * 3, y: b.cy + ((u.y - b.cy) / d) * 3 });
     }
   }
 

@@ -261,6 +261,9 @@ input:focus-visible {
 .gauge i.fuel {
   background: #e3c069;
 }
+.gauge i.spares {
+  background: #9cc3d9;
+}
 .gauge i.low {
   background: #e0a03a;
 }
@@ -1507,6 +1510,11 @@ input:focus-visible {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* Base à réservoir : les stocks en chiffres, la structure en jauge. */
+  .stocked .reserve,
+  .stocked .hull {
+    display: none;
   }
   .facts {
     gap: 0 12px;

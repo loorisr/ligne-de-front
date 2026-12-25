@@ -120,6 +120,8 @@ export type Command =
   | { t: 'exchange'; building: EntityId; want: Good }
   /** Camions marchands : vers le marché d'un partenaire, ou un poste frontière. */
   | { t: 'trade'; units: EntityId[]; market?: EntityId; post?: number; queue?: boolean }
+  /** Camions-citernes et camions de pièces : approvisionner ce bâtiment (`give`), ou s'y remplir. */
+  | { t: 'supply'; units: EntityId[]; building: EntityId; give: boolean; queue?: boolean }
   /** Pour accepter, les contreparties répètent celles de l'offre lue : elle a pu changer entre-temps. */
   | { t: 'diplo'; to: PlayerId; act: DiploAct; steel?: number; oil?: number; against?: PlayerId }
   /** Une IA fait savoir ce qu'elle pense d'un camp. */
@@ -145,7 +147,9 @@ export type NoticeCode =
   | 'noStand'
   | 'noBase'
   | 'jammed'
+  /** Réservoir ou stock de pièces vide, avec le bâtiment concerné. */
   | 'noFuel'
+  | 'noParts'
   | 'dryTank'
   | 'noPower'
   | 'notReady'

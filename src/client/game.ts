@@ -1,8 +1,9 @@
-import { ABM_MAX, AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FALLOUT_HURT, FIBER_RANGE, HACK_TICKS, ICBM_FLIGHT, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, MEN_LOT, OIL_LOT, SPY_MAX, TECHS, techsAt, TPS, TRADER_MAX, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
+import { ABM_MAX, AGES, AGE_UP, ASAT_COST, BUILDINGS, CLIENT_RANGE, FALLOUT_HURT, FIBER_RANGE, FOB_RANGE, HACK_TICKS, ICBM_FLIGHT, nextAge, SABOTAGE_TICKS, SATS, SAT_KINDS, SAT_LAUNCH, SAT_LOST, MEN_LOT, OIL_LOT, PIPE_RANGE, SPY_MAX, TECHS, techsAt, TPS, TRADER_MAX, trainable, UNITS, weaponOf, type AgeId, type BuildingKind, type Cost, type TechId, type UnitKind } from '../sim/data';
 import { distToRect } from '../sim/entities';
 import { allowed, wayOut } from '../sim/icbm';
-import { F_FIBER, F_FLYING, F_INSIDE, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type Snapshot } from '../sim/snapshot';
+import { F_FIBER, F_FLYING, F_INSIDE, ORDER_LABELS, type Cargo, type Intel, type MyState, type OrbitView, type OwnBuilding, type Snapshot } from '../sim/snapshot';
 import { passPath, passWidth } from '../sim/orbit';
+import { loadOf } from '../sim/supply';
 import { nextLevel } from '../sim/tech';
 import { purchase, sale, wages } from '../sim/trade';
 import type { Command, GameConfig, Good, MissionAct, NoticeCode, Relation, SignalKind, SimEvent } from '../sim/types';
@@ -43,17 +44,17 @@ const BUILD_SLOTS: BuildingKind[] = [
   'trench', 'wire', 'pillbox', 'flaktower',
 ];
 /** Pages suivantes, dès que la partie dépasse la Grande Guerre. */
-const POWER_SLOTS: BuildingKind[] = ['market', 'powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter', 'icbm'];
+const POWER_SLOTS: BuildingKind[] = ['market', 'powerplant', 'refinery', 'heliport', 'satellite', 'silo', 'dronepad', 'datacenter', 'fob', 'icbm'];
 const GUARD_SLOTS: BuildingKind[] = ['flaktower', 'sam', 'mines', 'dummysam', 'jamtower', 'abm'];
 /** Ce que chaque âge apporte : chantiers annoncés à l'arrivée, puis résumé du bouton. */
 const AGE_NEWS: Record<number, string> = {
-  2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie et l'aérodrome. Les véhicules ont désormais besoin de carburant. L'arsenal fabrique de faux chars",
+  2: "les sapeurs peuvent bâtir la centrale électrique, la raffinerie, l'aérodrome et la base avancée. Les véhicules ont désormais besoin de carburant. L'arsenal fabrique de faux chars",
   3: "les sapeurs peuvent bâtir l'héliport, la batterie de missiles, de fausses batteries et des champs de mines",
   4: 'les sapeurs peuvent bâtir la station satellite et la rampe de missiles de croisière',
   5: 'les sapeurs peuvent bâtir la base de drones, la station de brouillage et le datacenter',
 };
 const AGE_GAINS: Record<number, string> = {
-  2: 'nouveaux blindés, avions, radar, défense antiaérienne, raffinerie, centrale électrique, camions-citernes, faux chars',
+  2: 'nouveaux blindés, avions, radar, défense antiaérienne, raffinerie, centrale électrique, camions-citernes, base avancée, faux chars',
   3: 'hélicoptères, avions à réaction, lance-roquettes multiples, missiles sol-air, mines, fausses batteries',
   4: "avion furtif, hélicoptère d'attaque, satellites, missiles de croisière, tireur d'élite",
   5: 'drones et leurs pilotes, brouillage, robots, datacenter et cyberattaques',
@@ -86,7 +87,8 @@ const NOTICES: Record<NoticeCode, string> = {
   baseUnderAttack: 'Notre base est attaquée',
   built: 'Construction terminée',
   nodeEmpty: 'Gisement épuisé, des sapeurs sont inactifs',
-  noFuel: 'Plus assez de pétrole pour faire le plein : des appareils restent au sol',
+  noFuel: 'Réservoir vide : envoie un camion-citerne',
+  noParts: 'Plus de pièces à la base avancée : envoie un camion de pièces',
   notReady: 'Pas encore prêt',
   dryTank: "Véhicule en panne sèche : envoie un camion-citerne ou ramène-le près d'un dépôt",
   noPower: 'Courant insuffisant : construis une centrale électrique',
@@ -114,6 +116,8 @@ const NOTICES: Record<NoticeCode, string> = {
 };
 
 const $ = (id: string): HTMLElement => document.getElementById(id)!;
+/** Ordre affiché d'un camion en pleine livraison. */
+const DELIVERING = ORDER_LABELS.indexOf('Approvisionne une base');
 /** Fantassins qui peuvent monter dans un véhicule. */
 const rides = (k: UnitKind): boolean => UNITS[k].armor === 'infantry' && !UNITS[k].spy;
 
@@ -940,12 +944,13 @@ export class Game {
       const [full, craft, base] = STAND_NOUNS[kind]!;
       text = `${full} : ${BUILDINGS[kind].stands!.length} ${craft} au maximum par ${base}`;
     }
+    if (code === 'noFuel' && kind) text = `${BUILDINGS[kind].name} à sec : ${this.has('derrick') || this.has('refinery') ? 'envoie un camion-citerne' : 'il te faut du pétrole'}`;
     if (code === 'noPower' && kind) text = `Courant insuffisant, à l'arrêt : ${BUILDINGS[kind].name.toLowerCase()}. Construis une centrale électrique`;
     const alarm = code === 'underAttack' || code === 'baseUnderAttack' || code === 'noBase' || code === 'spySeen' || code === 'spyFound' || code === 'hacked';
     if (code === 'spyReady' && kind) text = `Espion en place (${BUILDINGS[kind].name.toLowerCase()}) : sabote, vole ou écoute`;
     const lack = code === 'noSteel' ? 'steel' : code === 'noOil' ? 'oil' : code === 'noMen' ? 'men' : code === 'popCap' ? 'pop' : null;
     if (lack) this.hud.flashLack(lack);
-    this.hud.toast(text, alarm || lack !== null || code === 'badPlace' || code === 'noFuel' || code === 'dryTank' || code === 'noPower');
+    this.hud.toast(text, alarm || lack !== null || code === 'badPlace' || code === 'noFuel' || code === 'noParts' || code === 'dryTank' || code === 'noPower');
     if (x !== undefined && y !== undefined) {
       this.lastAlert = { x, y, tick: this.tick };
       if (alarm) this.minimap.alert(x, y);
@@ -1032,6 +1037,8 @@ export class Game {
     if (found.some((u) => u.kind !== 'spy')) found = found.filter((u) => u.kind !== 'spy');
     // Un camion marchand garde sa route.
     if (found.some((u) => !UNITS[u.kind].trader)) found = found.filter((u) => !UNITS[u.kind].trader);
+    // Un camion de pièces fait ses tournées tout seul.
+    if (found.some((u) => !UNITS[u.kind].spares)) found = found.filter((u) => !UNITS[u.kind].spares);
     // Un leurre reste où on l'a posé.
     if (found.some((u) => !UNITS[u.kind].mask)) found = found.filter((u) => !UNITS[u.kind].mask);
     const ids = found.map((u) => u.id);
@@ -1048,7 +1055,7 @@ export class Game {
   }
 
   selectArmy(): void {
-    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].mask && !UNITS[u.kind].trader && !UNITS[u.kind].flight).map((u) => u.id));
+    this.select([...this.view.units.values()].filter((u) => u.owner === this.viewer && u.kind !== 'worker' && !(u.flags & F_INSIDE) && !UNITS[u.kind].spy && !UNITS[u.kind].mask && !UNITS[u.kind].trader && !UNITS[u.kind].flight && !UNITS[u.kind].spares && u.order !== DELIVERING).map((u) => u.id));
   }
 
   /** Tous les appareils, ou seulement certains modèles. Les FPV en vol restent à leurs pilotes. */
@@ -1085,6 +1092,40 @@ export class Game {
     this.view.ping(b.tx + w / 2, b.ty + h / 2, '#f3ead2');
     this.audio.play('order');
     return true;
+  }
+
+  /** Camions-citernes et camions de pièces de la sélection. */
+  private haulers(): UnitView[] {
+    return this.commandable().filter((u) => loadOf(UNITS[u.kind]) > 0);
+  }
+
+  /** Ce bâtiment intéresse-t-il un des camions choisis ? `give` : y livrer, sinon s'y remplir. */
+  private depotFor(b: BuildingView, units: UnitView[], give: boolean): UnitView[] {
+    const d = BUILDINGS[b.kind];
+    if (b.built < 1 || (give ? this.stance(b.owner) !== 'ally' : b.owner !== this.viewer)) return [];
+    return units.filter(({ kind }) => {
+      const store = UNITS[kind].tanker ? d.tank !== undefined : d.parts !== undefined;
+      return store || (!give && (UNITS[kind].tanker ? d.station === true : b.kind === 'arsenal'));
+    });
+  }
+
+  /** Envoie les camions choisis livrer le bâtiment sous ce point, ou s'y remplir. Faux s'ils n'ont rien à y faire. */
+  supplyAt(px: number, py: number, give: boolean, queue: boolean): boolean {
+    const p = this.view.pick(px, py);
+    const b = p && this.view.buildingAt(p.x, p.y);
+    const trucks = b ? this.depotFor(b, this.haulers(), give) : [];
+    if (!b || trucks.length === 0) return false;
+    this.send({ t: 'supply', units: trucks.map((u) => u.id), building: b.id, give, queue });
+    this.view.ping(b.tx + BUILDINGS[b.kind].w / 2, b.ty + BUILDINGS[b.kind].h / 2, '#f0c65a');
+    this.audio.play('order');
+    return true;
+  }
+
+  /** Consigne pendant qu'on pose un bâtiment à réservoir : relié à un derrick, ou livré par camion. */
+  pipeHint(kind: BuildingKind, tiles: { x: number; y: number }[]): string | null {
+    const { name, tank, w, h } = BUILDINGS[kind];
+    if (!tank || tiles.length === 0) return null;
+    return this.view.wellNear(tiles[0].x, tiles[0].y, w, h) ? `${name} : un derrick proche remplira son réservoir par tuyau` : `${name} : pas de derrick à moins de ${PIPE_RANGE} cases, il faudra des camions-citernes`;
   }
 
   /** Un de nos transports sous ce point, s'il n'est pas lui-même choisi. */
@@ -1207,6 +1248,8 @@ export class Game {
       this.audio.play('order');
       return;
     }
+    // Des camions seuls : livrer une base, ou se remplir là où l'on fait le plein.
+    if (units.every((u) => loadOf(UNITS[u.kind]) > 0) && (this.supplyAt(px, py, true, queue) || this.supplyAt(px, py, false, queue))) return;
     const workers = units.filter((u) => u.kind === 'worker').map((u) => u.id);
     if (workers.length > 0) {
       const others = units.filter((u) => u.kind !== 'worker').map((u) => u.id);
@@ -1303,7 +1346,9 @@ export class Game {
     const ride = mine && isUnit(hit) && UNITS[hit.kind].seats !== undefined && this.view.selected.size > 0 && this.commandable().every((u) => u.kind === 'worker');
     // Au marché, des camions marchands reprennent la route.
     const depot = mine && !isUnit(hit) && hit.kind === 'market' && this.view.selected.size > 0 && this.commandable().length > 0 && this.commandable().every((u) => UNITS[u.kind].trader);
-    if ((mine && !site && !ride && !depot) || this.view.selected.size === 0) this.selectHit(hit, false);
+    // De même, des camions livrent la base touchée, ou s'y remplissent.
+    const load = mine && !isUnit(hit) && this.haulers().length > 0 && this.haulers().length === this.commandable().length && this.depotFor(hit, this.haulers(), true).length > 0;
+    if ((mine && !site && !ride && !depot && !load) || this.view.selected.size === 0) this.selectHit(hit, false);
     else this.contextOrder(px, py, false);
   }
 
@@ -1544,7 +1589,9 @@ export class Game {
           this.stopButton(1, ids),
         ];
       }
-      const trucks = units.every((u) => UNITS[u.kind].tanker);
+      const trucks = units.every((u) => loadOf(UNITS[u.kind]) > 0);
+      const parts = units.every((u) => UNITS[u.kind].spares);
+      if (trucks) list.push(...this.haulButtons(units, parts));
       if (!trucks) list.push({
         slot: 0,
         title: "Marche d'attaque",
@@ -1553,28 +1600,39 @@ export class Game {
         active: this.input.mode?.t === 'attack',
         run: () => this.input.toggleMode({ t: 'attack' }),
       });
-      list.push(trucks ? { ...this.stopButton(1, ids), title: 'Ravitailler les environs', icon: ICONS.tanker, desc: `Sert seul les véhicules à court dans un rayon de ${CLIENT_RANGE} cases et rentre se remplir.` } : this.stopButton(1, ids));
+      list.push(trucks ? { ...this.stopButton(1, ids), title: parts ? 'Tournée automatique' : 'Ravitailler tout seul', icon: ICONS.tanker, desc: parts ? "Charge à l'arsenal et livre les bases avancées qui manquent de pièces." : `Sert les véhicules à court dans un rayon de ${CLIENT_RANGE} cases. À l'arrière, livre aussi les bases sans derrick ; au front, se remplit à la base avancée.` } : this.stopButton(1, ids));
       list.push({
         slot: 2,
         title: trucks ? 'Rester sur place' : 'Tenir la position',
-        desc: trucks ? "Ne bouge plus : fait le plein des véhicules qui s'approchent." : 'Tire sur ce qui passe à portée, sans jamais poursuivre.',
+        desc: trucks ? (parts ? 'Ne bouge plus.' : "Ne bouge plus : fait le plein des véhicules qui s'approchent.") : 'Tire sur ce qui passe à portée, sans jamais poursuivre.',
         icon: ICONS.hold,
         run: () => {
           this.send({ t: 'hold', units: ids });
           this.audio.play('order');
         },
       });
-      const motors = units.filter((u) => UNITS[u.kind].engine || UNITS[u.kind].tanker);
-      if (motors.length > 0) {
+      const motors = units.filter((u) => UNITS[u.kind].engine || (trucks && !parts && UNITS[u.kind].tanker));
+      if (motors.length > 0 || parts) {
         list.push({
           slot: 4,
-          title: trucks ? 'Remplir la citerne' : 'Aller faire le plein',
-          desc: `Conduit ${trucks ? 'les camions' : 'les véhicules'} au plus proche point de ravitaillement : quartier général, dépôt, arsenal ou raffinerie.`,
-          icon: ICONS.fuel,
-          run: () => this.refuel(motors),
+          title: parts ? 'Charger des pièces' : trucks ? 'Remplir la citerne' : 'Aller faire le plein',
+          desc: parts ? "Conduit les camions à l'arsenal le plus proche. Une pièce coûte 1 acier." : `Conduit ${trucks ? 'les camions' : 'les véhicules'} au plus proche point de ravitaillement : quartier général, dépôt, arsenal, raffinerie ou base avancée.`,
+          icon: parts ? ICONS.crate : ICONS.fuel,
+          run: () => (trucks ? this.fill(units) : this.refuel(motors)),
         });
       }
       list.push(...this.transportButtons(units));
+      const hurt = units.filter((u) => this.repairable(u) && u.hp < 0.999);
+      const shop = hurt.length > 0 && [...this.view.buildings.values()].some((b) => b.owner === this.viewer && b.kind === 'fob' && b.built >= 1);
+      if (shop) {
+        list.push({
+          slot: 8,
+          title: 'Aller se faire réparer',
+          desc: `Conduit les véhicules et canons abîmés à la base avancée la plus proche. À l'arrêt à moins de ${FOB_RANGE} cases, ils y sont réparés tant qu'il reste des pièces.`,
+          icon: ICONS.wrench,
+          run: () => this.repair(hurt),
+        });
+      }
       const pilots = units.filter((u) => UNITS[u.kind].weapon?.launch);
       if (pilots.length > 0) {
         const fiber = pilots.every((u) => u.flags & F_FIBER);
@@ -1909,23 +1967,85 @@ export class Game {
     };
   }
 
-  /** Envoie chaque véhicule au point de ravitaillement le plus proche, au bord du bâtiment. */
+  /** Camions : livrer une base au choix, ou s'y remplir. */
+  private haulButtons(units: UnitView[], parts: boolean): CommandButton[] {
+    const what = parts ? 'des pièces' : 'du carburant';
+    const where = parts ? 'une base avancée' : 'un aérodrome, un héliport ou une base avancée';
+    const list: CommandButton[] = [];
+    const can = (give: boolean): boolean => [...this.view.buildings.values()].some((b) => (BUILDINGS[b.kind].tank ?? 0) > 0 && this.depotFor(b, units, give).length > 0);
+    if (can(true))
+      list.push({
+        slot: 0,
+        title: 'Livrer une base',
+        desc: `${TOUCH ? 'Touche' : 'Clique'} ensuite ${where} : le camion y dépose ${what} et fait la navette jusqu'à nouvel ordre.`,
+        icon: ICONS.give,
+        active: this.input.mode?.t === 'supply' && this.input.mode.give,
+        run: () => this.input.toggleMode({ t: 'supply', give: true }),
+      });
+    if (can(false))
+      list.push({
+        slot: 3,
+        title: 'Prendre à une base',
+        desc: `${TOUCH ? 'Touche' : 'Clique'} ensuite ${where} : le camion y prend ${what}, à porter ailleurs.`,
+        icon: ICONS.take,
+        active: this.input.mode?.t === 'supply' && !this.input.mode.give,
+        run: () => this.input.toggleMode({ t: 'supply', give: false }),
+      });
+    return list;
+  }
+
+  /** Véhicules, canons et robots : ce que répare une base avancée. */
+  private repairable(u: UnitView): boolean {
+    const { armor, mask } = UNITS[u.kind];
+    return (armor === 'vehicle' || armor === 'light' || armor === 'gun') && !mask;
+  }
+
+  /** Remplit chaque camion au plus près : réserve du camp, ou base avancée assez garnie. */
+  private fill(units: UnitView[]): void {
+    let sent = 0;
+    for (const b of this.view.buildings.values()) {
+      const list = units.filter((u) => this.closest(u, (x) => this.depotFor(x, [u], false).length > 0 && (!BUILDINGS[x.kind].tank || (x.kind === 'fob' && (UNITS[u.kind].tanker ? x.fuel : x.parts) * 3 >= loadOf(UNITS[u.kind])))) === b);
+      if (list.length === 0) continue;
+      this.send({ t: 'supply', units: list.map((u) => u.id), building: b.id, give: false });
+      this.view.ping(b.tx + BUILDINGS[b.kind].w / 2, b.ty + BUILDINGS[b.kind].h / 2, '#f0c65a');
+      sent += list.length;
+    }
+    if (sent === 0) return this.refuse('Aucun endroit où se remplir');
+    this.audio.play('order');
+  }
+
+  /** Bâtiment terminé du joueur le plus proche, parmi ceux qui conviennent. */
+  private closest(u: UnitView, fits: (b: BuildingView) => boolean): BuildingView | null {
+    let best: BuildingView | null = null;
+    let bestD = Infinity;
+    for (const b of this.view.buildings.values()) {
+      if (b.owner !== this.viewer || b.built < 1 || b.sab > 0 || !fits(b)) continue;
+      const d = Math.hypot(b.tx + BUILDINGS[b.kind].w / 2 - u.x, b.ty + BUILDINGS[b.kind].h / 2 - u.y);
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  /** Envoie chaque véhicule au point de ravitaillement le plus proche. Une base avancée à sec ne compte pas. */
   private refuel(units: UnitView[]): void {
+    this.converge(units, (b) => BUILDINGS[b.kind].station === true && (b.kind !== 'fob' || b.fuel >= 5), 'Plus aucun point de ravitaillement');
+  }
+
+  private repair(units: UnitView[]): void {
+    this.converge(units, (b) => b.kind === 'fob' && b.parts >= 1, 'Plus de pièces : envoie un camion de pièces à la base avancée');
+  }
+
+  /** Conduit chaque véhicule au bord du bâtiment le plus proche qui convient. */
+  private converge(units: UnitView[], fits: (b: BuildingView) => boolean, none: string): void {
     const groups = new Map<BuildingView, UnitView[]>();
     for (const u of units) {
-      let best: BuildingView | null = null;
-      let bestD = Infinity;
-      for (const b of this.view.buildings.values()) {
-        if (b.owner !== this.viewer || b.built < 1 || !BUILDINGS[b.kind].station) continue;
-        const d = Math.hypot(b.tx + BUILDINGS[b.kind].w / 2 - u.x, b.ty + BUILDINGS[b.kind].h / 2 - u.y);
-        if (d < bestD) {
-          bestD = d;
-          best = b;
-        }
-      }
+      const best = this.closest(u, fits);
       if (best) groups.set(best, [...(groups.get(best) ?? []), u]);
     }
-    if (groups.size === 0) return this.refuse('Plus aucun point de ravitaillement');
+    if (groups.size === 0) return this.refuse(none);
     for (const [b, list] of groups) {
       // Un point libre devant la façade tournée vers le groupe.
       const { w, h } = BUILDINGS[b.kind];
@@ -2089,11 +2209,12 @@ export class Game {
   }
 
   private progress(): Progress {
-    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, doom: this.config.icbm === true, abm: false, pilots: 0, jammer: false, trucks: 0, traders: this.me?.traders ?? 0, powerplant: false, refinery: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
+    const p: Progress = { talks: this.config.diplomacy ? this.talked : null, workers: 0, army: 0, barracks: false, derrick: false, trench: 0, arsenal: false, age: this.age, first: this.firstAge, last: this.maxAge, airfield: false, heliport: false, satellite: false, datacenter: false, doom: this.config.icbm === true, abm: false, pilots: 0, jammer: false, trucks: 0, traders: this.me?.traders ?? 0, powerplant: false, refinery: false, fob: false, techs: Object.values(this.me?.tech ?? {}).reduce((n, l) => n + l, 0), hidden: this.infiltrated, rode: this.rode };
     for (const u of this.view.units.values()) {
       if (u.owner !== this.viewer) continue;
       if (u.kind === 'worker') p.workers++;
       else if (UNITS[u.kind].tanker) p.trucks++;
+      else if (UNITS[u.kind].spares) continue;
       else if (UNITS[u.kind].spy || UNITS[u.kind].mask || UNITS[u.kind].trader) continue;
       else if (!UNITS[u.kind].auto) p.army++;
       if (u.kind === 'operator') p.pilots++;
@@ -2112,6 +2233,7 @@ export class Game {
       if (b.kind === 'abm') p.abm = true;
       if (b.kind === 'powerplant') p.powerplant = true;
       if (b.kind === 'refinery') p.refinery = true;
+      if (b.kind === 'fob') p.fob = true;
       if (b.kind === 'jamtower') p.jammer = true;
       if (b.kind === 'trench') p.trench++;
     }

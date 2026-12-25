@@ -16,7 +16,9 @@ export type Order =
   | { k: 'pick'; x: number; y: number }
   | { k: 'unload'; x: number; y: number }
   /** Camion marchand : marché d'un partenaire, ou poste frontière. */
-  | { k: 'trade'; market: EntityId; post: number };
+  | { k: 'trade'; market: EntityId; post: number }
+  /** Camion : approvisionner ce bâtiment sans relâche, ou s'y remplir. */
+  | { k: 'supply'; building: EntityId; give: boolean };
 
 export class Unit {
   readonly isUnit = true;
@@ -59,7 +61,7 @@ export class Unit {
   lastNode: EntityId = 0;
   working = false;
 
-  // Avions, et aussi carburant des véhicules (fuel) et chargement des camions-citernes (ammo)
+  // Avions, et aussi carburant des véhicules (fuel) et chargement des camions de ravitaillement (ammo)
   /** Aérodrome d'attache et place occupée. */
   home: EntityId = 0;
   stand = 0;
@@ -97,6 +99,9 @@ export class Unit {
   /** Tics à découvert après une action : tout le monde le voit. */
   cover = 0;
 
+  /** En réparation jusqu'à ce tic. */
+  mended = 0;
+
   /** Soldats à bord de ce transport. */
   cargo: EntityId[] = [];
 
@@ -112,7 +117,7 @@ export class Unit {
     this.setup = this.def.weapon?.setup ?? 0;
     this.guardX = this.sx = x;
     this.guardY = this.sy = y;
-    this.ammo = this.def.flight?.ammo ?? this.def.tanker ?? 0;
+    this.ammo = this.def.flight?.ammo ?? this.def.tanker ?? this.def.spares ?? 0;
     this.fuel = this.def.flight?.fuel ?? this.def.engine?.range ?? 0;
   }
 
@@ -166,6 +171,11 @@ export class Building {
   charge = 0;
   /** Reçoit du courant. Sans effet sur ceux qui s'en passent. */
   powered = true;
+  /** Stocks : carburant et pièces de rechange. */
+  fuel: number;
+  parts: number;
+  /** Un derrick ou une raffinerie proche remplit le réservoir. */
+  piped = false;
   /** Camps qui ont repéré ce champ de mines ou reconnu ce leurre, un bit par camp. */
   spotted = 0;
 
@@ -178,6 +188,9 @@ export class Building {
   ) {
     this.def = BUILDINGS[kind];
     this.hp = Math.ceil(this.def.hp * 0.1);
+    // Livré à moitié plein.
+    this.fuel = (this.def.tank ?? 0) / 2;
+    this.parts = (this.def.parts ?? 0) / 2;
   }
 
   get cx(): number {

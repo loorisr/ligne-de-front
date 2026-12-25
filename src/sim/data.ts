@@ -153,6 +153,7 @@ export type UnitKind =
   | 'kamikaze'
   | 'fpv'
   | 'truck'
+  | 'spares'
   | 'spy'
   | 'dummy'
   | 'trader';
@@ -179,6 +180,7 @@ export type BuildingKind =
   | 'sam'
   | 'refinery'
   | 'powerplant'
+  | 'fob'
   | 'dummysam'
   | 'market'
   | 'icbm'
@@ -225,6 +227,8 @@ export interface UnitDef {
   engine?: { range: number; oil: number };
   /** Camion-citerne : pétrole transporté pour les véhicules. */
   tanker?: number;
+  /** Camion de pièces : pièces transportées de l'arsenal aux bases avancées. */
+  spares?: number;
   /** Fantassins transportés au plus. */
   seats?: number;
   /** Agent infiltré : ne se repère que de près, entre dans les bâtiments adverses. */
@@ -267,6 +271,10 @@ export interface BuildingDef {
   boost?: number;
   /** Véhicules et camions-citernes y font le plein. */
   station?: boolean;
+  /** Réservoir à lui : ce bâtiment ne se sert pas sur la réserve du camp, il faut l'approvisionner. */
+  tank?: number;
+  /** Pièces de rechange qu'il peut garder : il répare les véhicules voisins. */
+  parts?: number;
   /** Leurre : l'ennemi le prend pour ce bâtiment. */
   mask?: BuildingKind;
   /** N'existe que dans les parties avec missiles intercontinentaux. */
@@ -1328,6 +1336,25 @@ export const UNITS: Record<UnitKind, UnitDef> = {
     escort: true,
     tanker: 60,
   },
+  spares: {
+    kind: 'spares',
+    name: 'Camion de pièces',
+    plural: 'Camions de pièces',
+    desc: "Formé à la base avancée. Va seul charger des pièces de rechange à l'arsenal, une pour 1 acier, et en garnit les bases qui en manquent.",
+    age: 2,
+    hp: 120,
+    speed: perSec(2.7),
+    radius: 0.55,
+    sight: 6,
+    armor: 'light',
+    move: 'wheel',
+    cost: { steel: 80, oil: 20, men: 1 },
+    buildTime: sec(14),
+    pop: 1,
+    weapon: null,
+    escort: true,
+    spares: 40,
+  },
   trader: {
     kind: 'trader',
     name: 'Camion marchand',
@@ -1512,8 +1539,9 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   airfield: {
     kind: 'airfield',
+    tank: 80,
     name: 'Aérodrome',
-    desc: "Fabrique, ravitaille et répare quatre avions. S'il tombe, les avions au sol sont perdus.",
+    desc: "Fabrique, ravitaille et répare quatre avions. Son réservoir se remplit seul à moins de 12 cases d'un derrick, sinon par camion-citerne. S'il tombe, les avions au sol sont perdus.",
     age: 2,
     hp: 1100,
     w: 5,
@@ -1570,8 +1598,9 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
   },
   heliport: {
     kind: 'heliport',
+    tank: 60,
     name: 'Héliport',
-    desc: "Fabrique, ravitaille et répare quatre hélicoptères.",
+    desc: "Fabrique, ravitaille et répare quatre hélicoptères. Son réservoir se remplit seul à moins de 12 cases d'un derrick, sinon par camion-citerne.",
     age: 3,
     hp: 850,
     w: 4,
@@ -1823,6 +1852,26 @@ export const BUILDINGS: Record<BuildingKind, BuildingDef> = {
     weapon: null,
     line: false,
     shield: 13,
+  },
+  fob: {
+    kind: 'fob',
+    station: true,
+    tank: 100,
+    parts: 80,
+    name: 'Base avancée',
+    desc: "Près du front, fait le plein des véhicules et répare ceux qui sont à l'arrêt. Vit sur ses stocks : carburant des camions-citernes ou d'un derrick proche, pièces apportées de l'arsenal par les camions qu'elle forme.",
+    age: 2,
+    hp: 800,
+    w: 3,
+    h: 3,
+    sight: 9,
+    cost: { steel: 170, oil: 40, men: 0 },
+    buildTime: sec(24),
+    passable: false,
+    trains: ['spares'],
+    requires: 'arsenal',
+    weapon: null,
+    line: false,
   },
   dummysam: {
     kind: 'dummysam',
@@ -2191,6 +2240,17 @@ export const STATION_FLOW = 5;
 /** Un camion sans ordre sert les véhicules dans ce rayon, et rentre se remplir sous cette charge. */
 export const CLIENT_RANGE = 24;
 export const LOW_LOAD = 6;
+/** Un derrick ou une raffinerie à cette distance remplit un réservoir par tuyau, d'une unité tous les tant de tics. */
+export const PIPE_RANGE = 12;
+export const PIPE_PERIOD = 20;
+/** Une base avancée sert les véhicules à cette distance de son bord. */
+export const FOB_RANGE = 5;
+/** Réparation : une pièce rend tant de points de structure, à tant de véhicules à la fois, tous les tant de tics. */
+export const MEND_HP = 12;
+export const MEND_CREWS = 4;
+export const MEND_PERIOD = 20;
+/** Un camion sans ordre livre un réservoir quand il y manque au moins cette part. */
+export const RESTOCK_AT = 0.3;
 /** Explosion d'une citerne pleine. */
 export const TRUCK_BLAST = 70;
 export const BLAST_RADIUS = 2;

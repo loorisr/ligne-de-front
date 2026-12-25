@@ -5,6 +5,7 @@ import { commerceBuildings, commerceUnits } from './commerce';
 import { strategicBuildings } from './strategic';
 import { decoyBuildings, decoyUnits } from './decoys';
 import { energyBuildings, energyUnits } from './energy';
+import { forwardBuildings, forwardUnits } from './forward';
 import { coldBuildings, coldUnits } from './models34';
 import {
   COAT,
@@ -45,6 +46,7 @@ export type SolidKind = Exclude<BuildingKind, 'trench' | 'wire' | 'mines'>;
 const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
   ...coldUnits,
   ...energyUnits,
+  ...forwardUnits,
   ...decoyUnits,
   ...commerceUnits,
   worker(b) {
@@ -829,6 +831,7 @@ const unitBuilders: Record<UnitKind, (b: ModelBuilder) => void> = {
 const buildingBuilders: Record<SolidKind, (b: ModelBuilder) => void> = {
   ...coldBuildings,
   ...energyBuildings,
+  ...forwardBuildings,
   ...decoyBuildings,
   ...commerceBuildings,
   ...strategicBuildings,

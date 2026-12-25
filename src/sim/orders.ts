@@ -17,7 +17,7 @@ import type { SteelNode } from './map';
 import { dataYield, jamPatience } from './orbit';
 import { doInfiltrate, updateInside } from './spy';
 import { dismount, doBoard, doTransport, riding } from './transport';
-import { idleTruck, pump } from './supply';
+import { doSupply, idleTruck, loadOf, pump } from './supply';
 import { blocksPost, doTrade } from './trade';
 import { yieldFactor } from './tech';
 import { exposed } from './decoy';
@@ -53,9 +53,10 @@ export function updateUnit(w: World, u: Unit): void {
     if (u.inside && updateInside(w, u)) return;
   }
   const o = u.orders[0];
-  if (u.def.tanker) pump(w, u);
+  const hauler = loadOf(u.def) > 0;
+  if (hauler) pump(w, u);
   if (!o) {
-    if (u.def.tanker) idleTruck(w, u);
+    if (hauler) idleTruck(w, u);
     else idle(w, u);
     return;
   }
@@ -84,6 +85,9 @@ export function updateUnit(w: World, u: Unit): void {
       break;
     case 'trade':
       doTrade(w, u, o);
+      break;
+    case 'supply':
+      doSupply(w, u, o);
       break;
   }
 }

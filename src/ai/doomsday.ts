@@ -20,6 +20,7 @@ const VALUE: Partial<Record<BuildingKind, number>> = {
   icbm: 16,
   powerplant: 8,
   airfield: 9,
+  fob: 5,
   heliport: 8,
   dronepad: 8,
   datacenter: 10,

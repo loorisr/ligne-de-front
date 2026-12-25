@@ -4,7 +4,7 @@ import type { BuildingView, UnitView } from '../render/view';
 import type { Game } from './game';
 import { GRID, learnKey } from './keys';
 
-export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | { t: 'infiltrate' } | { t: 'board' } | { t: 'unload' } | null;
+export type Mode = { t: 'attack' } | { t: 'signal' } | { t: 'build'; kind: BuildingKind } | { t: 'power'; building: number; kind: BuildingKind } | { t: 'infiltrate' } | { t: 'supply'; give: boolean } | { t: 'board' } | { t: 'unload' } | null;
 
 const EDGE = 7;
 
@@ -119,7 +119,8 @@ export class Input {
   /** Entre dans un mode, ou en sort si son bouton est pressé une seconde fois. */
   toggleMode(m: NonNullable<Mode>): void {
     const old = this.mode;
-    const same = old?.t === m.t && ('kind' in old ? old.kind : null) === ('kind' in m ? m.kind : null);
+    const what = (x: NonNullable<Mode>): unknown => ('kind' in x ? x.kind : 'give' in x ? x.give : null);
+    const same = old?.t === m.t && what(old) === what(m);
     this.setMode(same ? null : m);
   }
 
@@ -133,6 +134,7 @@ export class Input {
         ? `${TOUCH ? 'Touche' : 'Clique sur'} la cible à frapper, ou un point à surveiller ${cancel}`
         : `Marche d'attaque : ${click} la destination ${cancel}`;
     if (m.t === 'infiltrate') return `Espion : ${click} le bâtiment ennemi où entrer ${cancel}`;
+    if (m.t === 'supply') return `${m.give ? 'Livraison' : 'Chargement'} : ${click} la base à ${m.give ? 'approvisionner' : 'vider'} ${cancel}`;
     if (m.t === 'board') return `Embarquement : ${click} le véhicule où monter, ou ailleurs pour le plus proche ${cancel}`;
     if (m.t === 'unload') return `Débarquement : ${click} l'endroit où déposer les soldats ${cancel}`;
     if (m.t === 'power') return `${m.kind === 'satellite' ? `Satellite : ${click} un point à survoler` : `${m.kind === 'silo' ? 'Missile de croisière' : m.kind === 'icbm' ? 'Missile intercontinental' : 'Cyberattaque'} : ${click} la zone visée`}, sur la carte ou la mini-carte ${cancel}`;
@@ -195,6 +197,11 @@ export class Input {
     if (m.t === 'infiltrate') {
       if (this.game.infiltrateAt(px, py, shift)) this.setMode(null);
       else this.game.hud.toast('Vise un bâtiment ennemi terminé', true);
+      return;
+    }
+    if (m.t === 'supply') {
+      if (this.game.supplyAt(px, py, m.give, shift)) this.setMode(null);
+      else this.game.hud.toast(m.give ? 'Vise une base à réservoir : aérodrome, héliport ou base avancée' : 'Rien à prendre ici', true);
       return;
     }
     if (m.t === 'board') {
@@ -499,6 +506,8 @@ export class Input {
       const over = this.mouse.overView || this.touches.size > 0;
       const tiles = over ? this.ghostTiles(this.mode.kind, this.mouse.x, this.mouse.y) : [];
       view.setGhost(this.mode.kind, tiles);
+      const pipe = this.game.pipeHint(this.mode.kind, tiles);
+      if (pipe) this.game.hud.mode(pipe);
       if (BUILDINGS[this.mode.kind].line && this.lineFrom) {
         const n = tiles.filter((t) => t.ok).length;
         this.game.hud.mode(`${BUILDINGS[this.mode.kind].name} : ${n} case${n > 1 ? 's' : ''}, ${n * BUILDINGS[this.mode.kind].cost.steel} acier`);

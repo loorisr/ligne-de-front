@@ -1,5 +1,5 @@
 import { TEAM_COLORS } from '../render/palette';
-import { ABM_RELOAD, AGES, AGE_PATH, BUILDINGS, ICBM_FLIGHT, TPS, type AgeId } from '../sim/data';
+import { ABM_RELOAD, AGES, AGE_PATH, BUILDINGS, FOB_RANGE, ICBM_FLIGHT, PIPE_RANGE, TPS, type AgeId } from '../sim/data';
 import { MAP_SIZES } from '../sim/map';
 import { Rng } from '../sim/rng';
 import type { Difficulty, GameConfig, PlayerSetup } from '../sim/types';
@@ -551,9 +551,11 @@ export class Screens {
       ['Partie à reprendre', "À plusieurs, sauvegarder garde une copie chez chaque joueur. Un autre jour, l'un de vous la charge : un salon s'ouvre, et chacun y retrouve sa place."],
       ['Messages', `${TOUCH ? 'Bouton « Message » en haut' : 'Entrée'} : une phrase toute prête ou quelques mots, à tous ou aux alliés seulement.`],
       ['Aviation', `${TOUCH ? 'Touche' : 'Clic droit sur'} une cible pour la frapper, ailleurs pour patrouiller. Les appareils rentrent seuls se réarmer et faire le plein, quatre par base.`],
-      ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole. Sans pétrole, un appareil attend au sol."],
+      ['Aérodrome, héliport', `Chacun a son réservoir. À ${PIPE_RANGE} cases ou moins d'un derrick ou d'une raffinerie, un tuyau le remplit ; plus loin, ce sont les camions-citernes. À sec, les appareils restent au sol.`],
+      ['Carburant', "Barre jaune : ce qu'il reste au réservoir. Chaque plein prend du pétrole : dans le réservoir de la base pour un appareil, dans ta réserve pour un véhicule."],
       ['Véhicules', "Dès 1936, ils font le plein près du quartier général, d'un dépôt, d'un arsenal ou d'une raffinerie. Goutte orange : presque à sec. Un véhicule en panne se traîne, mais tire encore."],
-      ['Camions-citernes', "Sans ordre, ils servent seuls les véhicules à court et rentrent se remplir. Garde-les derrière le front : ils explosent."],
+      ['Camions-citernes', `Sans ordre, ils servent les véhicules à court et rentrent se remplir. À l'arrière, ils livrent aussi les bases sans derrick ; au front, ils se remplissent à la base avancée. ${TOUCH ? 'Touche' : 'Clic droit sur'} une base pour la livrer en priorité. Ils explosent.`],
+      ['Base avancée', `À bâtir près du front. Les véhicules arrêtés à moins de ${FOB_RANGE} cases y font le plein, et sont réparés s'ils ne tirent pas. Il lui faut du carburant et des pièces : choisis-la pour former un camion de pièces, qui ira les chercher seul à l'arsenal.`],
       ['Courant', "Éclair en haut : demandé / produit. S'il en manque, les derniers bâtiments construits s'éteignent. S'il en reste, l'arsenal va plus vite."],
       ['Améliorations', "Boutons marqués I, II ou III au quartier général, à la caserne et à l'arsenal. Elles valent pour toute l'armée, présente et à venir."],
       ['Marché', "Vends ou achète du pétrole et engage des volontaires. Le cours est le même pour tous les camps : chaque vente le fait baisser, chaque achat le fait monter, puis il revient lentement à la normale."],
